@@ -1,0 +1,39 @@
+import type { CanvasTargetId, InkDocument, ScratchpadCamera } from '../types/ink';
+
+const key = (target: CanvasTargetId) => 'inkos:camera:' + target;
+const pending = new Map<CanvasTargetId, ScratchpadCamera>();
+let timer: ReturnType<typeof setTimeout> | undefined;
+
+export function readCanvasCamera(target: CanvasTargetId, owner?: InkDocument): ScratchpadCamera {
+  const reading = owner?.readingState;
+  const legacy = target.startsWith('board:') && reading
+    ? { x: reading.cameraX, y: reading.cameraY, zoom: reading.zoom } : reading?.docScratchpadCamera;
+  let value = pending.get(target);
+  if (!value) {
+    try {
+      const stored = JSON.parse(localStorage.getItem(key(target)) ?? 'null');
+      if (stored && [stored.x, stored.y, stored.zoom].every(Number.isFinite)) value = stored;
+    } catch { /* Storage may be unavailable in a private window. */ }
+  }
+  if (!value && !target.startsWith('workspace-canvas:')) value = legacy;
+  const safe = (n?: number) => n && Number.isFinite(n) ? Math.max(-1e7, Math.min(1e7, n)) : 0;
+  return { x: safe(value?.x), y: safe(value?.y), zoom: Math.min(5, Math.max(.1, safe(value?.zoom) || 1)) };
+}
+
+export function flushCanvasCameras() {
+  clearTimeout(timer);
+  timer = undefined;
+  try {
+    for (const [target, camera] of pending) {
+      localStorage.setItem(key(target), JSON.stringify(camera));
+      pending.delete(target);
+    }
+  } catch { /* Keep session values when local storage is full. */ }
+}
+
+export function saveCanvasCamera(target: CanvasTargetId, camera: ScratchpadCamera) {
+  pending.set(target, { x: camera.x, y: camera.y, zoom: camera.zoom });
+  timer ??= setTimeout(flushCanvasCameras, 200);
+}
+
+if (typeof window !== 'undefined') window.addEventListener('pagehide', flushCanvasCameras);

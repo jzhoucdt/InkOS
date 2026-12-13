@@ -1,0 +1,7 @@
+# Changelog
+
+## [v0.5.0] - 2026-12-13
+
+Launch the Liquid Glass spatial canvas with a unified 18-tool MCP catalog, OIDC sign-in, tree-based access control and spatial indexing.
+
+推出 Liquid Glass 空间画布与统一的 18 项 MCP 工具，支持 OIDC 登录、树形访问控制和空间索引。

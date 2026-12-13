@@ -1,0 +1,200 @@
+/* ─────────────────────────────────────────────────────────────────────────────
+ * InkOS v0.2.7 · Liquid Glass design tokens
+ *
+ * 「墨在玻璃上」材质分四级：
+ *   L0 纸面  paper   —— 画布/书架底色，纯色、不模糊，笔迹渲染零负担
+ *   L1 面板  panel   —— 常驻结构：侧边栏、工作区卡片、Dock 容器、标签页条
+ *   L2 浮层  float   —— 临时浮起：笔盒、弹出面板、状态 pill、抽屉、Toast
+ *   L3 模态  modal   —— 独占焦点：设置 / 关于 / 对话框 / 命令面板
+ *
+ * 玻璃（backdrop-filter）只出现在 L2 / L3；L0 / L1 永远不承担模糊开销。
+ * 本文件只定义变量与极少的工具类，不引入任何新的 UI 依赖库。
+ * 既有 `--ink-*` 别名保持不变，引擎/画布样式继续沿用。
+ * ───────────────────────────────────────────────────────────────────────────── */
+
+:root {
+  /* ── 字号阶梯（在 --ink-ui-scale 缩放前的基准值） ─────────────────────── */
+  --fs-2xs: 10px;
+  --fs-xs: 11px;
+  --fs-sm: 12px;
+  --fs-md: 13px;
+  --fs-lg: 15px;
+  --fs-xl: 17px;
+  --fs-2xl: 20px;
+
+  /* ── 圆角阶梯 ───────────────────────────────────────────────────────── */
+  --radius-xs: 6px;
+  --radius-sm: 7px;
+  --radius-md: 9px;
+  --radius-lg: 14px;
+  --radius-xl: 20px;
+  --radius-full: 999px;
+
+  /* ── 间距阶梯（4px 基准） ───────────────────────────────────────────── */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+  --space-6: 32px;
+
+  /* ── 动效 · spring 参数 ─────────────────────────────────────────────── */
+  --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-in-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --dur-fast: 110ms;
+  --dur-med: 200ms;
+  --dur-slow: 360ms;
+
+  /* ── L0 纸面 ───────────────────────────────────────────────────────── */
+  --mat-l0-fill: #FFFFFF;
+  --mat-l0-border: transparent;
+  --mat-l0-text: var(--ink-text-primary);
+
+  /* ── L1 面板（常驻结构，不模糊） ────────────────────────────────────── */
+  --mat-l1-fill: var(--ink-surface);
+  --mat-l1-border: var(--ink-border);
+  --mat-l1-highlight: rgba(255, 255, 255, 0.70);
+  --mat-l1-inner: inset 0 1px 0 rgba(255, 255, 255, 0.50);
+  --mat-l1-shadow: var(--ink-shadow-sm);
+
+  /* ── L2 浮层（真实玻璃：半透明填充 + 顶边折射高光 + 背景模糊） ────────── */
+  --mat-l2-fill: rgba(252, 251, 247, 0.72);
+  --mat-l2-border: var(--ink-border);
+  --mat-l2-highlight: rgba(255, 255, 255, 0.42);
+  --mat-l2-inner: inset 0 1px 0 rgba(255, 255, 255, 0.35);
+  --mat-l2-blur: 20px;
+  --mat-l2-saturate: 1.55;
+  --mat-l2-brightness: 1.05;
+  --mat-l2-refraction: 1;
+  --mat-l2-shadow: var(--ink-shadow-md);
+
+  /* ── L3 模态（最强层级，压暗背景由 ::backdrop 承担） ─────────────────── */
+  --mat-l3-fill: var(--ink-surface);
+  --mat-l3-border: var(--ink-border);
+  --mat-l3-highlight: rgba(255, 255, 255, 0.55);
+  --mat-l3-inner: inset 0 1px 0 rgba(255, 255, 255, 0.40);
+  --mat-l3-blur: 24px;
+  --mat-l3-shadow: var(--ink-shadow-lg);
+
+  /* 语义别名，供组件按“所在层级”取用，避免直接写死色值 */
+  --mat-paper-fill: var(--mat-l0-fill);
+  --mat-panel-fill: var(--mat-l1-fill);
+  --mat-float-fill: var(--mat-l2-fill);
+  --mat-modal-fill: var(--mat-l3-fill);
+
+  /* Liquid Glass v4 colorless optics */
+  --accent-rgb: 0, 122, 255;
+  --ok: #34C759; --warn: #FF9500; --danger: #FF3B30; --info: #007AFF;
+  --lg-surface-bg: rgba(255,255,255,0.18); --lg-surface-blur: 8px; --lg-surface-sat: 150%;
+  --lg-control-bg: rgba(255,255,255,0.18); --lg-control-hover: rgba(255,255,255,0.36); --lg-control-blur: 7px; --lg-control-sat: 155%;
+  --lg-lens-bg: rgba(255,255,255,0.055); --lg-lens-clear-bg: rgba(255,255,255,0.03); --lg-lens-blur: 4px; --lg-lens-sat: 150%;
+  --lg-modal-bg: rgba(255,255,255,0.34); --lg-modal-blur: 10px; --lg-modal-sat: 160%; --lg-scrim: rgba(16,18,24,0.18);
+  --lg-track-bg: rgba(0,0,0,0.055); --lg-track-border: rgba(0,0,0,0.035); --lg-seg-thumb-bg: rgba(255,255,255,0.80); --lg-seg-thumb-open: rgba(255,255,255,0.06);
+  --lg-nav-lens-bg: rgba(255,255,255,0.44); --lg-tab-lens-bg: rgba(0,0,0,0.055); --lg-prominent-bg: rgba(var(--accent-rgb),0.88); --lg-prominent-open: rgba(var(--accent-rgb),0.72);
+  --lg-rim-top: rgba(255,255,255,0.88); --lg-rim-mid: rgba(255,255,255,0.10); --lg-rim-echo: rgba(255,255,255,0.46);
+  --lg-outer-border: rgba(0,0,0,0.065); --lg-shadow-sm: 0 1px 3px rgba(0,0,0,0.06); --lg-shadow-md: 0 6px 20px -6px rgba(0,0,0,0.09);
+  --lg-shadow-lg: 0 24px 56px -14px rgba(0,0,0,0.18); --lg-shadow-compass: 0 10px 28px -8px rgba(0,0,0,0.12); --lg-shadow-lifted: 0 24px 52px -12px rgba(0,0,0,0.22);
+  --set-canvas: #F2F2F7; --set-card: #FFFFFF; --set-divider: rgba(60,60,67,0.12); --set-rail-bg: rgba(255,255,255,0.44);
+  --lg-well-bg: rgba(0,0,0,0.045); --lg-well-hover: rgba(0,0,0,0.075); --lg-card-bg: rgba(255,255,255,0.72);
+  --r-pill: 9999px; --r-pane: 18px; --r-panel: 20px; --r-modal: 22px; --r-well: 12px;
+  --ease-snappy: cubic-bezier(0.22,1.15,0.36,1); --ease-fluid: cubic-bezier(0.20,1.06,0.32,1); --ease-settling: cubic-bezier(0.22,1,0.36,1);
+  --stage-backdrop: #EBECEF; --ink-hairline: rgba(0,0,0,0.075); --ink-hairline-strong: rgba(0,0,0,0.13);
+}
+
+.dark {
+  /* ── L0 纸面（暗） ─────────────────────────────────────────────────── */
+  --mat-l0-fill: #0F1012;
+
+  /* ── L1 面板（暗） ────────────────────────────────────────────────── */
+  --mat-l1-highlight: rgba(255, 255, 255, 0.06);
+  --mat-l1-inner: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+
+  /* ── L2 浮层（暗）：7% 级白色透叠，顶边微弱高光 ─────────────────────── */
+  --mat-l2-fill: rgba(28, 30, 35, 0.72);
+  --mat-l2-highlight: rgba(255, 255, 255, 0.10);
+  --mat-l2-inner: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  --mat-l2-saturate: 1.4;
+  --mat-l2-brightness: 1.1;
+
+  /* ── L3 模态（暗） ────────────────────────────────────────────────── */
+  --mat-l3-highlight: rgba(255, 255, 255, 0.08);
+  --mat-l3-inner: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  --accent-rgb: 10, 132, 255;
+  --lg-surface-bg: rgba(18,20,26,0.30); --lg-surface-blur: 8px; --lg-surface-sat: 150%;
+  --lg-control-bg: rgba(18,20,26,0.28); --lg-control-hover: rgba(34,38,48,0.44); --lg-control-blur: 7px; --lg-control-sat: 155%;
+  --lg-lens-bg: rgba(14,16,22,0.22); --lg-lens-clear-bg: rgba(12,14,18,0.12); --lg-lens-blur: 4px; --lg-lens-sat: 150%;
+  --lg-modal-bg: rgba(20,22,28,0.46); --lg-modal-blur: 10px; --lg-modal-sat: 160%; --lg-scrim: rgba(0,0,0,0.42);
+  --lg-track-bg: rgba(255,255,255,0.085); --lg-track-border: rgba(255,255,255,0.045); --lg-seg-thumb-bg: rgba(255,255,255,0.15); --lg-seg-thumb-open: rgba(255,255,255,0.05);
+  --lg-nav-lens-bg: rgba(255,255,255,0.12); --lg-tab-lens-bg: rgba(255,255,255,0.13); --lg-prominent-bg: rgba(var(--accent-rgb),0.84); --lg-prominent-open: rgba(var(--accent-rgb),0.68);
+  --lg-rim-top: rgba(255,255,255,0.34); --lg-rim-mid: rgba(255,255,255,0.03); --lg-rim-echo: rgba(255,255,255,0.14); --lg-outer-border: rgba(255,255,255,0.10);
+  --lg-well-bg: rgba(255,255,255,0.065); --lg-well-hover: rgba(255,255,255,0.11); --lg-card-bg: rgba(44,44,46,0.72);
+  --set-canvas: #1C1C1E; --set-card: #2C2C2E; --set-divider: rgba(255,255,255,0.09); --set-rail-bg: rgba(18,20,26,0.34);
+  --ink-hairline: rgba(255,255,255,0.09); --ink-hairline-strong: rgba(255,255,255,0.16);
+  --ink-text-primary: #F5F5F7; --ink-text-secondary: #AEAEB2; --ink-text-muted: #8E8E93;
+  --lg-shadow-sm: 0 2px 6px rgba(0,0,0,0.32);
+  --lg-shadow-md: 0 10px 28px -8px rgba(0,0,0,0.50), 0 1.5px 5px rgba(0,0,0,0.28);
+  --lg-shadow-lg: 0 28px 64px -16px rgba(0,0,0,0.72), 0 4px 14px -4px rgba(0,0,0,0.40);
+  --lg-shadow-compass: 0 16px 40px -10px rgba(0,0,0,0.62), 0 3px 10px -2px rgba(0,0,0,0.38);
+  --lg-shadow-lifted: 0 34px 72px -14px rgba(0,0,0,0.80), 0 12px 24px -6px rgba(0,0,0,0.54);
+  --stage-backdrop: #171C19;
+}
+
+html.dark, [data-glass-tone="dark"] {
+  --ink-text-primary: #F5F5F7; --ink-text-secondary: #AEAEB2; --ink-text-muted: #8E8E93;
+  --ink-hairline: rgba(255,255,255,0.09); --ink-hairline-strong: rgba(255,255,255,0.16);
+  --accent-rgb: 10, 132, 255;
+  --lg-surface-bg: rgba(18,20,26,0.30); --lg-surface-blur: 8px; --lg-surface-sat: 150%;
+  --lg-control-bg: rgba(18,20,26,0.28); --lg-control-hover: rgba(34,38,48,0.44); --lg-control-blur: 7px; --lg-control-sat: 155%;
+  --lg-lens-bg: rgba(14,16,22,0.22); --lg-lens-clear-bg: rgba(12,14,18,0.12); --lg-lens-blur: 4px; --lg-lens-sat: 150%;
+  --lg-modal-bg: rgba(20,22,28,0.46); --lg-modal-blur: 10px; --lg-modal-sat: 160%; --lg-scrim: rgba(0,0,0,0.42);
+  --lg-track-bg: rgba(255,255,255,0.085); --lg-track-border: rgba(255,255,255,0.045); --lg-seg-thumb-bg: rgba(255,255,255,0.15); --lg-seg-thumb-open: rgba(255,255,255,0.05);
+  --lg-nav-lens-bg: rgba(255,255,255,0.12); --lg-tab-lens-bg: rgba(255,255,255,0.13); --lg-prominent-bg: rgba(var(--accent-rgb),0.84); --lg-prominent-open: rgba(var(--accent-rgb),0.68);
+  --lg-well-bg: rgba(255,255,255,0.065); --lg-well-hover: rgba(255,255,255,0.11); --lg-card-bg: rgba(44,44,46,0.72);
+  --lg-rim-top: rgba(255,255,255,0.34); --lg-rim-echo: rgba(255,255,255,0.14); --lg-rim-mid: rgba(255,255,255,0.03); --lg-outer-border: rgba(255,255,255,0.10);
+  --lg-shadow-sm: 0 2px 6px rgba(0,0,0,0.32);
+  --lg-shadow-md: 0 10px 28px -8px rgba(0,0,0,0.50), 0 1.5px 5px rgba(0,0,0,0.28);
+  --lg-shadow-lg: 0 28px 64px -16px rgba(0,0,0,0.72), 0 4px 14px -4px rgba(0,0,0,0.40);
+  --lg-shadow-compass: 0 16px 40px -10px rgba(0,0,0,0.62), 0 3px 10px -2px rgba(0,0,0,0.38);
+  --lg-shadow-lifted: 0 34px 72px -14px rgba(0,0,0,0.80), 0 12px 24px -6px rgba(0,0,0,0.54);
+  --set-canvas: #1C1C1E; --set-card: #2C2C2E; --set-divider: rgba(255,255,255,0.09); --set-rail-bg: rgba(18,20,26,0.34);
+  --stage-backdrop: #171C19;
+}
+
+/* ── 材质工具类：把上面的变量组合成可挂到元素上的层级 ────────────────────── */
+
+.ink-material-l0 {
+  background-color: var(--mat-l0-fill);
+  color: var(--mat-l0-text);
+  border-color: var(--mat-l0-border);
+}
+
+.ink-material-l1 {
+  background-color: var(--mat-l1-fill);
+  border: 1px solid var(--mat-l1-border);
+  box-shadow: var(--mat-l1-shadow), var(--mat-l1-inner);
+}
+
+.ink-material-l2 {
+  background-color: var(--mat-l2-fill);
+  border: 1px solid var(--mat-l2-border);
+  border-top-color: var(--mat-l2-highlight);
+  box-shadow: var(--mat-l2-shadow), var(--mat-l2-inner);
+}
+
+.ink-material-l3 {
+  background-color: var(--mat-l3-fill);
+  border: 1px solid var(--mat-l3-border);
+  border-top-color: var(--mat-l3-highlight);
+  box-shadow: var(--mat-l3-shadow), var(--mat-l3-inner);
+}
+
+/* 无障碍：减少动态效果时关闭 spring 弹性，仅保留透明度过渡 */
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --ease-spring: var(--ease-out);
+    --dur-fast: 1ms;
+    --dur-med: 1ms;
+    --dur-slow: 1ms;
+  }
+}

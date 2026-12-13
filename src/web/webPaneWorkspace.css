@@ -1,0 +1,130 @@
+.web-pane-workspace {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  gap: var(--space-2);
+  color: var(--ink-text-primary);
+  font-size: var(--fs-md);
+}
+
+.web-pane-bar,
+.web-pane-guide,
+.web-pane-tools {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--r-well);
+  border: 1px solid var(--ink-hairline);
+}
+
+.web-pane-bar > svg,
+.web-pane-guide > svg {
+  flex: none;
+  color: var(--ink-text-secondary);
+}
+
+.web-pane-bar input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  border-radius: var(--radius-xs);
+  padding: var(--space-1);
+  font: inherit;
+  color: inherit;
+  background: transparent;
+}
+
+.web-pane-workspace :is(button, a) {
+  border: none;
+  color: inherit;
+  font: inherit;
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  gap: var(--space-1);
+  padding: 5px;
+  border-radius: var(--radius-md);
+  background: transparent;
+  cursor: pointer;
+}
+
+.web-pane-workspace :is(button:enabled, a):hover { background: var(--lg-well-hover); }
+.web-pane-workspace button:disabled { opacity: .45; cursor: default; }
+.web-pane-workspace :focus-visible { outline: 2px solid rgb(var(--accent-rgb)); }
+.web-pane-message { color: var(--danger); }
+
+.web-pane-host {
+  position: relative;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* A child webview sits above the DOM. Zero its bounds while app chrome
+   covers it so the native view cannot swallow dialog or dock menu input. */
+body:has(dialog[open], [aria-modal="true"], .study-resource-popover, .study-dock-tab-menu)
+  .web-pane-host[data-native] { display: none; }
+
+.web-pane-host iframe {
+  border: none;
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  border-radius: var(--r-well);
+}
+
+.web-pane-guide {
+  margin-top: var(--space-2);
+  align-self: center;
+  padding: var(--space-2) var(--space-3);
+  font-size: var(--fs-sm);
+  color: var(--ink-text-secondary);
+}
+
+.web-pane-fallback {
+  margin: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-2);
+  max-width: 360px;
+  padding: var(--space-4);
+  border-radius: var(--r-panel);
+  background: var(--lg-card-bg);
+  box-shadow: var(--lg-shadow-md);
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+
+.web-pane-workspace a {
+  color: rgb(var(--accent-rgb));
+  text-decoration: none;
+}
+
+.web-pane-capture,
+.web-pane-region { position: absolute; inset: 0; }
+.web-pane-region { touch-action: none; cursor: crosshair; user-select: none; }
+.web-pane-region img { width: 100%; height: 100%; pointer-events: none; }
+
+.web-pane-region span {
+  position: absolute;
+  border: 2px solid rgb(var(--accent-rgb));
+  box-shadow: 0 0 0 100vmax var(--lg-scrim);
+  pointer-events: none;
+}
+
+.web-pane-tools {
+  position: absolute;
+  bottom: var(--space-2);
+  left: 50%;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: 100%;
+  flex-wrap: wrap;
+  font-size: var(--fs-sm);
+}

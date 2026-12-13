@@ -1,0 +1,8 @@
+pydantic>=2.7,<3
+fastapi>=0.115,<1
+httpx>=0.28,<1
+orjson>=3.10,<4
+pillow>=10.1
+pypdfium2>=4.30,<5
+pytest>=8,<10
+tzdata>=2024.1

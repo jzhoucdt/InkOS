@@ -1,0 +1,253 @@
+:is(.shared-landing, .shared-toolbar) {
+  --shared-accent: light-dark(#007AFF, #0A84FF);
+  --shared-accent-soft: color-mix(in srgb, var(--shared-accent) 12%, transparent);
+}
+
+.shared-landing {
+  --shared-stage: #F3F4F6;
+  --shared-grid: rgba(15, 23, 42, 0.038);
+  --shared-sheen: rgba(255, 255, 255, 0.28);
+  display: grid;
+  place-items: center;
+  min-height: 100dvh;
+  padding: 28px 16px;
+  background-color: var(--shared-stage);
+  background-image:
+    linear-gradient(90deg, var(--shared-grid) 1px, transparent 1px),
+    linear-gradient(var(--shared-grid) 1px, transparent 1px),
+    linear-gradient(180deg, var(--shared-sheen), transparent 65%);
+  background-size: 24px 24px, 24px 24px, 100% 100%;
+}
+
+.dark .shared-landing {
+  --shared-stage: #111317;
+  --shared-grid: rgba(255, 255, 255, 0.045);
+  --shared-sheen: rgba(255, 255, 255, 0.035);
+}
+
+.shared-card {
+  --ink-text-muted: light-dark(#565a61, #c9cdd5);
+  width: min(100%, 440px);
+  padding: clamp(24px, 6vw, 40px);
+  border-radius: 24px;
+}
+
+.shared-card-brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 18px;
+  color: var(--ink-text-primary);
+  font-size: var(--ink-fs-lg);
+  font-weight: 700;
+}
+
+.shared-brand-context,
+.shared-permission {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border-radius: var(--r-pill);
+  padding: 4px 9px;
+  background: var(--lg-well-bg);
+  color: var(--ink-text-secondary);
+  font-size: var(--ink-fs-xs);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.shared-card h1 {
+  margin: 0;
+  font-size: clamp(23px, 5vw, 30px);
+  font-weight: 750;
+  letter-spacing: -.02em;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+
+.shared-card-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  margin-top: 11px;
+  color: var(--ink-text-secondary);
+  font-size: var(--ink-fs-sm);
+}
+
+.shared-permission {
+  flex: none;
+}
+
+.shared-permission[data-permission='edit'] {
+  background: var(--shared-accent-soft);
+  color: color-mix(in srgb, var(--shared-accent) 75%, var(--ink-text-primary));
+}
+
+.shared-online {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+.shared-join-form {
+  display: grid;
+  gap: 16px;
+  border-top: 1px solid var(--ink-hairline);
+  margin-top: 22px;
+  padding-top: 20px;
+}
+
+.shared-join-form label {
+  display: grid;
+  gap: 6px;
+  font-size: var(--ink-fs-md);
+  font-weight: 650;
+}
+
+.shared-join-form .ink-glass-input {
+  width: 100%;
+  min-height: 42px;
+  border-radius: 12px;
+  padding: 8px 12px;
+  font-size: max(16px, var(--ink-fs-md));
+  font-weight: 500;
+}
+
+.shared-join-form .ink-glass-input::placeholder {
+  color: var(--ink-text-muted);
+  opacity: 1;
+}
+
+.shared-primary {
+  --lg-prominent-bg: var(--shared-accent);
+  width: 100%;
+  min-height: 42px;
+}
+
+.shared-primary:hover:enabled {
+  --lg-prominent-bg: color-mix(in srgb, var(--shared-accent) 88%, black);
+}
+
+.shared-card .shared-primary:disabled {
+  --lg-prominent-bg: var(--lg-well-bg);
+  color: var(--ink-text-muted) !important;
+  opacity: 1 !important;
+}
+
+.shared-join-form .ink-glass-input:focus,
+.shared-controls button:focus-visible {
+  outline: 2px solid var(--shared-accent);
+  outline-offset: 2px;
+}
+
+.shared-message {
+  margin: 12px 0 18px;
+  color: var(--ink-text-secondary);
+  font-size: var(--ink-fs-md);
+  line-height: 1.65;
+}
+
+.shared-join-issue {
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid color-mix(in srgb, var(--danger) 24%, transparent);
+  border-radius: var(--r-well);
+  background: color-mix(in srgb, var(--danger) 9%, transparent);
+  color: var(--ink-text-primary);
+  font-size: var(--ink-fs-sm);
+}
+
+.shared-spinner { color: currentColor; animation: shared-spin 900ms linear infinite; }
+.shared-card > .shared-spinner { margin-top: 14px; color: var(--ink-text-secondary); }
+
+.shared-toolbar {
+  position: relative;
+  z-index: 20;
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  min-height: var(--ink-topbar-h);
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+  margin: 8px 12px;
+  border-radius: var(--r-pill);
+  padding: 6px 14px;
+  box-shadow: inset 0 0.5px 0 var(--lg-rim-top), var(--lg-shadow-sm);
+}
+
+.shared-toolbar-title,
+.shared-toolbar-tools {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 8px;
+}
+
+.shared-toolbar-title { flex: 1 1 12rem; }
+.shared-toolbar-title > svg { flex: none; color: var(--ink-text-secondary); }
+.shared-toolbar-tools { flex-wrap: wrap; }
+
+.shared-toolbar h1 {
+  overflow: hidden;
+  margin: 0;
+  color: var(--ink-text-primary);
+  font-size: var(--ink-fs-md);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.shared-controls {
+  display: inline-flex;
+  min-width: max-content;
+  align-items: center;
+  padding: 2px;
+  border-radius: var(--r-pill);
+  background: var(--lg-well-bg);
+  color: var(--ink-text-secondary);
+  font-size: var(--ink-fs-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.shared-controls button {
+  display: grid;
+  place-items: center;
+  min-width: 26px;
+  min-height: 26px;
+  padding: 2px 5px;
+  border: 0;
+  border-radius: var(--r-pill);
+  background: transparent;
+  cursor: pointer;
+  color: inherit;
+}
+
+.shared-controls button:hover:enabled { background: var(--shared-accent-soft); color: var(--shared-accent); }
+.shared-controls button:disabled { opacity: .4; cursor: default; }
+.shared-controls > span { padding: 0 3px; }
+
+.shared-toolbar > .shared-workspace-notice {
+  position: absolute;
+  z-index: 4;
+  inset-block-start: calc(100% + 8px);
+  inset-inline-end: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: max-content;
+  max-width: min(360px, 100%);
+  border-radius: 20px;
+  padding: 8px 12px;
+  color: var(--ink-text-primary);
+  font-size: var(--ink-fs-sm);
+}
+
+.shared-workspace-notice > span:last-of-type { overflow-wrap: anywhere; }
+
+@keyframes shared-spin { to { transform: rotate(360deg); } }
+
+@media (prefers-reduced-motion: reduce) {
+  .shared-spinner { animation: none; }
+}

@@ -1,0 +1,76 @@
+.ink-dialog.ink-exit-guard {
+  --lg-modal-bg: light-dark(rgb(249 251 254 / 90%), rgb(30 32 38 / 92%));
+  --lg-prominent-bg: color-mix(in srgb, var(--info) 76%, black);
+  --ink-text-secondary: light-dark(#4a505d, #d5dae4);
+  font-variant-numeric: tabular-nums;
+}
+
+.ink-exit-guard .ink-dialog-body {
+  padding-block: 24px 14px;
+}
+
+.ink-exit-heading {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 17px;
+  line-height: 1.4;
+}
+
+.ink-exit-heading svg {
+  flex: none;
+  color: var(--info);
+}
+
+.ink-exit-guard p {
+  margin: 10px 0 18px;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--ink-text-secondary);
+}
+
+.ink-exit-guard p[role="alert"] {
+  color: color-mix(in srgb, var(--danger) 65%, var(--ink-text-primary));
+}
+
+.ink-exit-actions,
+.ink-exit-progress {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+}
+
+.ink-exit-actions .lg-pill-button {
+  white-space: normal !important;
+  height: auto !important;
+  min-height: 40px;
+  line-height: 1.4;
+}
+
+.ink-exit-actions .lg-btn-prominent {
+  font-weight: 600;
+}
+
+.ink-exit-progress {
+  margin-bottom: 18px;
+  color: var(--ink-text-secondary);
+}
+
+.ink-exit-progress [role="progressbar"] {
+  height: 6px;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--ink-text-primary) 12%, transparent);
+  border-radius: 999px;
+}
+
+.ink-exit-progress span {
+  display: block;
+  height: 100%;
+  background: var(--info);
+  transform-origin: left;
+  transition: transform 320ms var(--ease-settling, ease-out);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ink-exit-progress span { transition: none; }
+}

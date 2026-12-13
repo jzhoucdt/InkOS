@@ -1,0 +1,61 @@
+import { assignDirtyClusters } from '../engine/cluster';
+import { decimatePointsForZoom } from '../engine/lod';
+import { appendSmoothedPoints, buildStrokeOutline, rulerSmoothingThreshold, smoothPoints } from '../engine/pressure';
+import type { Stroke, StrokePoint } from '../types/ink';
+
+type ClusterStroke = Pick<Stroke, 'bbox' | 'targetId' | 'cluster_id'>;
+
+export interface PreparedCenterlinePart {
+  points: StrokePoint[];
+  startsPath: boolean;
+  endsPath: boolean;
+}
+
+export interface PreparedStrokeGeometry {
+  points?: StrokePoint[];
+  outline?: number[][];
+  centerline?: StrokePoint[];
+  centerlineParts?: PreparedCenterlinePart[];
+}
+
+export interface PrepareStrokeOptions {
+  isFinal?: boolean;
+}
+
+export function prepareStrokeGeometry(stroke: Stroke, zoom: number, options?: PrepareStrokeOptions,
+  previous?: PreparedStrokeGeometry): PreparedStrokeGeometry {
+  const { points, brush, snappedShape, shape } = stroke;
+  if (shape || snappedShape || !points.length) return {};
+
+  // Keep every raw corner at zero and preserve the original arc length and pressure in ruler mode.
+  const smoothing = brush.smoothing;
+  const samples = smoothing > 0 && smoothing < rulerSmoothingThreshold ? decimatePointsForZoom(points, zoom) : points;
+  const smoothed = previous?.points && previous.points.length < points.length && zoom >= .75 &&
+    smoothing > 0 && smoothing <= .75 ? appendSmoothedPoints(points, smoothing, previous.points) :
+    smoothPoints(samples, smoothing, stroke.rulerSnap);
+  const geometry: PreparedStrokeGeometry = samples !== points || smoothing > 0 ? { points: smoothed } : {};
+  if (brush.kind === 'engineering' || brush.kind === 'neon') geometry.centerline = smoothed;
+  else geometry.outline = buildStrokeOutline(smoothed, brush, stroke.pressureGamma ?? 1, {
+    pointerType: stroke.pointerType,
+    pressureSamples: points,
+    isFinal: options?.isFinal,
+  });
+  return geometry;
+}
+
+export type GeometryRequest =
+  | { kind: 'prepare'; strokes: readonly Stroke[]; zoom: number; options?: PrepareStrokeOptions }
+  | { kind: 'cluster'; strokes: readonly ClusterStroke[]; proximityThreshold?: number };
+
+export type GeometryResponse =
+  | { kind: 'prepare'; geometry: PreparedStrokeGeometry[] }
+  | { kind: 'cluster'; clusterIds: Stroke['cluster_id'][] }
+  | { kind: 'error' };
+
+export function performGeometryRequest(request: GeometryRequest): GeometryResponse {
+  if (request.kind === 'prepare') {
+    return { kind: 'prepare', geometry: request.strokes.map((stroke) => prepareStrokeGeometry(stroke, request.zoom, request.options)) };
+  }
+  const clusterIds = assignDirtyClusters(request.strokes, request.proximityThreshold).map((stroke) => stroke.cluster_id);
+  return { kind: 'cluster', clusterIds };
+}

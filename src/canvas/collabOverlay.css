@@ -1,0 +1,71 @@
+.collab-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 19;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.collab-ink {
+  position: absolute;
+  inset: 0;
+}
+
+.collab-ink polyline {
+  fill: none;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.collab-stroke[data-cancelled='true'] {
+  transition: opacity 100ms ease-out;
+  opacity: 0;
+}
+
+.collab-cursor {
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: flex;
+  align-items: flex-start;
+  transition: transform 60ms linear;
+}
+
+.collab-cursor[data-active='true'] svg {
+  animation: collab-cursor-pulse 700ms ease-in-out infinite alternate;
+}
+
+.collab-cursor-name {
+  position: relative;
+  margin-top: 12px;
+  max-width: 130px;
+  padding: 2px 7px;
+  overflow: hidden;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--collab-color) 25%, rgba(255, 255, 255, 0.42));
+  background: rgba(24, 26, 31, 0.84);
+  box-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.18), 0 1px 3px rgba(0, 0, 0, 0.22);
+  color: #F5F5F7;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.35;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.collab-laser {
+  animation: collab-laser-fade 1800ms ease-out both;
+}
+
+@keyframes collab-cursor-pulse {
+  to { transform: scale(1.04); opacity: 0.88; }
+}
+
+@keyframes collab-laser-fade {
+  to { opacity: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .collab-cursor { transition: none; }
+  .collab-cursor[data-active='true'] svg { animation: none; }
+}

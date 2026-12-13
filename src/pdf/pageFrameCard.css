@@ -1,0 +1,84 @@
+.page-frame-card {
+  position: absolute;
+  box-sizing: border-box;
+  pointer-events: none;
+  border: 0.5px solid var(--lg-outer-border);
+  border-radius: 12px;
+  background: var(--surface);
+  box-shadow: var(--lg-shadow-md);
+}
+
+.page-frame-card[data-selected] { outline: 1px solid var(--accent); }
+.page-frame-card-raster, .page-frame-card-status { position: absolute; inset: 0; border-radius: inherit; overflow: hidden; }
+.page-frame-card-raster > canvas { display: block; width: 100%; height: 100%; object-fit: contain; }
+.page-frame-card-status { display: grid; place-items: center; color: var(--text-secondary); font-size: 13px; }
+
+.page-frame-card .page-frame-card-source {
+  position: absolute;
+  inset: 8px auto auto 8px;
+  max-width: calc(100% - 16px);
+  min-height: 28px;
+  padding: 2px 4px 2px 9px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 550;
+  white-space: nowrap;
+}
+
+.page-frame-card-source-title { overflow: hidden; text-overflow: ellipsis; }
+.page-frame-card-source-page { padding-inline: 4px; }
+
+.page-frame-card-jump {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  min-height: 22px;
+  padding: 0 5px;
+  border: 0;
+  border-radius: inherit;
+  background: transparent;
+  color: var(--accent-strong);
+  font: inherit;
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+.page-frame-card-jump svg { flex: none; }
+.page-frame-card-jump:is(:hover, :focus-visible) { background: var(--lg-control-hover); }
+.ink-canvas-disabled .page-frame-card-jump,
+.ink-link-picking .page-frame-card-jump { visibility: hidden; }
+
+.page-frame-card-jump-error {
+  position: absolute;
+  inset: calc(100% + 4px) 0 auto auto;
+  padding: 4px 8px;
+  border-radius: inherit;
+  background: var(--surface);
+  color: var(--text-primary);
+}
+
+.ink-object.ink-pdf-clip {
+  outline: 0.5px solid var(--lg-outer-border);
+  outline-offset: -0.5px;
+  border-radius: 12px;
+  box-shadow: var(--lg-shadow-md);
+}
+
+.ink-object.ink-pdf-clip > img { border-radius: inherit; }
+
+.ink-pdf-clip > .ink-clip-page {
+  min-height: 22px;
+  padding-inline: 8px;
+  border: 0.5px solid var(--lg-outer-border);
+  background: var(--lg-control-bg);
+  box-shadow: inset 0 0.5px 0 var(--lg-rim-top), var(--lg-shadow-sm);
+  font: 550 11px / 1 var(--font-ui, system-ui);
+}
+
+.ink-pdf-clip > .ink-clip-page:not(:disabled):is(:hover, :focus-visible) {
+  color: var(--accent-strong);
+  background: var(--lg-control-hover);
+}

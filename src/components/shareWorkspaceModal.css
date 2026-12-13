@@ -1,0 +1,270 @@
+.ink-dialog.share-workspace-dialog {
+  --lg-modal-bg: light-dark(rgba(250, 251, 253, .92), rgba(28, 30, 35, .95));
+  --ink-text-secondary: light-dark(#484b53, #e0e2e9);
+  --ink-text-muted: light-dark(#565a61, #c9cdd5);
+  --share-accent: light-dark(#007aff, #0a84ff);
+  --share-dialog-gutter: clamp(12px, 4vw, calc(24px * var(--ink-ui-scale)));
+  --lg-prominent-bg: var(--share-accent);
+  --danger: light-dark(#b91c1c, #ff6961);
+  width: min(calc(560px * var(--ink-ui-scale)), calc(100vw - 24px));
+  max-height: calc(100dvh - 32px);
+  user-select: text;
+}
+
+.share-workspace-dialog :is(.ink-dialog-head, .ink-dialog-body) {
+  padding-inline: var(--share-dialog-gutter);
+}
+
+.share-workspace-content,
+.share-workspace-empty {
+  padding-block: 16px 20px;
+}
+
+.share-workspace-content,
+.share-workspace-form fieldset,
+.share-workspace-empty {
+  display: grid;
+  gap: 14px;
+}
+
+.share-workspace-form fieldset {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.share-workspace-empty {
+  justify-items: start;
+  color: var(--ink-text-secondary);
+}
+
+.share-workspace-empty p {
+  margin: 0;
+}
+
+.share-workspace-section {
+  min-width: 0;
+}
+
+.share-workspace-section .apple-group-caption {
+  color: var(--ink-text-secondary);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.share-workspace-section .apple-row {
+  gap: 8px;
+  padding-inline: clamp(8px, 2.5vw, 14px);
+}
+
+.share-workspace-permissions {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.55fr);
+}
+
+.share-workspace-expiry {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+}
+
+.share-workspace-expiry-units {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.share-workspace-segments.is-stretch button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 29px;
+  padding-inline: 2px;
+  white-space: normal;
+}
+
+.share-workspace-segments svg,
+.share-workspace-switch-label + .liquid-switch-control,
+.share-workspace-backup svg {
+  flex-shrink: 0;
+}
+
+.share-workspace-segments button:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.share-workspace-section label[for] {
+  cursor: pointer;
+}
+
+.share-workspace-current-expiry {
+  flex-wrap: wrap;
+}
+
+.share-workspace-status {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: var(--r-pill);
+  background: var(--lg-well-bg);
+  color: var(--ink-text-secondary);
+  font-size: var(--ink-fs-2xs);
+  font-weight: 500;
+}
+
+.share-workspace-input-row .ink-glass-input {
+  flex: 1 1 0;
+}
+
+.share-workspace-section .ink-glass-input {
+  width: 100%;
+  min-height: 34px;
+  border-radius: 10px;
+  font-size: var(--ink-fs-xs);
+}
+
+.share-workspace-section .ink-glass-input::placeholder {
+  color: var(--ink-text-muted);
+  opacity: 1;
+}
+
+.share-workspace-section .ink-glass-input:focus {
+  outline: 2px solid var(--share-accent);
+  outline-offset: 1px;
+}
+
+.share-workspace-link-row .ink-glass-input {
+  font-family: var(--font-mono);
+  text-overflow: ellipsis;
+}
+
+.share-workspace-section .share-workspace-custom-expiry {
+  display: grid;
+  justify-content: stretch;
+}
+
+.share-workspace-custom-expiry-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(96px, 1fr);
+  gap: 8px;
+  width: min(100%, 240px);
+}
+
+.share-workspace-expiry-invalid {
+  color: var(--danger);
+}
+
+.share-workspace-form-actions,
+.share-workspace-section .share-workspace-link-actions,
+.share-workspace-section .share-workspace-confirm {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.share-workspace-form-actions .lg-btn-prominent:disabled {
+  --lg-prominent-bg: var(--lg-well-bg);
+  color: var(--ink-text-muted) !important;
+  opacity: 1 !important;
+}
+
+.share-workspace-confirm p {
+  flex: 1 0 100%;
+}
+
+.share-workspace-backup,
+.share-workspace-error {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  margin: 0;
+  padding: 9px 12px;
+  border: 0.5px solid var(--set-divider);
+  border-radius: 12px;
+  background: var(--lg-well-bg);
+  font-size: var(--ink-fs-xs);
+  line-height: 1.45;
+}
+
+.share-workspace-backup {
+  color: var(--ink-text-primary);
+}
+
+.share-workspace-backup svg {
+  color: var(--share-accent);
+}
+
+.share-workspace-error {
+  color: var(--danger);
+}
+
+.share-workspace-people {
+  max-height: 148px;
+  overflow: auto;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.share-workspace-people .apple-row-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.share-acl-summary,
+.share-acl .share-acl-add {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+}
+
+.share-acl .ink-glass-input {
+  min-width: 0;
+  min-height: 32px;
+  font-size: var(--ink-fs-xs);
+}
+
+.share-acl .share-acl-add {
+  grid-template-columns: minmax(0, 1fr) auto auto;
+}
+
+.share-acl-options {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+
+.share-acl-options > .lg-pill-button {
+  justify-self: start;
+}
+
+.share-acl-permissions {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.share-acl button[aria-expanded="true"] .lucide-chevron-down {
+  transform: rotate(180deg);
+}
+
+.share-acl-override {
+  margin: 0;
+  color: var(--ink-text-muted);
+}
+
+.share-acl-override button {
+  border: 0;
+  background: transparent;
+  color: var(--share-accent);
+  font: inherit;
+  padding: 0;
+  cursor: pointer;
+}

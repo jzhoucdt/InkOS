@@ -1,0 +1,34 @@
+.docx-page-content.docx-page-layout {
+  position: absolute;
+  top: 0;
+  transform-origin: top left;
+  overflow: hidden;
+  background: transparent;
+}
+
+.docx-workspace:not([data-embedded], .study-pane .docx-workspace) > .pdf-scroll-stage {
+  margin-block-start: 54px;
+}
+
+.docx-reading-status.lg-control {
+  position: absolute;
+  z-index: 6;
+  inset: auto 12px 12px auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+  padding: 0 10px;
+  border-radius: 999px;
+  color: var(--text-primary);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.docx-reading-zoom {
+  padding-inline-start: 8px;
+  border-inline-start: 1px solid var(--lg-outer-border);
+  color: var(--text-secondary);
+}

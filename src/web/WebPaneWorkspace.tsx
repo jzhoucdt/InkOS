@@ -1,0 +1,154 @@
+import { ArrowRight, BookmarkPlus, ExternalLink, Globe, Monitor, Scan } from 'lucide-react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { runtimeAdapter, type WebPaneAnchor } from '../runtime/adapter';
+import { updateWorkspaceConfig } from '../store/library';
+import { captureResourceAnchor, useResourceJump, type ResourcePaneProps } from '../store/resourceAnchors';
+import { mountNativePane } from './nativePane';
+import { RegionCapture } from './RegionCapture';
+import { parseWebPaneUrl, webPaneEmbedUrl } from './webPaneUrl';
+import './webPaneWorkspace.css';
+
+function WebPlayer({ address, title }: { address: WebPaneAnchor; title: string }) {
+  const embed = webPaneEmbedUrl(address.url, address.timestampSec);
+  const guidance = <div className="web-pane-guide ink-material-l2">
+    <Monitor size={15} aria-hidden="true" />
+    <span>使用 InkOS 桌面版浏览任意学习网站、同步视频时间并截取区域。</span>
+  </div>;
+  if (!embed) return <div className="web-pane-fallback">
+    <Globe size={26} aria-hidden="true" />
+    <strong>{new URL(address.url).hostname}</strong>
+    <a href={address.url} target="_blank" rel="noopener noreferrer">
+      在新标签页中打开 <ExternalLink size={14} aria-hidden="true" />
+    </a>
+    {guidance}
+  </div>;
+
+  return <>
+    <iframe title={title} src={embed} referrerPolicy="strict-origin-when-cross-origin"
+      sandbox="allow-scripts allow-same-origin allow-presentation allow-popups"
+      allow="encrypted-media; picture-in-picture" />
+    {guidance}
+  </>;
+}
+
+export function WebPaneWorkspace({ workspaceId, paneId, resource, readOnly, getCanvasCenter }: ResourcePaneProps) {
+  const host = useRef<HTMLDivElement>(null);
+  const native = useRef<ReturnType<typeof mountNativePane> | null>(null);
+  const bridge = runtimeAdapter.webPane;
+  const savedUrl = parseWebPaneUrl(resource.url ?? '')?.href ?? '';
+  const [address, setAddress] = useState<WebPaneAnchor>({ url: savedUrl });
+  const [draft, setDraft] = useState(savedUrl);
+  const [message, setMessage] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [capture, setCapture] = useState<{ anchor: WebPaneAnchor; screenshot: string }>();
+  const previousUrl = useRef(savedUrl);
+  const hasAddress = !!address.url;
+
+  useLayoutEffect(() => {
+    if (!bridge || !host.current || !hasAddress) return;
+    const child = mountNativePane(bridge, host.current, address.url, () => setMessage('无法显示网页，请重新打开标签。'));
+    native.current = child;
+    return () => {
+      native.current = null;
+      child.dispose();
+    };
+  }, [bridge, resource.id, hasAddress]);
+
+  function endCapture() {
+    native.current?.freeze(false);
+    setCapture(undefined);
+  }
+
+  async function navigate(next: WebPaneAnchor, source: 'jump' | 'manual' | 'sync') {
+    const url = parseWebPaneUrl(next.url)?.href;
+    if (!url) {
+      setMessage('请输入有效的公开 HTTP 或 HTTPS 网址。');
+      return;
+    }
+    setMessage('');
+    endCapture();
+    const child = native.current;
+    try {
+      const destination = { ...next, url };
+      if (child) {
+        if (source === 'jump') await child.seek(destination);
+        else await child.navigate(url);
+        if (native.current !== child) return;
+      }
+      setAddress(destination);
+      setDraft(url);
+      if (source === 'manual' && !readOnly && url !== savedUrl) {
+        previousUrl.current = url;
+        await updateWorkspaceConfig(workspaceId, (config) => ({
+          ...config, resources: config.resources.map((entry) => entry.id === resource.id ? { ...entry, url } : entry),
+        }), { recordHistory: true });
+      }
+    } catch {
+      setMessage('无法打开或保存该网址，请重试。');
+    }
+  }
+
+  useEffect(() => {
+    if (previousUrl.current === savedUrl) return;
+    previousUrl.current = savedUrl;
+    void navigate({ url: savedUrl }, 'sync');
+  }, [savedUrl]);
+
+  useResourceJump(workspaceId, paneId, resource.id, (anchor) => {
+    if (anchor.kind !== 'web-anchor') return;
+    const { url = savedUrl, timestampSec, scrollY } = anchor;
+    void navigate({ url, timestampSec, scrollY }, 'jump');
+  });
+
+  async function bookmark(withScreenshot: boolean) {
+    const child = native.current;
+    if (!child || readOnly || busy) return;
+    setBusy(true);
+    setMessage('');
+    try {
+      const { url, timestampSec, scrollY } = await child.getAnchor();
+      if (!parseWebPaneUrl(url)) throw new Error('Invalid address');
+      const anchor = { url, timestampSec: timestampSec ?? undefined, scrollY: scrollY ?? undefined };
+      if (withScreenshot) {
+        // The native view covers DOM overlays. Freeze its visible pixels, then
+        // crop the selection locally without accessing page or player sources.
+        const screenshot = await child.capture();
+        if (child !== native.current) return;
+        if (!screenshot.startsWith('data:image/png;base64,')) throw new Error('Invalid screenshot');
+        child.freeze(true);
+        setCapture({ anchor, screenshot });
+      } else {
+        await captureResourceAnchor(workspaceId, resource, { kind: 'web-anchor', ...anchor }, undefined, getCanvasCenter);
+      }
+    } catch {
+      setMessage(withScreenshot ? '无法截取当前页面。' : '无法保存当前位置。');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return <section className="web-pane-workspace" aria-label="学习网页">
+    <form className="web-pane-bar ink-material-l2" onSubmit={(event) => {
+      event.preventDefault();
+      void navigate({ url: draft }, 'manual');
+    }}>
+      <Globe size={15} aria-hidden="true" />
+      <input aria-label="网页地址" inputMode="url" spellCheck={false} value={draft} disabled={busy || !!capture}
+        onChange={(event) => setDraft(event.target.value)} onFocus={(event) => event.target.select()} />
+      <button type="submit" title="前往" aria-label="前往" disabled={busy || !!capture}><ArrowRight size={16} /></button>
+      {bridge && !readOnly && <>
+        <button type="button" title="将当前位置链接到画布" aria-label="将当前位置链接到画布"
+          disabled={busy || !!capture || !hasAddress} onClick={() => void bookmark(false)}><BookmarkPlus size={17} /></button>
+        <button type="button" title="截取区域到画布" aria-label="截取区域到画布"
+          disabled={busy || !!capture || !hasAddress} onClick={() => void bookmark(true)}><Scan size={17} /></button>
+      </>}
+    </form>
+    {message && <div className="web-pane-message" role="alert">{message}</div>}
+    <div className="web-pane-host" data-native={!!bridge || undefined} ref={host}>
+      {!hasAddress && <p>请输入公开的网页地址。</p>}
+      {!bridge && hasAddress && <WebPlayer address={address} title={resource.label} />}
+      {capture && <RegionCapture screenshot={capture.screenshot} onCancel={endCapture}
+        onSave={(blob) => captureResourceAnchor(workspaceId, resource, { kind: 'web-anchor', ...capture.anchor }, blob, getCanvasCenter)} />}
+    </div>
+  </section>;
+}

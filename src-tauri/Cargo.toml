@@ -1,0 +1,36 @@
+[package]
+name = "inkos"
+version = "0.5.0"
+edition = "2021"
+license = "AGPL-3.0-only"
+
+[lib]
+name = "inkos_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "system-proxy"] }
+semver = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tauri = { version = "2", features = ["tray-icon", "unstable"] }
+tokio = { version = "1", features = ["sync", "time"] }
+tauri-plugin-process = "2"
+tempfile = "3"
+url = "2"
+
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+tauri-plugin-updater = "2"
+
+[target.'cfg(windows)'.dependencies]
+base64 = "0.22"
+png = "0.18"
+webview2-com = "0.39"
+windows = { version = "0.62", features = ["Win32_System_Com", "Win32_UI_Shell"] }
+tauri-plugin-single-instance = "2"
+windows-sys = { version = "0.60", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Threading"] }
+

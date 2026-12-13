@@ -1,0 +1,16 @@
+/node_modules/
+/dist/
+/coverage/
+/src-tauri/target/
+/src-tauri/gen/
+/bench/fixtures/
+/bench/output/_*.json
+*.tsbuildinfo
+*.log
+.env
+.env.*
+!.env.example
+.DS_Store
+Thumbs.db
+
+/bench/output/

@@ -1,0 +1,31 @@
+.docx-page-content {
+  box-sizing: border-box;
+  width: 794px;
+  padding: 56px;
+  color: #242424;
+  background: #fff;
+  font: 16px/1.53 Georgia, "Noto Serif", serif;
+  overflow-wrap: anywhere;
+}
+.docx-page-content p, .docx-page-content ul, .docx-page-content ol, .docx-page-content dl,
+.docx-page-content blockquote, .docx-page-content table, .docx-page-content pre, .docx-page-content figure { margin: 0 0 12px; }
+.docx-page-content h1, .docx-page-content h2, .docx-page-content h3,
+.docx-page-content h4, .docx-page-content h5, .docx-page-content h6 { color: #161616; margin: 0 0 10px; line-height: 1.24; font-weight: 700; }
+.docx-page-content h1 { font-size: 30px; }
+.docx-page-content h2 { font-size: 24px; }
+.docx-page-content h3 { font-size: 20px; }
+.docx-page-content h4, .docx-page-content h5, .docx-page-content h6 { font-size: 17px; }
+.docx-page-content ul, .docx-page-content ol { padding-left: 28px; }
+.docx-page-content ul { list-style-type: disc; }
+.docx-page-content ol { list-style-type: decimal; }
+.docx-page-content li > p:last-child, .docx-page-content td > p:last-child, .docx-page-content th > p:last-child { margin-bottom: 0; }
+.docx-page-content img { vertical-align: middle; object-fit: contain; max-width: 100%; max-height: 966px; }
+.docx-page-content table { border-collapse: collapse; width: 100%; table-layout: fixed; }
+.docx-page-content td, .docx-page-content th { border: 1px solid #d5d9de; padding: 5px 8px; vertical-align: top; }
+.docx-page-content th { background: #f3f4f6; }
+.docx-page-content a { color: #224d89; text-decoration: underline; }
+.docx-page-content blockquote { border-inline-start: 2px solid #d5d9de; padding-inline-start: 12px; }
+.docx-page-content pre { white-space: pre-wrap; }
+.docx-page-content sub, .docx-page-content sup { font-size: 75%; }
+.docx-page-content dt { font-weight: 700; }
+.docx-page-content dd { margin-inline-start: 16px; }

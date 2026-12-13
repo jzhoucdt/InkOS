@@ -1,0 +1,209 @@
+import { invoke } from '@tauri-apps/api/core';
+import { version } from '../../package.json';
+import { runtimeAdapter } from './adapter';
+
+export const APP_VERSION = version;
+
+export interface DesktopUpdateInfo {
+  version: string;
+  notes?: string | null;
+  pubDate?: string | null;
+  url: string;
+  signature?: string | null;
+  sha256?: string | null;
+}
+
+export interface DesktopUpdaterConfig {
+  configured: boolean;
+  hasPubkey: boolean;
+  endpoints: string[];
+  currentVersion: string;
+}
+
+export interface DesktopUpdateCheckResult {
+  status: 'unconfigured' | 'up-to-date' | 'available';
+  currentVersion: string;
+  update: DesktopUpdateInfo | null;
+  message?: string | null;
+}
+
+export interface UpdateInstallProgress {
+  phase: 'downloading' | 'installing' | 'restarting';
+  downloaded: number;
+  total: number | null;
+  percent: number;
+}
+
+export interface UpdaterPrefs {
+  autoCheck: boolean;
+  customEndpoint: string;
+}
+
+const versionPattern = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([\da-z-]+(?:\.[\da-z-]+)*))?(?:\+[\da-z-]+(?:\.[\da-z-]+)*)?$/i;
+const prefsKey = 'inkos-updater-prefs';
+const dismissedKey = 'inkos-updater-dismissed';
+const defaultPrefs: UpdaterPrefs = { autoCheck: true, customEndpoint: '' };
+
+function normalizeVersion(value: string): string {
+  return value.trim().replace(/^v/i, '');
+}
+
+function parseVersion(value: string) {
+  const match = versionPattern.exec(normalizeVersion(value));
+  if (!match) return null;
+  const preRelease = match[4]?.split('.') ?? [];
+  if (preRelease.some((id) => /^0\d+$/.test(id))) return null;
+  return { core: [match[1], match[2], match[3]], preRelease };
+}
+
+function compareNumbers(left: string, right: string): number {
+  if (left.length !== right.length) return Math.sign(left.length - right.length);
+  return left === right ? 0 : left < right ? -1 : 1;
+}
+
+export function compareSemver(a: string, b: string): number {
+  const left = parseVersion(a);
+  const right = parseVersion(b);
+  if (!left || !right) throw new Error('无效的语义版本号。');
+
+  for (const [index, part] of left.core.entries()) {
+    const comparison = compareNumbers(part, right.core[index]);
+    if (comparison !== 0) return comparison;
+  }
+
+  if (left.preRelease.length === 0) return right.preRelease.length === 0 ? 0 : 1;
+  if (right.preRelease.length === 0) return -1;
+
+  for (const [index, part] of left.preRelease.entries()) {
+    const other = right.preRelease[index];
+    if (other === undefined) return 1;
+    if (part === other) continue;
+    const partIsNumber = /^\d+$/.test(part);
+    const otherIsNumber = /^\d+$/.test(other);
+    if (partIsNumber && otherIsNumber) return compareNumbers(part, other);
+    if (partIsNumber !== otherIsNumber) return partIsNumber ? -1 : 1;
+    return part < other ? -1 : 1;
+  }
+  return Math.sign(left.preRelease.length - right.preRelease.length);
+}
+
+export function normalizeUpdateEndpoint(raw: string): string | null {
+  const endpoint = raw.trim();
+  if (!/^https:\/\/[^/?#]+/i.test(endpoint) || /[\s\\]/.test(endpoint)) return null;
+  try {
+    const url = new URL(endpoint);
+    return url.hostname && !url.username && !url.password ? endpoint : null;
+  } catch {
+    return null;
+  }
+}
+
+function record(raw: unknown): Record<string, unknown> | null {
+  return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw as Record<string, unknown> : null;
+}
+
+function optionalString(raw: unknown): string | null {
+  return typeof raw === 'string' ? raw : null;
+}
+
+export function parseReleaseManifest(raw: unknown): DesktopUpdateInfo | null {
+  const manifest = record(raw);
+  if (!manifest || typeof manifest.version !== 'string' || !parseVersion(manifest.version)) return null;
+
+  const platforms = record(manifest.platforms);
+  const candidates = [record(platforms?.['windows-x86_64-nsis']), record(platforms?.['windows-x86_64']), manifest];
+  for (const candidate of candidates) {
+    if (typeof candidate?.url !== 'string' || !candidate.url.trim()) continue;
+    const url = normalizeUpdateEndpoint(candidate.url);
+    if (!url) return null;
+    return {
+      version: normalizeVersion(manifest.version),
+      notes: optionalString(manifest.notes),
+      pubDate: optionalString(manifest.pub_date),
+      url,
+      signature: optionalString(candidate.signature),
+      sha256: optionalString(candidate.sha256) ?? optionalString(manifest.sha256),
+    };
+  }
+  return null;
+}
+
+export function isDesktopUpdaterAvailable(): boolean {
+  return runtimeAdapter.platform === 'tauri';
+}
+
+export function loadUpdaterPrefs(): UpdaterPrefs {
+  try {
+    const saved = record(JSON.parse(globalThis.localStorage?.getItem(prefsKey) ?? 'null'));
+    return {
+      autoCheck: typeof saved?.autoCheck === 'boolean' ? saved.autoCheck : defaultPrefs.autoCheck,
+      customEndpoint: typeof saved?.customEndpoint === 'string' ? saved.customEndpoint : defaultPrefs.customEndpoint,
+    };
+  } catch {
+    return { ...defaultPrefs };
+  }
+}
+
+export function saveUpdaterPrefs(prefs: UpdaterPrefs): void {
+  try {
+    globalThis.localStorage?.setItem(prefsKey, JSON.stringify(prefs));
+  } catch { /* Storage can be unavailable in browsers with restricted persistence. */ }
+}
+
+export function isUpdateDismissed(version: string): boolean {
+  try {
+    return globalThis.localStorage?.getItem(`${dismissedKey}:${normalizeVersion(version).split('+')[0]}`) === 'true';
+  } catch {
+    return false;
+  }
+}
+
+export function dismissUpdate(version: string): void {
+  try {
+    globalThis.localStorage?.setItem(`${dismissedKey}:${normalizeVersion(version).split('+')[0]}`, 'true');
+  } catch { /* Storage can be unavailable in browsers with restricted persistence. */ }
+}
+
+function resolveOverride(customEndpoint?: string): string | undefined {
+  if (!customEndpoint?.trim()) return undefined;
+  const endpoint = normalizeUpdateEndpoint(customEndpoint);
+  if (!endpoint) throw new Error('自定义更新源必须是有效的 HTTPS URL。');
+  return endpoint;
+}
+
+export function getDesktopUpdaterConfig(): Promise<DesktopUpdaterConfig> {
+  return invoke('get_updater_config');
+}
+
+export async function checkDesktopUpdate(customEndpoint?: string): Promise<DesktopUpdateCheckResult> {
+  return invoke('check_for_update', { endpoint: resolveOverride(customEndpoint) });
+}
+
+function installerFilename(url: string): string {
+  const filename = new URL(url).pathname.split('/').at(-1) ?? '';
+  if (filename.length <= 128 && /^[a-z\d][a-z\d_.-]*\.(?:exe|msi)$/i.test(filename) && !filename.includes('..')
+    && !/^(?:con|prn|aux|nul|com\d|lpt\d)\./i.test(filename)) {
+    return filename;
+  }
+  return `InkOS-setup.${/\.msi$/i.test(filename) ? 'msi' : 'exe'}`;
+}
+
+export async function installDesktopUpdate(
+  update: DesktopUpdateInfo,
+  options?: { customEndpoint?: string; onProgress?: (progress: UpdateInstallProgress) => void },
+): Promise<'restarting' | 'installer-started' | 'up-to-date'> {
+  const endpoint = resolveOverride(options?.customEndpoint);
+  const { listen } = await import('@tauri-apps/api/event');
+  const unlisten = await listen<UpdateInstallProgress>('inkos://updater-progress', ({ payload }) => options?.onProgress?.(payload));
+  try {
+    const result = await invoke<'up-to-date' | 'restarting' | null>('install_update', { endpoint }).catch(async (error: unknown) => {
+      const url = normalizeUpdateEndpoint(update.url);
+      if (!url || !update.sha256 || !/^[a-f\d]{64}$/i.test(update.sha256)) throw error;
+      await invoke('download_and_run_installer', { url, filename: installerFilename(url), expectedSha256: update.sha256 });
+      return 'installer-started' as const;
+    });
+    return result ?? 'restarting';
+  } finally {
+    unlisten();
+  }
+}

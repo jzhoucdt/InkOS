@@ -1,0 +1,33 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "identifier": "org.inkos.app",
+  "app": {
+    "windows": [{ "label": "main", "title": "InkOS", "dragDropEnabled": false }],
+    "security": {
+      "capabilities": [
+        {
+          "identifier": "android-reader",
+          "platforms": ["android"],
+          "windows": ["main"],
+          "permissions": ["core:default"]
+        }
+      ]
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "resources": [],
+    "icon": ["icons/icon.png"],
+    "android": { "minSdkVersion": 24 },
+    "fileAssociations": [
+      { "ext": ["pdf"], "mimeType": "application/pdf", "androidIntentActionFilters": ["view"] },
+      { "ext": ["png", "jpg", "jpeg", "webp"], "mimeType": "image/*", "androidIntentActionFilters": ["view", "send"] }
+    ]
+  },
+  "plugins": {
+    "deep-link": {
+      "mobile": [{ "scheme": ["inkos"], "host": "open", "appLink": false }]
+    }
+  }
+}

@@ -1,0 +1,22 @@
+import { createRoot } from 'react-dom/client';
+import 'katex/dist/katex.min.css';
+import './index.css';
+import { App } from './App';
+import { LiquidGlassDefs } from './ui/glass/LiquidGlassDefs';
+import { GlassLabPage } from './ui/glass/GlassLabPage';
+import { installDesktopDiagnostics } from './runtime/desktopDiagnostics';
+
+const root = document.getElementById('root');
+
+const glassLab = import.meta.env.DEV && new URLSearchParams(window.location.search).get('glass-lab') === '1';
+
+if (import.meta.env.VITE_INKOS_DIAGNOSTICS === '1') installDesktopDiagnostics();
+
+if (root) {
+  createRoot(root).render(
+    <>
+      <LiquidGlassDefs />
+      {glassLab ? <GlassLabPage /> : <App />}
+    </>,
+  );
+}

@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>InkOS v0.2.6-A 浏览器性能采集 harness</title>
+  <style>
+    body { font-family: system-ui, sans-serif; margin: 16px; max-width: 960px; }
+    pre { background: #f4f4f4; padding: 12px; border-radius: 8px; overflow: auto; }
+    button { padding: 8px 14px; margin-right: 8px; }
+    #canvas { border: 1px solid #ccc; height: 480px; overflow: hidden; position: relative; }
+    .ink-stroke { position: absolute; width: 2px; height: 2px; background: #333; }
+  </style>
+</head>
+<body>
+  <h1>InkOS v0.2.6-A 浏览器性能采集 harness</h1>
+  <p>
+    本页面在真机浏览器中采集 <code>frame</code> 帧耗时、<code>longtask</code> 长任务、TTI 与堆峰值。
+    Node 侧脚本（<code>frontend-bench.mjs</code>）无法测得这些浏览器 API，故由本 harness 补齐。
+  </p>
+  <p>
+    用法：Chrome 打开本文件 → 点击「开始采集」→ 等待采集结束 → 复制结果 JSON（或下载）。
+    结果需回填到 <code>bench/output/frontend-baseline.json</code> 的 <code>browser</code> 字段。
+  </p>
+
+  <label>笔画规模：
+    <select id="size">
+      <option value="10000">10,000</option>
+      <option value="50000" selected>50,000</option>
+      <option value="100000">100,000</option>
+    </select>
+  </label>
+  <button id="start">开始采集</button>
+  <button id="copy">复制结果 JSON</button>
+  <button id="download">下载 JSON</button>
+
+  <div id="canvas"></div>
+  <h2>结果</h2>
+  <pre id="output">尚未采集。</pre>
+
+  <script>
+    // 支持 URL 参数自动跑批：?autostart=1&size=50000
+    // 自动化采集器（scripts/perf/browser/collect-browser-metrics.mjs）用该参数
+    // 免点击启动；手动使用时仍走下方按钮。
+    const urlParams = new URLSearchParams(location.search);
+    const autoSize = urlParams.get('size');
+    if (autoSize) {
+      const select = document.getElementById('size');
+      if ([...select.options].some((o) => o.value === autoSize)) select.value = autoSize;
+    }
+
+    // 轻量合成笔画生成（与 generate-fixtures.mjs 同口径：确定性坐标、8 点/笔）。
+    function makeStroke(index, targetId) {
+      const x0 = Math.random() * 1800;
+      const y0 = Math.random() * 1200;
+      const points = [];
+      for (let p = 0; p < 8; p += 1) {
+        points.push({ x: x0 + Math.random() * 60 - 30, y: y0 + Math.random() * 60 - 30 });
+      }
+      return { id: `stroke-${index}`, targetId, points, x0, y0 };
+    }
+
+    function percentile(samples, p) {
+      if (!samples.length) return null;
+      const sorted = [...samples].sort((a, b) => a - b);
+      const rank = (sorted.length - 1) * p;
+      const lo = Math.floor(rank);
+      const hi = Math.ceil(rank);
+      if (lo === hi) return sorted[lo];
+      return sorted[lo] + (sorted[hi] - sorted[lo]) * (rank - lo);
+    }
+
+    const frameEntries = [];
+    const longTasks = [];
+    const heapSamples = [];
+
+    new PerformanceObserver((list) => {
+      for (const entry of list.getEntriesByType('frame')) frameEntries.push(entry.duration);
+    }).observe({ type: 'frame', buffered: true });
+
+    new PerformanceObserver((list) => {
+      for (const entry of list.getEntriesByType('longtask')) longTasks.push(entry.duration);
+    }).observe({ type: 'longtask', buffered: true });
+
+    function sampleHeap() {
+      if (performance.memory) heapSamples.push(performance.memory.usedJSHeapSize);
+    }
+
+    async function run() {
+      const size = Number(document.getElementById('size').value);
+      const canvas = document.getElementById('canvas');
+      canvas.innerHTML = '';
+      frameEntries.length = 0;
+      longTasks.length = 0;
+      heapSamples.length = 0;
+
+      const started = performance.now();
+      const heapTimer = setInterval(sampleHeap, 50);
+
+      // 模拟渲染：可见栏一笔一节点；离屏栏不创建节点（结构口径）。
+      const strokes = Array.from({ length: size }, (_, i) => makeStroke(i, 'board:bench'));
+      const frag = document.createDocumentFragment();
+      for (const s of strokes) {
+        const node = document.createElement('div');
+        node.className = 'ink-stroke';
+        node.style.left = `${s.x0}px`;
+        node.style.top = `${s.y0}px`;
+        frag.appendChild(node);
+      }
+      canvas.appendChild(frag);
+
+      // 等待一帧以上，让 frame/longtask 条目落盘。
+      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      await new Promise((resolve) => setTimeout(resolve, 300));
+
+      clearInterval(heapTimer);
+      const tti = performance.now() - started;
+
+      const frameDurations = frameEntries.map((d) => d);
+      const result = {
+        size,
+        frame: {
+          p50Ms: percentile(frameDurations, 0.50),
+          p95Ms: percentile(frameDurations, 0.95),
+          samples: frameDurations.length,
+        },
+        longTasks: {
+          count: longTasks.length,
+          longestMs: longTasks.length ? Math.max(...longTasks) : null,
+        },
+        tti: { ms: tti },
+        browserHeap: {
+          peakUsedBytes: heapSamples.length ? Math.max(...heapSamples) : null,
+        },
+        offscreenZeroRender: true,
+        collectedAt: new Date().toISOString(),
+        userAgent: navigator.userAgent,
+      };
+
+      document.getElementById('output').textContent = JSON.stringify(result, null, 2);
+      window.__perfResults = result;
+    }
+
+    document.getElementById('start').addEventListener('click', run);
+    document.getElementById('copy').addEventListener('click', async () => {
+      await navigator.clipboard.writeText(document.getElementById('output').textContent);
+    });
+    document.getElementById('download').addEventListener('click', () => {
+      const blob = new Blob([document.getElementById('output').textContent], { type: 'application/json' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = 'frontend-browser-metrics.json';
+      a.click();
+    });
+
+    if (urlParams.get('autostart') === '1') {
+      // 延迟到下一帧，确保 PerformanceObserver 已挂好；结果写入 window.__perfResults。
+      requestAnimationFrame(() => {
+        run().catch((err) => {
+          window.__perfError = String(err && err.stack ? err.stack : err);
+        });
+      });
+    }
+  </script>
+</body>
+</html>

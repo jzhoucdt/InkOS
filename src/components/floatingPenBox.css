@@ -1,0 +1,118 @@
+/* Capsule pen dock — visuals are Tailwind (prototype CapsulePenDock); this file only handles dock positioning. */
+.ink-pen-box {
+  position: absolute;
+  z-index: 40;
+  width: max-content;
+  transition: opacity 200ms ease;
+}
+:root { --pen-dock-inset: max(20px, env(safe-area-inset-bottom)); }
+.ink-pen-bottom { left: 50%; bottom: var(--pen-dock-inset); transform: translateX(-50%); }
+
+/* The bottom capsule occupies one h-9 tool row plus py-1.5 on both sides. */
+.study-workspace:has(~ .ink-pen-bottom) {
+  --pen-dock-clearance: calc(var(--pen-dock-inset) + 3rem);
+}
+.ink-pen-left, .ink-pen-right { top: 50%; transform: translateY(-50%); }
+.ink-pen-left { left: 16px; }
+.ink-pen-right { right: 16px; }
+.ink-pen-tools { scrollbar-width: none; }
+.ink-pen-tools::-webkit-scrollbar { display: none; }
+.ink-pen-tools > :not(.lg-refract-backdrop) { position: relative; z-index: 1; }
+.ink-capsule-lens { border: 0; }
+.ink-pen-bottom .ink-capsule-lens[data-glass-tone="dark"] {
+  /* Keep light controls legible across white PDF pages and pale paper. */
+  --lg-lens-bg: rgba(20, 22, 30, 0.76);
+}
+
+@media (max-width: 480px) {
+  :root { --pen-dock-inset: max(12px, env(safe-area-inset-bottom)); }
+}
+
+/* ── Shared pen UI: selection badge, ink color row, floating panels ───────── */
+.ink-selection-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px 4px 8px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
+  background: var(--ink-glass);
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
+  box-shadow: var(--ink-shadow-md);
+  pointer-events: none;
+}
+.ink-selection-badge.is-inline { box-shadow: none; }
+.ink-selection-badge-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 0 var(--accent-ring);
+  animation: ink-selection-pulse 1.8s ease-out infinite;
+}
+@keyframes ink-selection-pulse {
+  0% { box-shadow: 0 0 0 0 var(--accent-ring); }
+  70% { box-shadow: 0 0 0 6px transparent; }
+  100% { box-shadow: 0 0 0 0 transparent; }
+}
+
+.ink-capsule-badge { position: absolute; z-index: 1; }
+.ink-capsule-badge-bottom { left: 50%; bottom: calc(100% + 8px); transform: translateX(-50%); }
+.ink-capsule-badge-left { left: 0; bottom: calc(100% + 8px); }
+.ink-capsule-badge-right { right: 0; bottom: calc(100% + 8px); }
+
+.ink-color-row {
+  padding: 8px;
+  border-radius: 10px;
+  border: 1px solid var(--ink-border);
+  background: var(--ink-subtle);
+}
+.ink-color-row-orb {
+  width: 26px;
+  height: 26px;
+  flex: none;
+  border-radius: 50%;
+  box-shadow: 0 0 0 1px rgba(22, 23, 26, 0.12), inset 0 1.5px 1px rgba(255, 255, 255, 0.4), inset 0 -2px 3px rgba(0, 0, 0, 0.16);
+}
+.ink-color-row-orb.is-mixed {
+  background: conic-gradient(#e5484d, #f5a524, #30a46c, #0091ff, #8e4ec6, #e5484d);
+}
+.ink-color-row-trigger {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 9px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--accent) 40%, var(--ink-border));
+  background: var(--ink-surface);
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+.ink-color-row-trigger:hover, .ink-color-row-trigger.is-open { background: var(--accent); color: #fff; }
+
+.ink-pen-panel { scrollbar-width: thin; }
+.ink-pen-panel.lg-surface {
+  position: fixed;
+  z-index: 55;
+  --lg-surface-bg: rgba(255, 255, 255, 0.44);
+  --lg-surface-blur: 14px;
+  --lg-surface-sat: 165%;
+}
+.ink-pen-panel.lg-surface[data-glass-tone="dark"],
+.dark .ink-pen-panel.lg-surface {
+  --lg-surface-bg: rgba(20, 22, 30, 0.72);
+  --lg-surface-blur: 16px;
+  --lg-surface-sat: 165%;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ink-selection-badge-dot { animation: none; }
+}

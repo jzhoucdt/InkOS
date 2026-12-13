@@ -1,0 +1,126 @@
+.ink-version-update-banner,
+.ink-desktop-updater {
+  --ink-update-blue: light-dark(#007aff, #0a84ff);
+  color: var(--ink-text-primary);
+  font-size: var(--ink-fs-sm);
+}
+
+.ink-version-update-banner.lg-modal {
+  position: fixed;
+  z-index: 61;
+  inset-inline-end: 16px;
+  bottom: 48px;
+  width: min(358px, calc(100vw - 32px));
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  padding: 14px 16px;
+  border-radius: 20px;
+}
+
+.ink-version-update-banner > :not(button, .lg-refract-backdrop) { grid-column: 1 / -1; }
+.ink-version-update-banner .ink-update-primary { justify-self: start; }
+.ink-version-update-banner .ink-update-dismiss { grid-column: 2; }
+.ink-version-update-banner .ink-update-heading { justify-content: space-between; }
+
+.ink-update-heading,
+.ink-update-check,
+.ink-update-progress-caption {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 9px;
+}
+
+.ink-version-update-banner .ink-update-heading h2 {
+  margin: 0;
+  font-size: var(--ink-fs-lg);
+  font-weight: 600;
+}
+
+.ink-update-version,
+.ink-update-desktop-badge {
+  padding: 2px 7px;
+  border: 0.5px solid var(--set-divider);
+  border-radius: var(--r-pill);
+  background: var(--lg-well-bg);
+  color: var(--ink-text-secondary);
+  font-size: var(--ink-fs-2xs);
+  white-space: nowrap;
+}
+
+.ink-update-desktop-badge { font-weight: 500; }
+
+.ink-update-notes,
+.ink-update-check p,
+.ink-update-feedback,
+.ink-update-error {
+  margin: 0;
+  color: var(--ink-text-secondary);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.ink-update-notes {
+  max-height: min(6em, 25vh);
+  overflow-y: auto;
+  white-space: pre-wrap;
+}
+
+.ink-update-primary {
+  --lg-prominent-bg: var(--ink-update-blue);
+}
+
+.ink-update-progress {
+  display: grid;
+  gap: 6px;
+}
+
+.ink-update-inline-install { justify-items: start; }
+.ink-update-inline-install .ink-update-progress { justify-self: stretch; }
+.ink-update-progress-caption { justify-content: space-between; color: var(--ink-text-secondary); font-size: var(--ink-fs-xs); }
+
+.ink-update-progress progress {
+  appearance: none;
+  display: block;
+  width: 100%;
+  height: 7px;
+  overflow: hidden;
+  border: 0.5px solid var(--lg-track-border);
+  border-radius: var(--r-pill);
+  background: var(--lg-track-bg);
+  accent-color: var(--ink-update-blue);
+}
+
+.ink-update-progress progress::-webkit-progress-bar { background: transparent; }
+.ink-update-progress progress::-webkit-progress-value {
+  border-radius: inherit;
+  background: var(--ink-update-blue);
+  box-shadow: inset 0 0.5px 0 var(--lg-rim-top);
+}
+.ink-update-progress progress::-moz-progress-bar {
+  border-radius: inherit;
+  background: var(--ink-update-blue);
+  box-shadow: inset 0 0.5px 0 var(--lg-rim-top);
+}
+
+.ink-update-endpoint .ink-glass-input:disabled { opacity: 0.55; }
+
+.ink-update-error,
+.ink-update-check .ink-update-error {
+  color: light-dark(#96292e, #ffa5a5);
+}
+
+.ink-update-inline-install > .ink-update-error,
+.ink-version-update-banner > .ink-update-error,
+.ink-update-feedback {
+  padding: 7px 10px;
+  border-radius: 9px;
+  background: var(--lg-well-bg);
+}
+
+.ink-update-inline-install > .ink-update-error,
+.ink-version-update-banner > .ink-update-error {
+  background: color-mix(in srgb, var(--danger) 10%, transparent);
+}

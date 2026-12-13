@@ -1,0 +1,29 @@
+# Install alongside requirements.txt. The two OpenCV distributions required
+# by the OCR packages must both use wheels compatible with NumPy 1.x.
+pillow>=10,<14
+numpy>=1.26,<2
+opencv-python>=4.8,<4.12
+opencv-python-headless>=4.8,<4.12
+# CPU default. Install only one distribution that provides the onnxruntime
+# import. After installing these requirements, uninstall onnxruntime,
+# onnxruntime-directml, and onnxruntime-gpu before switching variants.
+# RTX 4070 / CUDA 12: onnxruntime-gpu[cuda,cudnn]==1.24.4 and nvidia-cublas-cu12,
+# or the same ORT GPU wheel with existing compatible CUDA/cuDNN DLLs.
+# Windows without CUDA: onnxruntime-directml==1.24.4.
+# Some OCR dependencies declare the CPU wheel by name. See ocr-benchmark.md.
+onnxruntime>=1.18,<2
+rapidocr-onnxruntime==1.4.4
+rapid-latex-ocr==0.0.9
+requests>=2.32,<3
+pix2text==1.1.7
+# Newer RapidOCR versions changed the API imported by CnOCR and CnSTD.
+cnocr[ort-cpu]==2.3.2
+cnstd==1.2.7
+rapidocr==3.9.1
+# Keep the Pix2Text vision-to-sequence ONNX API compatible.
+optimum[onnxruntime]==1.27.0
+transformers==4.53.3
+torch==2.8.0
+torchvision==0.23.0
+sympy>=1.14,<2
+antlr4-python3-runtime==4.11.*

@@ -1,0 +1,81 @@
+import { requestShareApi } from './collabClient';
+import type { SyncConfig } from './syncClient';
+
+type AclConfig = Pick<SyncConfig, 'serverUrl' | 'authToken'>;
+
+export interface RevertBatchResult {
+  batchId: string;
+  reverted: string[];
+  skipped: Array<{ entityId: string; reason: string }>;
+}
+
+export function revertBatch(serverUrl: string, token: string, batchId: string, skipModified = true) {
+  return requestShareApi<RevertBatchResult>(
+    { serverUrl, authToken: token }, `/api/sync/batches/${encodeURIComponent(batchId)}/revert`, { method: 'POST' }, { skipModified },
+  );
+}
+
+export type AclResourceKind = 'folder' | 'workspace' | 'document' | 'canvas';
+export type AclRole = 'owner' | 'admin' | 'editor' | 'commenter' | 'viewer';
+export type LinkPermission = 'off' | 'view' | 'edit';
+
+export interface AclEntry {
+  principalId: string;
+  role: AclRole;
+  displayName?: string;
+}
+
+export interface AclNodeState {
+  resKind?: AclResourceKind;
+  resId?: string;
+  nodeId?: string;
+  parentId?: string | null;
+  inherit?: boolean;
+  isOverridden?: boolean;
+  entries?: AclEntry[];
+  link?: { permission: LinkPermission } | null;
+  linkPermission?: LinkPermission;
+}
+
+export interface AccessibleWorkspaceNodes {
+  workspaceId: string;
+  allowedResourceIds?: string[] | null;
+  allowedDocumentIds?: string[] | null;
+  nodes?: { resKind: AclResourceKind; resId: string }[];
+}
+
+function nodePath(resKind: AclResourceKind, resId: string) {
+  return `/api/acl/nodes/${encodeURIComponent(resKind)}/${encodeURIComponent(resId)}`;
+}
+
+export async function getAclNode(config: AclConfig, resKind: AclResourceKind, resId: string, signal?: AbortSignal) {
+  const result = await requestShareApi<AclNodeState & { node?: AclNodeState }>(
+    config, nodePath(resKind, resId), { method: 'GET', signal },
+  );
+  const { node, ...fields } = result;
+  return { ...node, ...fields };
+}
+
+export function updateAclInherit(config: AclConfig, resKind: AclResourceKind, resId: string, body: { inherit: boolean }) {
+  return requestShareApi<void | AclNodeState>(config, `${nodePath(resKind, resId)}/inherit`, { method: 'PUT' }, body);
+}
+
+export function upsertAclEntry(config: AclConfig, resKind: AclResourceKind, resId: string, body: AclEntry) {
+  return requestShareApi<void | AclNodeState>(config, `${nodePath(resKind, resId)}/entries`, { method: 'POST' }, body);
+}
+
+export function deleteAclEntry(config: AclConfig, resKind: AclResourceKind, resId: string, principalId: string) {
+  return requestShareApi<void | AclNodeState>(
+    config, `${nodePath(resKind, resId)}/entries/${encodeURIComponent(principalId)}`, { method: 'DELETE' },
+  );
+}
+
+export function updatePermanentLink(config: AclConfig, resKind: AclResourceKind, resId: string, body: { permission: LinkPermission }) {
+  return requestShareApi<void | AclNodeState>(config, `${nodePath(resKind, resId)}/link`, { method: 'PUT' }, body);
+}
+
+export function getAccessibleWorkspaceNodes(config: AclConfig, workspaceId: string, signal?: AbortSignal) {
+  return requestShareApi<AccessibleWorkspaceNodes>(
+    config, `/api/acl/workspaces/${encodeURIComponent(workspaceId)}/accessible-nodes`, { method: 'GET', signal },
+  );
+}

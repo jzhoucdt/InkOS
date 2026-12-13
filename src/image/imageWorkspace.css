@@ -1,0 +1,97 @@
+.image-workspace {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--mat-l1-fill);
+  color: var(--ink-text-primary);
+  font-size: var(--fs-sm);
+}
+
+.image-viewport {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  touch-action: none;
+  user-select: none;
+  cursor: crosshair;
+}
+
+.image-viewport[data-tool="pan"] { cursor: grab; }
+.image-viewport[data-tool="pan"]:active { cursor: grabbing; }
+.image-plane, .image-plane img, .image-plane svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+}
+
+.image-ink {
+  stroke: var(--info);
+  stroke-width: 3;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  fill: none;
+}
+
+.image-pin { stroke: white; stroke-width: 2; fill: var(--danger); }
+.image-highlight { fill: var(--warn); fill-opacity: 0.28; stroke: var(--warn); }
+.image-region { fill: rgba(var(--accent-rgb), 0.15); stroke: var(--info); stroke-width: 2; }
+.image-region.is-pulsing { animation: image-region-pulse 600ms ease-in-out 3; }
+@keyframes image-region-pulse { 50% { fill-opacity: 0.2; stroke-width: 5; } }
+@media (prefers-reduced-motion: reduce) {
+  .image-region.is-pulsing { animation: none; }
+}
+
+.image-workspace .image-toolbar {
+  position: relative;
+  align-self: center;
+  margin: var(--space-2) 0;
+  max-height: 50%;
+  overflow: auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  width: max-content;
+  max-width: calc(100% - 24px);
+  gap: 2px;
+  padding: var(--space-1);
+  border-radius: var(--radius-xl);
+  background: var(--mat-l2-fill);
+  box-shadow: var(--mat-l2-shadow);
+}
+
+.image-workspace button {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  min-width: 30px;
+  height: 30px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: var(--radius-full);
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  color: inherit;
+  cursor: pointer;
+  background: transparent;
+}
+
+.image-workspace button svg { width: 16px; height: 16px; }
+.image-workspace button:hover { background: var(--lg-control-hover); }
+.image-workspace button:disabled { opacity: 0.4; cursor: default; }
+.image-workspace button[aria-pressed="true"] { background: var(--lg-prominent-bg); color: white; }
+.image-message {
+  position: absolute;
+  inset: 16% auto auto 50%;
+  transform: translateX(-50%);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--mat-l2-shadow);
+  background: var(--mat-l2-fill);
+}

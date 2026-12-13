@@ -1,0 +1,146 @@
+.ink-popout {
+  display: flex;
+  flex-direction: column;
+  height: 100dvh;
+  min-height: 0;
+  overflow: hidden;
+  position: relative;
+}
+
+.ink-popout-header {
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex: 0 0 42px;
+  min-width: 0;
+  margin: 8px 12px 6px;
+  padding: 0 8px 0 14px;
+  border-radius: var(--r-pill);
+  color: var(--ink-text-primary);
+  font-size: 12px;
+}
+
+.ink-popout-identity,
+.ink-popout-tools {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.ink-popout-tools { flex: none; }
+.ink-popout-brand { flex: none; font-weight: 700; }
+.ink-popout-tab-icon { flex: none; color: var(--ink-text-secondary); }
+
+.ink-popout-workspace-title,
+.ink-popout-tab-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ink-popout-workspace-title {
+  max-width: 16rem;
+  padding: 3px 7px;
+  border-radius: var(--r-pill);
+  background: var(--lg-well-bg);
+  color: var(--ink-text-secondary);
+}
+
+.ink-popout-tab-title { font-weight: 600; }
+.ink-popout-header .companion-notes-header {
+  flex: 0 1 auto;
+  gap: 4px;
+  padding-inline: 5px;
+}
+
+.ink-popout-button,
+.ink-popout-merge-options button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--r-pill);
+  background: var(--lg-well-bg);
+  color: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.ink-popout-button:not(:disabled):hover,
+.ink-popout-merge-menu[open] > summary,
+.ink-popout-merge-options button:not(:disabled):hover {
+  background: var(--lg-well-hover);
+  color: var(--ink-text-primary);
+}
+
+.ink-popout .ink-popout-button:focus-visible,
+.ink-popout .ink-popout-merge-options button:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: 1px;
+  box-shadow: none;
+}
+
+.ink-popout-button:disabled,
+.ink-popout-merge-options button:disabled { cursor: wait; opacity: .65; }
+.ink-popout-merge-menu { position: relative; }
+.ink-popout-merge-menu summary { width: 28px; padding-inline: 0; list-style: none; }
+.ink-popout-merge-menu summary::-webkit-details-marker { display: none; }
+.ink-popout-merge-menu > .ink-popout-merge-options {
+  position: absolute;
+  top: calc(100% + 10px);
+  right: 0;
+  display: grid;
+  gap: 2px;
+  width: max-content;
+  min-width: min(12rem, calc(100vw - 28px));
+  max-width: min(18rem, calc(100vw - 28px));
+  max-height: min(320px, calc(100dvh - 64px));
+  padding: 4px;
+  overflow: auto;
+  border-radius: 14px;
+}
+
+.ink-popout-merge-options button {
+  justify-content: flex-start;
+  padding-block: 4px;
+  border-radius: 10px;
+  background: transparent;
+  white-space: normal;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+
+.ink-popout-pane {
+  position: relative;
+  display: flex;
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.ink-popout-loading {
+  display: flex;
+  flex: 1 1 0;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  color: var(--ink-text-secondary);
+}
+
+@media (max-width: 570px) {
+  .ink-popout-workspace-title { max-width: 5rem; }
+}
+
+@media (max-width: 410px) {
+  .ink-popout-workspace-title,
+  .ink-popout-merge-label { display: none; }
+  .ink-popout-header { margin-inline: 6px; padding-inline: 7px; }
+  .ink-popout-identity, .ink-popout-tools { gap: 4px; }
+}

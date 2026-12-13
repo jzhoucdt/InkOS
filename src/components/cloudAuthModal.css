@@ -1,0 +1,95 @@
+.ink-dialog.ink-cloud-auth-dialog {
+  --lg-modal-bg: light-dark(rgba(250, 251, 253, .96), rgba(28, 30, 35, .97));
+  --ink-text-secondary: light-dark(#484b53, #e0e2e9);
+  --ink-text-muted: light-dark(#565a61, #c9cdd5);
+}
+
+.ink-cloud-auth-fields,
+.ink-cloud-auth-card {
+  display: grid;
+  gap: 12px;
+}
+
+.ink-cloud-auth-fields {
+  padding-block: 18px;
+}
+
+.apple-inset-card.ink-cloud-auth-card {
+  padding: 12px;
+}
+
+.ink-cloud-auth-fields .lg-segmented.is-stretch {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  padding: 3px;
+}
+
+.ink-cloud-auth-fields .lg-segmented > button {
+  min-height: 29px;
+}
+
+.ink-cloud-auth-field {
+  display: grid;
+  min-width: 0;
+  gap: 5px;
+}
+
+.ink-cloud-auth-field .ink-glass-input {
+  width: 100%;
+  min-height: 34px;
+  border-radius: 10px;
+}
+
+.ink-cloud-auth-fields :is(.ink-glass-input, button):disabled {
+  --lg-prominent-bg: var(--lg-well-bg);
+  color: var(--ink-text-muted) !important;
+  opacity: 1 !important;
+}
+
+.ink-cloud-auth-code {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 8px;
+}
+
+.ink-cloud-auth-register {
+  justify-self: start;
+}
+
+.ink-cloud-auth-message {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--info) 9%, var(--lg-well-bg));
+  color: var(--ink-text-primary);
+  font-size: var(--ink-fs-sm, 12px);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.ink-cloud-auth-message[role="alert"] {
+  background: color-mix(in srgb, var(--danger) 12%, var(--lg-well-bg));
+  color: color-mix(in srgb, var(--danger) 30%, var(--ink-text-primary));
+}
+
+.ink-cloud-auth-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  --lg-prominent-bg: color-mix(in srgb, var(--info) 80%, black);
+}
+
+.ink-cloud-auth-dialog[data-cloud-captcha] {
+  z-index: 100;
+}
+
+body:has(.ink-cloud-auth-dialog[data-cloud-captcha])::after {
+  position: fixed;
+  z-index: 99;
+  inset: 0;
+  background: rgb(0 0 0 / 35%);
+  content: '';
+}
