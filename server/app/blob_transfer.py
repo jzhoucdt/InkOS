@@ -227,6 +227,7 @@ class BlobTransfer:
 
     def __init__(self, db, storage: MediaStorage, blob_dir: Path):
         self.db = db
+        self.storage = storage
         self.primary = storage.primary if isinstance(storage, DualWriteStorage) else storage
         if isinstance(storage, DualWriteStorage):
             self.local = storage.legacy
@@ -390,9 +391,10 @@ class BlobTransfer:
         if pending["content_md5"] and meta.content_md5 and pending["content_md5"] != meta.content_md5:
             raise HTTPException(409, "Content-MD5 mismatch")
         key = blob_key(digest)
-        if hasattr(self.primary, "promote_verified"):
+        promote = getattr(self.storage, "promote_verified", None)
+        if callable(promote):
             try:
-                self.primary.promote_verified(source, key, meta, pending["content_type"])
+                promote(source, key, meta, pending["content_type"])
             except httpx.HTTPStatusError as exc:
                 if exc.response.status_code in (404, 409, 412):
                     raise HTTPException(409, "Uploaded object changed") from exc

@@ -2,6 +2,7 @@ import base64
 import hashlib
 import sqlite3
 import time
+from unittest.mock import Mock
 
 from fastapi.testclient import TestClient
 import pytest
@@ -10,7 +11,7 @@ from server.app.db import Database
 from server.app.blob_transfer import BlobTransfer
 from server.app.main import create_app
 from server.app.storage import (
-    DualWriteStorage, LocalDiskStorage, PresignedDownload, PresignedMultipartUpload, PresignedPart,
+    DualWriteStorage, LocalDiskStorage, ObjectMeta, PresignedDownload, PresignedMultipartUpload, PresignedPart,
     PresignedUpload, blob_key,
 )
 
@@ -96,6 +97,37 @@ def test_direct_upload_never_grants_ownership_for_another_users_object(direct):
     partial = client.get(URL, headers={**BOB, "Range": "bytes=1-3"})
     assert partial.status_code == 206 and partial.content == DATA[1:4]
     assert client.get(URL, headers=ALICE).content == DATA
+
+
+@pytest.mark.parametrize("dual", [False, True])
+def test_commit_promotes_without_reading_back_bytes(tmp_path, dual):
+    db = Database(f"sqlite:///{tmp_path / 'app.db'}")
+    remote = Remote(tmp_path / "remote")
+    local = LocalDiskStorage(tmp_path / "blobs")
+    meta = ObjectMeta(len(DATA), etag="version", content_md5=MD5)
+    objects = {}
+
+    def copy(source, destination, verified, content_type):
+        objects[destination] = objects.pop(source)
+
+    remote.verify_object = Mock(side_effect=lambda key, **kwargs: objects.get(key))
+    remote.promote_verified = Mock(side_effect=copy)
+    remote.delete = Mock(side_effect=lambda key: objects.pop(key, None) is not None)
+    remote.get_bytes = local.get_bytes = Mock(side_effect=AssertionError("Unexpected object GET"))
+    storage = DualWriteStorage(remote, local) if dual else remote
+    assert storage.promote_verified is remote.promote_verified
+    app = create_app(db, require_auth=False, blob_dir=local.root, media_storage=storage)
+    with TestClient(app) as client:
+        plan = client.post(URL + "/presign-upload", json=REQUEST).json()
+        source = plan["url"]
+        objects[source] = meta
+        commit = {**SIZE, "session_id": plan["session_id"]}
+        assert client.post(URL + "/commit", json=commit).json()["stored"]
+        remote.verify_object.assert_called_once_with(source, expected_size=len(DATA), expected_sha256=DIGEST)
+        assert not client.post(URL + "/commit", json=commit).json()["stored"]
+        remote.promote_verified.assert_called_once_with(source, blob_key(DIGEST), meta, REQUEST["content_type"])
+        assert objects == {blob_key(DIGEST): meta}
+        remote.get_bytes.assert_not_called()
 
 
 def test_multipart_commit_is_scoped_and_retryable(direct):

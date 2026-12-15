@@ -129,9 +129,13 @@
   opacity: 1;
 }
 
-.share-workspace-section .ink-glass-input:focus {
-  outline: 2px solid var(--share-accent);
-  outline-offset: 1px;
+.share-workspace-dialog .share-workspace-section .ink-glass-input:focus-visible,
+.share-workspace-dialog .share-acl-add .lg-select-trigger:focus-visible {
+  outline: 2px solid transparent;
+  box-shadow:
+    inset 0 1px 0 var(--lg-rim-top),
+    0 0 0 1px color-mix(in srgb, var(--share-accent) 48%, transparent),
+    0 0 0 4px color-mix(in srgb, var(--share-accent) 14%, transparent);
 }
 
 .share-workspace-link-row .ink-glass-input {
@@ -232,6 +236,11 @@
 
 .share-acl .share-acl-add {
   grid-template-columns: minmax(0, 1fr) auto auto;
+}
+
+.share-acl-add .lg-select-trigger {
+  min-height: 32px;
+  border-radius: 10px;
 }
 
 .share-acl-options {

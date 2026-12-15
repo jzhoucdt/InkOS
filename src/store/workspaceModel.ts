@@ -6,7 +6,8 @@ import type {
 } from '../types/ink';
 import {
   activateTab, closeTab, createDockGroup, DOCK_PRESET_GROUP_COUNTS, findGroup, getDockLayoutPreset, isDockNode, layoutDockGroups,
-  listAllGroups, listAllTabs, normalizeDockSizes, openTabInGroup, sameDockTab, type DockDirection, type DockLayoutPreset, type DockNode, type DockTab,
+  followDockReader, listAllGroups, listAllTabs, normalizeDockSizes, openTabInGroup, sameDockTab,
+  type DockDirection, type DockLayoutPreset, type DockNode, type DockTab,
 } from './dockLayout';
 
 export type ResolvedStudyWorkspaceConfig = StudyWorkspaceConfig & { dockRoot: DockNode; activeGroupId: string };
@@ -320,8 +321,15 @@ export function withDockLayout(
     : groups.length === 1 ? 'single' : groups.length === 2 ? 'split-2' : 'split-3-col';
   const active = group.tabs.find(({ id }) => id === group.activeTabId);
   const docs = config.resources.filter(isDocumentResource);
-  const focusedDocId = active?.docId ?? config.focusedDocId;
-  const panes = groups.flatMap((entry): WorkspacePaneSlot[] => {
+  const visibleReaders = groups.flatMap((entry) => {
+    const tab = entry.tabs.find(({ id }) => id === entry.activeTabId);
+    return (tab?.kind === 'pdf' || tab?.kind === 'docx') && tab.docId ? [tab.docId] : [];
+  });
+  const readerId = active?.kind === 'pdf' || active?.kind === 'docx' ? active.docId
+    : visibleReaders.find((id) => id === config.focusedDocId) ?? visibleReaders[0];
+  const focusedDocId = readerId ?? active?.docId ?? config.focusedDocId;
+  const boundRoot = readerId ? followDockReader(dockRoot, readerId) : dockRoot;
+  const panes = (boundRoot === dockRoot ? groups : listAllGroups(boundRoot)).flatMap((entry): WorkspacePaneSlot[] => {
     const tab = entry.tabs.find(({ id }) => id === entry.activeTabId);
     const resource = tab && resourceForDockTab(tab, config);
     if (!tab || !resource) return [];
@@ -342,7 +350,7 @@ export function withDockLayout(
       leftWidth: dockRoot.sizes[0] / 100, leftTopHeight: first.sizes[0] / 100,
     };
   }
-  return { ...config, dockRoot, activeGroupId: group.id, dockPreset, layout, ratios, panes,
+  return { ...config, dockRoot: boundRoot, activeGroupId: group.id, dockPreset, layout, ratios, panes,
     focusedPaneId: group.id, focusedDocId: docs.some((resource) => documentResourceId(resource) === focusedDocId)
       ? focusedDocId : docs[0] ? documentResourceId(docs[0]) : null };
 }

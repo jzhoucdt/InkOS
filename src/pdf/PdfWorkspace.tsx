@@ -991,7 +991,8 @@ function PdfDocumentViewport({ source, loaded, zoom, setZoom, registerFit, onCli
     layout.frames.length, embeddedInMultiPane ? 1 : 2);
   const { first, last } = renderWindow;
   return <div className="pdf-workspace" ref={workspaceRef} data-scratchpad-open={scratchpadOpen || undefined}
-    data-organizer-open={organizerOpen || undefined} onPointerDown={onFocusPane}>
+    data-organizer-open={organizerOpen || undefined} onPointerDownCapture={onFocusPane}
+    onFocusCapture={!isFocusedPane ? onFocusPane : undefined} onWheelCapture={!isFocusedPane ? onFocusPane : undefined}>
     {!embeddedInMultiPane && <button ref={organizerButton} type="button" className="lg-control pdf-thumbnail-open" aria-expanded={organizerOpen}
       tabIndex={organizerOpen ? -1 : undefined} onClick={toggleOrganizer}>
       <Grid2X2 size={15} strokeWidth={1.5} aria-hidden="true" /> 页面管理

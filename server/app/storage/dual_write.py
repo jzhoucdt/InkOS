@@ -30,6 +30,11 @@ class DualWriteStorage:
     def abort_multipart_upload(self, key, upload_id):
         return self.primary.abort_multipart_upload(key, upload_id)
 
+    @property
+    def promote_verified(self):
+        """Expose server-side copy only when the primary implements it."""
+        return self.primary.promote_verified
+
     def put_bytes(self, key, data, content_type="application/octet-stream", content_md5=None, forbid_overwrite=False):
         return self.primary.put_bytes(
             key, data, content_type=content_type, content_md5=content_md5, forbid_overwrite=forbid_overwrite,

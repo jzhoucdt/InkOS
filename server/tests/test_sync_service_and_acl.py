@@ -2,12 +2,13 @@ import hashlib
 import json
 import sqlite3
 import time
+from unittest.mock import Mock
 
 from fastapi import FastAPI, Header
 from fastapi.testclient import TestClient
 import pytest
 
-from server.app.api.acl import register_acl_routes
+from server.app.api.acl import has_dailyos_profiles, register_acl_routes
 from server.app.db import Database
 from server.app.main import create_app
 from server.app.services.sync_service import ConflictError, SyncService
@@ -135,6 +136,80 @@ def test_acl_links_stable_update_expiry_and_revocation(acl_client):
     assert new != token
     acl_client.put(endpoint, json={"enabled": True, "expiresAt": int(time.time()) - 1})
     assert acl_client.get("/api/acl/links/" + new).status_code == 404
+
+
+def test_acl_link_accepts_canonical_and_legacy_permissions(acl_client):
+    endpoint = "/api/acl/nodes/workspace/study/link"
+    for invalid in ({}, {"enabled": None, "permission": None}, {"permission": "admin"}):
+        assert acl_client.put(endpoint, json=invalid).status_code == 422
+
+    expiry = 4_000_000_000
+    response = acl_client.put(endpoint, json={"enabled": True, "role": "commenter", "expiresAt": expiry})
+    assert response.status_code == 200
+    link = response.json()["permanentLink"]
+    assert link["role"] == "commenter" and link["expiresAt"] == expiry
+    for permission, role in (("edit", "editor"), ("view", "viewer")):
+        response = acl_client.put(endpoint, json={"permission": permission})
+        assert response.status_code == 200
+        assert response.json()["permanentLink"] == {"token": link["token"], "role": role, "expiresAt": None}
+    response = acl_client.put(endpoint, json={"permission": "off"})
+    assert response.status_code == 200
+    assert response.json()["permanentLink"] is None
+    assert acl_client.get("/api/acl/links/" + link["token"]).status_code == 404
+
+
+def test_acl_grant_defaults_to_user_and_preserves_explicit_kind(acl_client):
+    path = "/api/acl/nodes/workspace/study"
+    response = acl_client.post(path + "/entries", json={"principalId": "bob", "role": "editor"})
+    assert response.status_code == 200
+    assert acl_client.get(path, headers={"user": "bob"}).json()["effectiveRole"] == "editor"
+    group = {"principalId": "team", "principalKind": "group", "role": "viewer"}
+    response = acl_client.post(path + "/entries", json=group)
+    assert response.status_code == 200
+    entries = {entry["principalId"]: entry for entry in response.json()["entries"]}
+    assert entries["bob"]["principalKind"] == "user"
+    assert entries["team"]["principalKind"] == "group"
+    assert entries["team"]["displayName"] == "team"
+
+
+def test_acl_entry_display_names_follow_profile_account_and_identity_priority(acl_client, acl_db):
+    unknown = "dailyos:0baf9574-3976-4238-a387-084bf863ef50"
+    node = acl_db.upsert_acl_node("workspace", "study", owner="alice")
+    for principal in ("bob", "carol", "dan", unknown, "local"):
+        acl_db.upsert_acl_entry(node["id"], principal, "user", "viewer")
+    acl_db.add_account("alice", "Alice", b"", b"")
+    acl_db.add_account("bob", "Bob", b"", b"")
+    acl_db.add_account("carol", "oidc-carol", b"", b"")
+    with acl_db.transaction(write=True) as run:
+        run("""INSERT INTO user_identities (id, provider, external_sub, local_user_id, email, phone, created_at)
+               VALUES ('1', 'test', 'a', 'alice', 'alice@example.com', NULL, 1),
+                      ('2', 'test', 'b', 'carol', 'old@example.com', NULL, 1),
+                      ('3', 'test', 'c', 'carol', 'carol@example.com', '123', 2),
+                      ('4', 'test', 'd', 'dan', '', '456', 1)""")
+
+    def display_names():
+        response = acl_client.get("/api/acl/nodes/workspace/study")
+        assert response.status_code == 200
+        return {entry["principalId"]: entry["displayName"] for entry in response.json()["entries"]}
+
+    names = display_names()
+    assert names == {
+        "alice": "Alice", "bob": "Bob", "carol": "carol@example.com", "dan": "456",
+        unknown: "用户 0baf9574", "local": "local",
+    }
+    with acl_db.transaction(write=True) as run:
+        run("CREATE TABLE dailyos_profiles (account_id TEXT PRIMARY KEY, nickname TEXT, phone TEXT)")
+        run("""INSERT INTO dailyos_profiles (account_id, nickname, phone)
+               VALUES ('alice', 'Alice Smith', '111'), ('bob', '  ', '222'), ('carol', NULL, '')""")
+    assert display_names() == {**names, "alice": "Alice Smith", "bob": "222"}
+
+
+@pytest.mark.parametrize("table", [None, "dailyos_profiles"])
+def test_acl_postgres_probes_optional_profiles_without_querying_a_missing_table(table):
+    run = Mock()
+    run.return_value.fetchone.return_value = {"tbl": table}
+    assert has_dailyos_profiles(Mock(postgres=True), run) is (table is not None)
+    run.assert_called_once_with("SELECT to_regclass('dailyos_profiles') AS tbl")
 
 
 def test_acl_group_changes_reconcile_inherited_mcp_sessions(acl_db):
@@ -432,3 +507,27 @@ def test_shared_metadata_stays_in_workspace_owner_library(acl_db):
         row = run("SELECT owner, previous_value FROM operations WHERE op_id = 'shared'").fetchone()
         assert row["owner"] == "bob" and row["previous_value"] is None
     assert acl_db.documents_version("alice") == acl_db.documents_version("bob") == 1
+
+
+def test_acl_get_node_lazily_registers_owned_legacy_workspace(acl_db):
+    acl_db.append_operations("alice", [{
+        "opId": "legacy-ws-1", "collection": "documents", "documentId": "legacy-ws", "entityId": "legacy-ws",
+        "action": "put", "timestamp": 1, "value": {"id": "legacy-ws", "kind": "workspace", "title": "Legacy"},
+    }])
+    app = FastAPI()
+    register_acl_routes(app, acl_db, TreeAclService(acl_db), lambda user=Header("alice"): user)
+    with TestClient(app) as client:
+        # Non-owner cannot trigger lazy registration or see the legacy workspace.
+        assert client.get("/api/acl/nodes/workspace/legacy-ws", headers={"user": "bob"}).status_code == 404
+        # Unknown workspace still returns 404 even for alice.
+        assert client.get("/api/acl/nodes/workspace/missing-ws", headers={"user": "alice"}).status_code == 404
+        # Owner GET lazily registers the legacy workspace and returns 200 with permanentUrl.
+        res = client.get("/api/acl/nodes/workspace/legacy-ws", headers={"user": "alice"})
+        assert res.status_code == 200
+        body = res.json()
+        assert body["resKind"] == "workspace"
+        assert body["resId"] == "legacy-ws"
+        assert body["effectiveRole"] == "owner"
+        assert body["permanentUrl"] == "/w/legacy-ws"
+        # After registration, non-owner gets 403 rather than 404.
+        assert client.get("/api/acl/nodes/workspace/legacy-ws", headers={"user": "bob"}).status_code == 403

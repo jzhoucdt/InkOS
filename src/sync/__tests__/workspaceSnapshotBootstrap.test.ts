@@ -7,6 +7,7 @@ import type { CanvasTargetId, Stroke } from '../../types/ink';
 import { sha256Bytes } from '../../utils/folderDropImport';
 import { createSyncClient, createSyncOperation, type WorkspaceSyncResponse } from '../syncClient';
 import { ensureWorkspaceSynced, ownerRoomVersionScope } from '../workspaceSync';
+import { registerWorkspacePreview, WorkspaceSyncStateMachine } from '../workspaceSyncUiState';
 
 const config = { serverUrl: 'https://sync.example.test', authToken: 'test-token', accountId: 'test-account' };
 const workspace = { ...newDocument('board', 'Study', 'study'), updatedAt: 10 };
@@ -108,6 +109,45 @@ describe('snapshot-first workspace bootstrap', () => {
     expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 
+  it('uses the CDN for a warm workspace and keeps one preview across the baseline and delta pages', async () => {
+    await putSyncState(42);
+    await inkDb.documents.put(workspace);
+    const local = stroke('local', 'board:study', 40);
+    await inkDb.strokes.put(local);
+    const { baseline, gzip, meta } = await snapshotBytes();
+    const tail = stroke('tail', 'board:study', 30);
+    const machine = new WorkspaceSyncStateMachine(() => new Set([local.id]));
+    const begin = vi.spyOn(machine, 'begin');
+    const requests: string[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (input: string) => {
+      requests.push(input);
+      if (input.endsWith('?mode=meta')) return Response.json(meta);
+      if (input === signedUrl) return new Response(gzip);
+      const url = new URL(input);
+      if (url.pathname !== '/api/sync/ops') throw new Error(`Unexpected request ${input}`);
+      expect(machine.getState().phase).toBe('CATCHING_UP');
+      expect(await inkDb.strokes.get('baseline')).toEqual(baseline.strokes[0]);
+      if (url.searchParams.get('since') === '20') return Response.json({ operations: [], cursor: 25, hasMore: true });
+      const op = createSyncOperation('strokes', workspace.id, tail.id, tail, tail.updatedAt);
+      return Response.json({ operations: [{ ...op, cursor: 30 }], cursor: 30, hasMore: false });
+    }));
+    const unregister = registerWorkspacePreview(machine, new Set([workspace.id]));
+    try {
+      expect(await ensureWorkspaceSynced(config, workspace.id)).toBe(true);
+      expect(begin).toHaveBeenCalledOnce();
+      expect(machine.getState().phase).toBe('EDITING');
+    } finally {
+      unregister();
+    }
+    expect(requests).toEqual([
+      `${config.serverUrl}${path}?mode=meta`, signedUrl,
+      `${config.serverUrl}/api/sync/ops?since=20&limit=1000&until=30&workspaceId=study`,
+      `${config.serverUrl}/api/sync/ops?since=25&limit=1000&until=30&workspaceId=study`,
+    ]);
+    expect(await inkDb.strokes.toArray()).toEqual([...baseline.strokes, local, tail]);
+    expect((await inkDb.kv.get(stateKey))?.value).toMatchObject({ cursor: 42, remoteHydratedWorkspaces: { study: 30 } });
+  });
+
   it('uses the authenticated server download and gzip fallback without requesting an empty tail', async () => {
     await putSyncState(20);
     const { baseline, gzip, meta } = await snapshotBytes();
@@ -128,9 +168,11 @@ describe('snapshot-first workspace bootstrap', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
-  it.each(['miss', 'unsupported', 'download', 'checksum', 'gzip', 'cursor'] as const)(
-    'falls back to the stream on %s without applying an invalid baseline', async (failure) => {
+  const failures = ['miss', 'unsupported', 'download', 'checksum', 'gzip', 'cursor'];
+  it.each(failures.flatMap((failure) => [true, false].map((cold) => ({ failure, cold }))))(
+    'falls back to the stream on $failure without applying an invalid baseline (cold=$cold)', async ({ failure, cold }) => {
       await putSyncState(30);
+      if (!cold) await inkDb.strokes.put(stroke('local', 'board:study', 40));
       const { gzip, meta } = await snapshotBytes();
       if (failure === 'checksum') meta.checksum_sha256 = '0'.repeat(64);
       if (failure === 'cursor') meta.snapshot_cursor++;
@@ -156,8 +198,10 @@ describe('snapshot-first workspace bootstrap', () => {
       expect(await ensureWorkspaceSynced(config, workspace.id)).toBe(true);
       expect(requests[0]).toBe(`${config.serverUrl}${path}?mode=meta`);
       expect(requests.includes(signedUrl)).toBe(!['miss', 'unsupported'].includes(failure));
-      expect(new URL(requests.at(-1)!).pathname).toBe(path + '/stream');
-      expect(await inkDb.strokes.toCollection().primaryKeys()).toEqual(['streamed']);
+      const stream = new URL(requests.at(-1)!);
+      expect(stream.pathname).toBe(path + '/stream');
+      expect(stream.searchParams.get('cold')).toBe(String(cold));
+      expect(await inkDb.strokes.toCollection().primaryKeys()).toEqual(cold ? ['streamed'] : ['local', 'streamed']);
     },
   );
 

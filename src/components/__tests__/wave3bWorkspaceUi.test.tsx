@@ -9,6 +9,7 @@ import { CanvasInteractionProvider, useCanvasInteraction } from '../../canvas/ca
 import { inkDb } from '../../db/inkDb';
 import { loadPdf } from '../../pdf/pdfLoader';
 import { DOC_REF_MIME } from '../../store/docRefCards';
+import { createDockGroup } from '../../store/dockLayout';
 import { createStudyWorkspace, flushLibrary, initializeLibrary, newDocument, showLibrary, updateDocument, updateReadingState } from '../../store/library';
 import { listWorkspaceSnapshots, loadWorkspaceSnapshot } from '../../store/timeMachine';
 import { buildToolWheelFromStore } from '../../store/toolSets';
@@ -499,6 +500,35 @@ describe('Wave 3B workspace UI', () => {
       dockRoot: { type: 'split', sizes: before?.type === 'split' ? before.sizes : [] },
       panes: [expect.objectContaining({ resourceId: readerId }), expect.objectContaining({ resourceId: 'derivation' })],
     });
+  });
+
+  it('follows user interaction in another PDF pane and resumes there after unpinning', async () => {
+    const other = { ...newDocument('pdf', 'Other.pdf', 'other'), parentWorkspaceId: readerId, pageCount: 3 };
+    const doc = readerWorkspace({}, [other]);
+    await seedWorkspace({ ...doc, workspace: { ...doc.workspace!, activeGroupId: 'other-pane', dockRoot: {
+      type: 'split', id: 'split', direction: 'horizontal', sizes: [30, 30, 40], children: [
+        createDockGroup('reader', [{ id: readerId, kind: 'pdf', docId: readerId }]),
+        createDockGroup('other-pane', [{ id: other.id, kind: 'pdf', docId: other.id }]),
+        createDockGroup('writing', [{ id: 'notes', kind: 'companion-notes', docId: other.id, followMode: 'follow' }]),
+      ],
+    } } }, [other]);
+    await render(<WorkspaceEditor />);
+    await act(async () => { await Promise.all([import('../../pdf/PdfWorkspace'), import('../../canvas/InkCanvas')]); });
+    const viewport = mount.querySelector<HTMLElement>('.pdf-viewport')!;
+    const target = () => mount.querySelector<HTMLElement>('[data-dock-group-id=writing] .ink-canvas')?.dataset.targetId;
+    const pin = () => mount.querySelector<HTMLButtonElement>('.scratchpad-page-pin')!;
+    expect(target()).toBe('pdf-scratch-page:other:1');
+    await act(() => pin().click());
+    await act(() => viewport.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: 100 })));
+    await act(() => useInkStore.getState().requestPdfJump(2, undefined, readerId));
+    expect(target()).toBe('pdf-scratch-page:other:1');
+    await act(() => pin().click());
+    expect(target()).toBe(`pdf-scratch-page:${readerId}:2`);
+    expect(pin().textContent).toContain('P.2');
+    await act(() => mount.querySelector<HTMLElement>('[data-dock-group-id=other-pane] [role=tab]')!.click());
+    expect(target()).toBe('pdf-scratch-page:other:1');
+    await act(() => clickPoint(viewport, 10, 10));
+    expect(target()).toBe(`pdf-scratch-page:${readerId}:2`);
   });
 
   it('pins the displayed virtual PDF page while the reader moves and resumes following it', async () => {

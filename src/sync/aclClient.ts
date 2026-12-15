@@ -21,6 +21,7 @@ export type LinkPermission = 'off' | 'view' | 'edit';
 
 export interface AclEntry {
   principalId: string;
+  principalKind?: 'user' | 'group' | 'public';
   role: AclRole;
   displayName?: string;
 }
@@ -33,6 +34,7 @@ export interface AclNodeState {
   inherit?: boolean;
   isOverridden?: boolean;
   entries?: AclEntry[];
+  permanentLink?: { token: string; role: 'viewer' | 'commenter' | 'editor'; expiresAt?: number | null } | null;
   link?: { permission: LinkPermission } | null;
   linkPermission?: LinkPermission;
 }
@@ -48,30 +50,44 @@ function nodePath(resKind: AclResourceKind, resId: string) {
   return `/api/acl/nodes/${encodeURIComponent(resKind)}/${encodeURIComponent(resId)}`;
 }
 
+export function normalizeAclNode(node: AclNodeState): AclNodeState {
+  const { permanentLink } = node;
+  if (permanentLink === undefined) return node;
+  const permission = permanentLink === null ? 'off' : permanentLink.role === 'editor' ? 'edit' : 'view';
+  return { ...node, linkPermission: permission, link: { permission } };
+}
+
 export async function getAclNode(config: AclConfig, resKind: AclResourceKind, resId: string, signal?: AbortSignal) {
   const result = await requestShareApi<AclNodeState & { node?: AclNodeState }>(
     config, nodePath(resKind, resId), { method: 'GET', signal },
   );
   const { node, ...fields } = result;
-  return { ...node, ...fields };
+  return normalizeAclNode({ ...node, ...fields });
+}
+
+async function mutateAclNode(config: AclConfig, path: string, method: 'PUT' | 'POST' | 'DELETE', body?: unknown) {
+  const result = await requestShareApi<void | AclNodeState>(config, path, { method }, body);
+  return result && normalizeAclNode(result);
 }
 
 export function updateAclInherit(config: AclConfig, resKind: AclResourceKind, resId: string, body: { inherit: boolean }) {
-  return requestShareApi<void | AclNodeState>(config, `${nodePath(resKind, resId)}/inherit`, { method: 'PUT' }, body);
+  return mutateAclNode(config, `${nodePath(resKind, resId)}/inherit`, 'PUT', body);
 }
 
 export function upsertAclEntry(config: AclConfig, resKind: AclResourceKind, resId: string, body: AclEntry) {
-  return requestShareApi<void | AclNodeState>(config, `${nodePath(resKind, resId)}/entries`, { method: 'POST' }, body);
+  return mutateAclNode(config, `${nodePath(resKind, resId)}/entries`, 'POST', {
+    ...body, principalKind: body.principalKind ?? 'user',
+  });
 }
 
 export function deleteAclEntry(config: AclConfig, resKind: AclResourceKind, resId: string, principalId: string) {
-  return requestShareApi<void | AclNodeState>(
-    config, `${nodePath(resKind, resId)}/entries/${encodeURIComponent(principalId)}`, { method: 'DELETE' },
-  );
+  return mutateAclNode(config, `${nodePath(resKind, resId)}/entries/${encodeURIComponent(principalId)}`, 'DELETE');
 }
 
-export function updatePermanentLink(config: AclConfig, resKind: AclResourceKind, resId: string, body: { permission: LinkPermission }) {
-  return requestShareApi<void | AclNodeState>(config, `${nodePath(resKind, resId)}/link`, { method: 'PUT' }, body);
+export function updatePermanentLink(config: AclConfig, resKind: AclResourceKind, resId: string, { permission }: { permission: LinkPermission }) {
+  return mutateAclNode(config, `${nodePath(resKind, resId)}/link`, 'PUT', {
+    enabled: permission !== 'off', role: permission === 'edit' ? 'editor' : 'viewer',
+  });
 }
 
 export function getAccessibleWorkspaceNodes(config: AclConfig, workspaceId: string, signal?: AbortSignal) {

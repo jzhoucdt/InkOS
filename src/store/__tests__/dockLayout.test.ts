@@ -8,9 +8,10 @@ import {
   splitGroupDirection, splitGroupWithTab, type DockNode, type DockSplitNode, type DockTab,
 } from '../dockLayout';
 import { defaultReadingState } from '../libraryState';
+import { resolveFocusedContext } from '../focusedContext';
 import {
   createNamedCanvasResource, DEFAULT_MULTI_PANE_RATIOS, dockTabForResource, getDockResources,
-  removeResourceFromConfig, resolveDockTabTargetId, resolveStudyWorkspace, withDockLayout,
+  removeResourceFromConfig, resolveDockTabTargetId, resolvePaneTargetId, resolveStudyWorkspace, withDockLayout,
 } from '../workspaceModel';
 
 const pdf: DockTab = { id: 'pdf', kind: 'pdf', docId: 'book' };
@@ -87,6 +88,15 @@ describe('recursive docking operations', () => {
     const source = findTabLocation(root, notes.id)!.group;
     const merged = splitGroupWithTab(root, left.id, 'center', notes, source.id);
     expect(merged).toEqual(createDockGroup(left.id, [pdf, notes], notes.id));
+  });
+
+  it('opens a pin for the original document even when its tab ID now follows another reader', () => {
+    const following: DockTab = { id: 'companion:book', kind: 'companion-notes', docId: 'other', followMode: 'follow' };
+    const group = createDockGroup('notes', [following]);
+    const opened = openTabInGroup(group, group.id, { ...notes, id: following.id });
+    expect(listAllTabs(opened).map(({ docId }) => docId)).toEqual(['other', 'book']);
+    expect(findGroup(opened, group.id)?.activeTabId).not.toBe(following.id);
+    expect(isDockNode(opened)).toBe(true);
   });
 
   it('splits a tab out of its own group and quick splits duplicate the active view with a distinct ID', () => {
@@ -203,6 +213,34 @@ describe('dock migration and persistence', () => {
     expect(resolveDockTabTargetId(open[1], config, [book, handout])).toBe('pdf-scratch-page:book:20');
     expect(resolveDockTabTargetId(open[2], config, [book, handout])).toBe('workspace-canvas:book:topic');
     expect(isDockNode(config.dockRoot)).toBe(true);
+  });
+
+  it('follows reader focus across panes without moving a pin or a legacy document canvas', () => {
+    const other = fixtureDocument('other', 'pdf', { parentWorkspaceId: book.id });
+    const docs = [book, other];
+    const config = resolveStudyWorkspace(book, docs);
+    const following: DockTab = { id: 'companion:book', kind: 'companion-notes', docId: book.id };
+    const dockRoot: DockNode = {
+      type: 'split', id: 'split', direction: 'horizontal', sizes: [30, 30, 40],
+      children: [initial, createDockGroup('right', [{ id: other.id, kind: 'pdf', docId: other.id }]),
+        createDockGroup('writing', [following, { ...notes, docId: other.id, pinnedPage: 1 },
+          { id: 'legacy', kind: 'companion-notes', docId: book.id, scope: 'doc' }])],
+    };
+    const workspace = resolveStudyWorkspace({ ...book, workspace: { ...config, dockRoot, activeGroupId: 'right' } }, docs);
+    const pages = { book: 2, other: 3 };
+    const target = (layout: typeof workspace, id: string) =>
+      resolveDockTabTargetId(findTabLocation(layout.dockRoot, id)!.tab, layout, docs, pages);
+    expect(target(workspace, following.id)).toBe('pdf-scratch-page:other:3');
+    const writing = withDockLayout(workspace, workspace.dockRoot, 'writing');
+    expect(writing.focusedDocId).toBe(other.id);
+    expect(resolvePaneTargetId(writing.panes[2], writing, docs, pages)).toBe('pdf-scratch-page:other:3');
+    expect(resolveFocusedContext({ ...book, workspace: writing }, docs, pages))
+      .toMatchObject({ targetId: 'pdf-scratch-page:other:3', ownerDoc: { id: other.id } });
+    const back = withDockLayout(writing, writing.dockRoot, initial.id);
+    expect(target(back, following.id)).toBe('pdf-scratch-page:book:20');
+    expect(target(back, notes.id)).toBe('pdf-scratch-page:other:1');
+    expect(target(back, 'legacy')).toBe('pdf-scratch-doc:book');
+    expect(target(writing, 'legacy')).toBe('pdf-scratch-doc:book');
   });
 
   it('migrates a legacy document-scope pane to the canvas that owns its target', () => {

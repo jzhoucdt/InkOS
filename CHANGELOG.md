@@ -1,5 +1,11 @@
 # Changelog
 
+## [v0.5.1] - 2026-12-14
+
+Promote stored blobs without redundant transfer, improve snapshot synchronization and keep the companion scratchpad aligned with the active PDF reader.
+
+支持复用已存储文件、改进快照同步，并让伴随草稿纸跟随当前 PDF 阅读器。
+
 ## [v0.5.0] - 2026-12-13
 
 Launch the Liquid Glass spatial canvas with a unified 18-tool MCP catalog, OIDC sign-in, tree-based access control and spatial indexing.

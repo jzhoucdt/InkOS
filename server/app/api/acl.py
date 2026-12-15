@@ -5,7 +5,7 @@ from typing import Literal
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from ..services.acl_service import PermissionDeniedError, UserIdentity
 
@@ -22,15 +22,25 @@ class Inheritance(BaseModel):
 
 class Grant(BaseModel):
     principalId: str = Field(min_length=1, max_length=512)
-    principalKind: Literal["user", "group", "public"]
+    principalKind: Literal["user", "group", "public"] = "user"
     role: Literal["owner", "admin", "editor", "commenter", "viewer"]
     expiresAt: int | None = None
 
 
 class Link(BaseModel):
-    enabled: bool
+    enabled: bool | None = None
     role: Literal["viewer", "commenter", "editor"] = "viewer"
     expiresAt: int | None = None
+    permission: Literal["off", "view", "edit"] | None = None
+
+    @model_validator(mode="after")
+    def normalize_permission(self) -> "Link":
+        if self.permission is not None:
+            self.enabled = self.permission != "off"
+            self.role = "editor" if self.permission == "edit" else "viewer"
+        elif self.enabled is None:
+            raise ValueError("Either enabled or permission is required")
+        return self
 
 
 def permanent_url(kind, resource_id, node_id):
@@ -39,6 +49,40 @@ def permanent_url(kind, resource_id, node_id):
 
 def link_info(link):
     return {"token": link["token"], "role": link["role"], "expiresAt": link["expires_at"]}
+
+
+def has_dailyos_profiles(db, run):
+    if getattr(db, "postgres", False):
+        return run("SELECT to_regclass('dailyos_profiles') AS tbl").fetchone()["tbl"] is not None
+    return run("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'dailyos_profiles'").fetchone() is not None
+
+
+def user_display_name(run, principal_id, has_profiles):
+    if has_profiles:
+        profile = run("SELECT nickname, phone FROM dailyos_profiles WHERE account_id = ?", (principal_id,)).fetchone()
+        if profile:
+            name = (profile["nickname"] or "").strip() or (profile["phone"] or "").strip()
+            if name:
+                return name
+
+    account = run("SELECT username FROM accounts WHERE id = ?", (principal_id,)).fetchone()
+    if account:
+        username = account["username"].strip()
+        if username and not username.startswith("oidc-"):
+            return username
+
+    identity = run(
+        "SELECT email, phone FROM user_identities WHERE local_user_id = ? ORDER BY created_at DESC LIMIT 1",
+        (principal_id,),
+    ).fetchone()
+    if identity:
+        name = (identity["email"] or "").strip() or (identity["phone"] or "").strip()
+        if name:
+            return name
+
+    if principal_id.startswith("dailyos:"):
+        return "用户 " + principal_id.removeprefix("dailyos:")[:8]
+    return principal_id
 
 
 def register_acl_routes(app, db, acl, owner):
@@ -54,9 +98,14 @@ def register_acl_routes(app, db, acl, owner):
         link = db.active_link(run, node_id) if admin else None
         entries = []
         if admin:
+            has_profiles = has_dailyos_profiles(db, run)
             for row in run("SELECT * FROM acl_entries WHERE node_id = ? ORDER BY principal_id", (node_id,)):
+                display_name = row["principal_id"]
+                if row["principal_kind"] == "user":
+                    display_name = user_display_name(run, row["principal_id"], has_profiles)
                 entries.append({
                     "principalId": row["principal_id"], "principalKind": row["principal_kind"],
+                    "displayName": display_name,
                     "role": row["role"], "grantedBy": row["granted_by"],
                     "grantedAt": row["granted_at"], "expiresAt": row["expires_at"],
                 })
@@ -95,9 +144,27 @@ def register_acl_routes(app, db, acl, owner):
     def get_node(res_kind: Resource, res_id: str, user: str = Depends(owner)):
         with db.transaction(consistent_read=True) as run:
             node = db.get_acl_node(res_kind, res_id, run=run)
-            if not node:
+            if node:
+                return describe(run, node, user)
+            meta_kind = "folders" if res_kind == "folder" else "documents"
+            owned = (
+                res_kind in ("workspace", "document", "folder")
+                and run(
+                    "SELECT 1 FROM metadata WHERE id = ? AND kind = ? AND owner = ?",
+                    (res_id, meta_kind, user),
+                ).fetchone()
+                is not None
+            )
+            if not owned:
                 raise HTTPException(404, "Unknown node")
-            return describe(run, node, user)
+        # Lazily register a legacy workspace/document/folder owned by the caller.
+        with db.acl_write() as run:
+            node = db.get_acl_node(res_kind, res_id, run=run)
+            if not node:
+                node = db.upsert_acl_node(res_kind, res_id, owner=user, run=run)
+            result = describe(run, node, user)
+        acl.invalidate()
+        return result
 
     @router.put(path + "/inherit")
     def inherit(res_kind: Resource, res_id: str, body: Inheritance, user: str = Depends(owner)):

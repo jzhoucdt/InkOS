@@ -1335,8 +1335,7 @@ export async function ensureWorkspaceSynced(
     const db = inkDb;
     const local = await workspaceStreamLocalState(scope, workspaceId);
     if (db !== inkDb) return false;
-    let envelope: WorkspaceBootstrapResponse | undefined = local.cold
-      ? await client.pullWorkspaceBaseline(workspaceId, controller.signal) : undefined;
+    let envelope: WorkspaceBootstrapResponse | undefined = await client.pullWorkspaceBaseline(workspaceId, controller.signal);
     if (db !== inkDb) return false;
     if (!envelope) {
       const streamed = await streamWorkspaceBootstrap(client, scope, state, workspaceId, local, preview, accountScope, options?.focusTargetId, controller.signal);

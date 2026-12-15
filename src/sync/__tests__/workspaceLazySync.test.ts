@@ -465,8 +465,10 @@ describe('metadata-first workspace sync', () => {
     await expect(Promise.all([ensureWorkspaceSynced(config, workspace.id), ensureWorkspaceSynced(config, workspace.id)]))
       .resolves.toEqual([true, true]);
     await expect(ensureWorkspaceSynced(config, workspace.id)).resolves.toBe(false);
-    expect(fetchMock.mock.calls.map(([input]) => new URL(input).pathname)).toEqual([
-      '/api/sync/workspace/study/stream', '/api/sync/workspace/study',
+    expect(fetchMock.mock.calls.map(([input]) => new URL(input))).toMatchObject([
+      { pathname: '/api/sync/workspace/study', search: '?mode=meta' },
+      { pathname: '/api/sync/workspace/study/stream' },
+      { pathname: '/api/sync/workspace/study', search: '?mode=snapshot' },
     ]);
     expect(publish.mock.calls).toEqual([
       [expect.objectContaining({ type: 'ink-target-updated', workspaceId: workspace.id, targetId: incoming.targetId })],

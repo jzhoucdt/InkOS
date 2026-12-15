@@ -2,7 +2,9 @@
 import 'fake-indexeddb/auto';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { getAccessibleWorkspaceNodes } from '../../sync/aclClient';
+import {
+  deleteAclEntry, getAccessibleWorkspaceNodes, getAclNode, updateAclInherit, updatePermanentLink, upsertAclEntry,
+} from '../../sync/aclClient';
 import { CanvasInteractionProvider } from '../../canvas/canvasInteraction';
 import { createDockGroup } from '../../store/dockLayout';
 import { newDocument } from '../../store/library';
@@ -44,6 +46,74 @@ describe('permanent workspace and node sharing', () => {
     }
   });
 
+  it.each([
+    ['viewer', 'view'], ['commenter', 'view'], ['editor', 'edit'], [null, 'off'],
+  ] as const)('derives both link fields from permanentLink role %s, overriding stale values', async (role, permission) => {
+    const permanentLink = role && { token: 'token', role, expiresAt: null };
+    request.mockResolvedValueOnce(Response.json({
+      node: { nodeId: 'space', link: { permission: 'edit' } }, linkPermission: 'off', permanentLink,
+    }));
+    await expect(getAclNode(modalProps.config, 'workspace', 'space')).resolves.toEqual({
+      nodeId: 'space', permanentLink, linkPermission: permission, link: { permission },
+    });
+  });
+
+  it.each([
+    ['off', false, 'viewer'], ['view', true, 'viewer'], ['edit', true, 'editor'],
+  ] as const)('sends the canonical link payload for %s and accepts the returned state', async (permission, enabled, role) => {
+    const permanentLink = enabled ? { token: 'token', role } : null;
+    request.mockResolvedValueOnce(Response.json({ permanentLink }));
+    await expect(updatePermanentLink(modalProps.config, 'workspace', 'space', { permission })).resolves.toEqual({
+      permanentLink, linkPermission: permission, link: { permission },
+    });
+    expect(request).toHaveBeenCalledWith(`${location.origin}/sync/api/acl/nodes/workspace/space/link`,
+      expect.objectContaining({ method: 'PUT', body: JSON.stringify({ enabled, role }) }));
+  });
+
+  it('normalizes links after inheritance and member changes and preserves explicit group grants', async () => {
+    const target = [modalProps.config, 'workspace', 'space'] as const;
+    const group = { principalId: 'team', principalKind: 'group', role: 'editor' } as const;
+    request.mockResolvedValueOnce(Response.json({ permanentLink: { token: 'token', role: 'editor' } }))
+      .mockResolvedValueOnce(Response.json({ permanentLink: { token: 'token', role: 'commenter' } }))
+      .mockResolvedValueOnce(Response.json({ permanentLink: null }));
+    await expect(updateAclInherit(...target, { inherit: true })).resolves.toMatchObject({
+      linkPermission: 'edit', link: { permission: 'edit' },
+    });
+    await expect(upsertAclEntry(...target, group)).resolves.toMatchObject({
+      linkPermission: 'view', link: { permission: 'view' },
+    });
+    expect(request).toHaveBeenLastCalledWith(`${location.origin}/sync/api/acl/nodes/workspace/space/entries`,
+      expect.objectContaining({ method: 'POST', body: JSON.stringify(group) }));
+    await expect(deleteAclEntry(...target, 'team')).resolves.toMatchObject({
+      linkPermission: 'off', link: { permission: 'off' },
+    });
+  });
+
+  it('shows friendly names, hides the owner action and revokes by the original principal ID', async () => {
+    const member = 'dailyos:0baf9574-3976-4238-a387-084bf863ef50';
+    request.mockResolvedValueOnce(Response.json({
+      permanentLink: { token: 'token', role: 'viewer' },
+      entries: [
+        { principalId: 'dailyos:owner', displayName: '小林', role: 'owner' },
+        { principalId: member, role: 'editor' },
+      ],
+    }));
+    render(<ShareWorkspaceModal {...modalProps} resourceKind="workspace" />);
+    fireEvent.click(await screen.findByText('链接可查看'));
+    fireEvent.click(screen.getByText('高级'));
+    const people = screen.getByRole('list');
+    expect(people.innerHTML).not.toContain('dailyos:');
+    const owner = within(screen.getByText('小林').closest('li')!);
+    expect(owner.getByText('所有者')).toBeDefined();
+    expect(owner.queryByRole('button')).toBeNull();
+    expect(within(people).getByText('用户 0baf9574')).toBeDefined();
+    request.mockResolvedValueOnce(Response.json({ permanentLink: null, entries: [] }));
+    fireEvent.click(within(people).getByRole('button', { name: '移除 用户 0baf9574' }));
+    await screen.findByText('仅自己可见');
+    expect(request).toHaveBeenLastCalledWith(`${location.origin}/sync/api/acl/nodes/workspace/space/entries/${encodeURIComponent(member)}`,
+      expect.objectContaining({ method: 'DELETE' }));
+  });
+
   it('keeps the same workspace link across all levels and only reveals members under advanced', async () => {
     request.mockResolvedValueOnce(Response.json({ inherit: false, link: { permission: 'view' },
       entries: [{ principalId: 'member', role: 'viewer' }] }));
@@ -63,14 +133,48 @@ describe('permanent workspace and node sharing', () => {
     fireEvent.click(group.getByText('可编辑'));
     await screen.findByText('链接可编辑');
     expect(request).toHaveBeenLastCalledWith(`${location.origin}/sync/api/acl/nodes/workspace/space/link`,
-      expect.objectContaining({ method: 'PUT', body: JSON.stringify({ permission: 'edit' }) }));
+      expect.objectContaining({ method: 'PUT', body: JSON.stringify({ enabled: true, role: 'editor' }) }));
     expect(screen.getByDisplayValue(`${location.origin}/w/space`)).toBeDefined();
     expect(screen.queryByText('member')).toBeNull();
     fireEvent.click(screen.getByText('高级'));
     expect(screen.getByText('member')).toBeDefined();
     expect(screen.queryByRole('switch')).toBeNull();
-    expect(screen.getAllByRole<HTMLOptionElement>('option').map((option) => option.value))
-      .toEqual(['owner', 'admin', 'editor', 'commenter', 'viewer']);
+    expect(screen.queryByRole('listbox')).toBeNull();
+  });
+
+  it('navigates the glass role picker and dismisses it without closing the dialog or submitting', () => {
+    const onClose = vi.fn();
+    render(<ShareWorkspaceModal {...modalProps} onClose={onClose} aclNode={{ linkPermission: 'edit' }} />);
+    fireEvent.click(screen.getByText('链接可编辑'));
+    fireEvent.click(screen.getByText('高级'));
+    const trigger = screen.getByRole('combobox', { name: '成员角色' });
+    const press = (key: string) => fireEvent.keyDown(trigger, { key });
+    expect(trigger.tagName).toBe('BUTTON');
+    fireEvent.click(trigger);
+    const menu = within(screen.getByRole('listbox', { name: '成员角色' }));
+    expect(menu.getAllByRole('option').map((option) => option.textContent))
+      .toEqual(['所有者', '管理员', '编辑者', '评论者', '查看者']);
+    expect(menu.getByRole('option', { selected: true }).textContent).toBe('查看者');
+    press('ArrowUp');
+    expect(trigger.getAttribute('aria-activedescendant')).toBe(menu.getByText('评论者').closest('[role=option]')?.id);
+    press('Escape');
+    expect(screen.queryByRole('listbox')).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+    expect(trigger.textContent).toBe('查看者');
+    expect(onClose).not.toHaveBeenCalled();
+    press(' ');
+    press('ArrowUp');
+    press('Enter');
+    expect(trigger.textContent).toBe('评论者');
+    press('Enter');
+    press('ArrowDown');
+    press(' ');
+    expect(trigger.textContent).toBe('查看者');
+    fireEvent.click(trigger);
+    fireEvent.pointerDown(screen.getByLabelText('成员 ID'));
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+    expect(screen.queryByRole('listbox')).toBeNull();
+    expect(request).not.toHaveBeenCalled();
   });
 
   it.each([{ inherit: false }, { inherit: true, isOverridden: true }])('restores child inheritance for %o', async (node) => {
@@ -95,12 +199,16 @@ describe('permanent workspace and node sharing', () => {
     fireEvent.click(screen.getByText('仅自己可见'));
     fireEvent.click(screen.getByText('高级'));
     fireEvent.change(screen.getByLabelText('成员 ID'), { target: { value: ' person/1 ' } });
-    fireEvent.change(screen.getByLabelText('成员角色'), { target: { value: 'commenter' } });
+    const picker = screen.getByRole<HTMLButtonElement>('combobox', { name: '成员角色' });
+    fireEvent.click(picker);
+    fireEvent.click(screen.getByRole('option', { name: '评论者' }));
     request.mockResolvedValueOnce(Response.json({ ok: true }));
     fireEvent.click(screen.getByText('添加'));
+    expect(picker.disabled).toBe(true);
     await screen.findByText('person/1');
+    expect(picker.disabled).toBe(false);
     expect(request).toHaveBeenCalledWith(`${location.origin}/sync/api/acl/nodes/canvas/sheet/entries`,
-      expect.objectContaining({ method: 'POST', body: JSON.stringify({ principalId: 'person/1', role: 'commenter' }) }));
+      expect.objectContaining({ method: 'POST', body: JSON.stringify({ principalId: 'person/1', role: 'commenter', principalKind: 'user' }) }));
     request.mockResolvedValueOnce(new Response(null, { status: 403 }));
     fireEvent.click(screen.getByText('移除'));
     expect((await screen.findByRole('alert')).textContent).toContain('重新登录');

@@ -59,6 +59,9 @@ class MediaStorage(Protocol):
 
     A conditional write raises FileExistsError if another writer won.
     Missing objects and verification mismatches return None, transport errors propagate.
+    Backends with server-side copy may also expose promote_verified(source_key,
+    destination_key, meta, content_type). Verification can return metadata without
+    a SHA-256 when the provider only exposes the size and object version.
     """
 
     backend: str

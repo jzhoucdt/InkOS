@@ -1,11 +1,11 @@
 import { Check, ChevronDown, Clipboard, Eye, Link2, LockKeyhole, Pencil, RotateCw, Share2, ShieldCheck, Users } from 'lucide-react';
-import { useEffect, useId, useRef, useState, useSyncExternalStore, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type FormEvent, type ReactNode } from 'react';
 import { isTauriLocalOrigin, remoteHttpServerUrl } from '../config/tauriOrigin';
 import { runtimeAdapter } from '../runtime/adapter';
 import { useCollabStore } from '../store/collabStore';
 import { captureWorkspaceSnapshot } from '../store/timeMachine';
 import {
-  deleteAclEntry, getAclNode, updateAclInherit, updatePermanentLink, upsertAclEntry,
+  deleteAclEntry, getAclNode, normalizeAclNode, updateAclInherit, updatePermanentLink, upsertAclEntry,
   type AclNodeState, type AclResourceKind, type AclRole, type LinkPermission,
 } from '../sync/aclClient';
 import {
@@ -16,6 +16,7 @@ import { cacheShareToken, readShareToken, subscribeShareTokenChanges } from '../
 import { SyncHttpError } from '../sync/syncClient';
 import { mountSpringLens } from '../ui/glass/glassEngine';
 import { LiquidPillButton } from '../ui/glass/LiquidPillButton';
+import { LiquidSelect } from '../ui/glass/LiquidSelect';
 import { LiquidSwitch } from '../ui/glass/LiquidSwitch';
 import { CollaboratorInitial, collaboratorRole } from './CollabPresence';
 import { Dialog } from './Dialog';
@@ -99,6 +100,13 @@ export function ShareWorkspaceModal(props: ShareWorkspaceModalProps) {
 }
 
 const roleLabels = { owner: '所有者', admin: '管理员', editor: '编辑者', commenter: '评论者', viewer: '查看者' };
+const roleOptions = (Object.keys(roleLabels) as AclRole[]).map((value) => ({ value, label: roleLabels[value] }));
+
+function memberName(principalId: string, displayName?: string) {
+  const prefix = 'dailyos:';
+  if (displayName?.trim()) return displayName.trim();
+  return principalId.startsWith(prefix) ? `用户 ${principalId.slice(prefix.length, prefix.length + 8)}` : principalId;
+}
 
 function AclModal(props: ShareWorkspaceModalProps & {
   config: ShareConfig;
@@ -106,7 +114,8 @@ function AclModal(props: ShareWorkspaceModalProps & {
   resourceId: string;
   linkOrigin: string;
 }) {
-  const { resourceKind: kind, resourceId: id, config, workspaceId, title, onClose, aclNode, linkOrigin } = props;
+  const { resourceKind: kind, resourceId: id, config, workspaceId, title, onClose, linkOrigin } = props;
+  const aclNode = useMemo(() => props.aclNode && normalizeAclNode(props.aclNode), [props.aclNode]);
   const { serverUrl, authToken } = config;
   const [node, setNode] = useState(aclNode);
   const [legacy, setLegacy] = useState(false);
@@ -208,21 +217,22 @@ function AclModal(props: ShareWorkspaceModalProps & {
               <LiquidSwitch label="继承上级权限" checked={node.inherit !== false} disabled={busy} onChange={inherit} />
             </div>}
             <ul className="share-workspace-people">
-              {entries.map((entry) => <li key={entry.principalId} className="apple-row">
-                <span className="apple-row-title">{entry.displayName ?? entry.principalId}</span>
-                <small className="share-workspace-status">{roleLabels[entry.role]}</small>
-                <LiquidPillButton size="sm" variant="danger" aria-label={`移除 ${entry.principalId}`}
-                  onClick={() => void save(() => deleteAclEntry(config, kind, id, entry.principalId),
-                    { entries: entries.filter((member) => member.principalId !== entry.principalId) })}>移除</LiquidPillButton>
-              </li>)}
+              {entries.map(({ principalId, displayName, role }) => {
+                const name = memberName(principalId, displayName);
+                return <li key={principalId} className="apple-row">
+                  <span className="apple-row-title">{name}</span>
+                  <small className="share-workspace-status">{roleLabels[role]}</small>
+                  {role !== 'owner' && <LiquidPillButton size="sm" variant="danger" aria-label={`移除 ${name}`}
+                    onClick={() => void save(() => deleteAclEntry(config, kind, id, principalId),
+                      { entries: entries.filter((member) => member.principalId !== principalId) })}>移除</LiquidPillButton>}
+                </li>;
+              })}
             </ul>
             <form className="apple-row share-acl-add" onSubmit={addMember}>
               <input className="ink-glass-input" aria-label="成员 ID" placeholder="成员 ID" value={principal}
                 onChange={(event) => setPrincipal(event.currentTarget.value)} />
-              <select className="ink-glass-input" aria-label="成员角色" value={role}
-                onChange={(event) => setRole(event.currentTarget.value as AclRole)}>
-                {Object.entries(roleLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-              </select>
+              <LiquidSelect<AclRole> aria-label="成员角色" size="sm" align="end" value={role}
+                options={roleOptions} onChange={setRole} disabled={busy} />
               <LiquidPillButton type="submit" size="sm" disabled={!principal.trim()}>添加</LiquidPillButton>
             </form>
             {workspace && <div className="apple-row">

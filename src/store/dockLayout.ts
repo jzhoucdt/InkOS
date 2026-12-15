@@ -124,6 +124,7 @@ function nodeIds(root: DockNode): Set<string> {
 }
 
 export function sameDockTab(a: DockTab, b: DockTab): boolean {
+  if (a.kind === 'companion-notes' && b.kind === 'companion-notes' && a.docId !== b.docId) return false;
   if (a.id === b.id) return true;
   if (a.kind !== b.kind) return false;
   if (a.resourceId) return a.resourceId === b.resourceId;
@@ -154,6 +155,15 @@ export function updateTabInGroup(root: DockNode, groupId: string, tabId: string,
   return updateGroup(root, groupId, (group) => {
     const tabs = group.tabs.map((tab) => tab.id === tabId ? update(tab) : tab);
     return group.tabs.every((tab, index) => tab === tabs[index]) ? group : { ...group, tabs };
+  });
+}
+
+export function followDockReader(root: DockNode, docId: string): DockNode {
+  return mapNode(root, (node) => {
+    if (node.type !== 'group') return node;
+    const tabs = node.tabs.map((tab) => tab.kind === 'companion-notes' && tab.followMode !== 'pinned'
+      && tab.scope !== 'doc' && tab.docId !== docId ? { ...tab, docId } : tab);
+    return tabs.every((tab, index) => tab === node.tabs[index]) ? node : { ...node, tabs };
   });
 }
 
