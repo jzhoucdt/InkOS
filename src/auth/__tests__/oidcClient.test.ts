@@ -11,7 +11,7 @@ vi.mock('../../store/useInkStore', () => ({
 }));
 vi.mock('../../sync/workspaceSync', () => ({ assertWorkspaceSyncAccount: assertAccount }));
 vi.mock('../../sync/ssoClient', () => ({
-  parseSuiteProfile: vi.fn(), refreshActiveSuiteProfile: vi.fn(), setActiveSuiteProfile: vi.fn(),
+  applyVerifiedAccount: vi.fn(), refreshActiveSuiteProfile: vi.fn(),
 }));
 
 const base = window.location.origin + '/sync';

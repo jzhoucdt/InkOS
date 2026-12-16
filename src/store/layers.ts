@@ -44,7 +44,7 @@ export function normalizeLayers(layers?: readonly LayerInput[]): LayerMeta[] {
 }
 
 export function autoLayerIdForBrush(kind: BrushKind): LayerId {
-  return `tool:${kind === 'eraser' ? 'gel' : kind}`;
+  return `tool:${kind === 'eraser' || kind === 'ballpoint' ? 'gel' : kind}`;
 }
 
 export function autoLayerIdForStroke(stroke: Stroke): LayerId {
@@ -52,6 +52,7 @@ export function autoLayerIdForStroke(stroke: Stroke): LayerId {
 }
 
 export function autoLayerIdForTool(tool: InkTool): LayerId | null {
+  if (tool === 'ballpoint') return autoLayerIdForBrush(tool);
   if (tool === 'note') return 'tool:text';
   if (tool === 'clip') return 'tool:images';
   return defaults.some(({ id }) => id === `tool:${tool}`) ? `tool:${tool}` : null;

@@ -54,4 +54,9 @@ describe('Markdown note interaction', () => {
     expect(renderSelection({ ...emptySelection, strokes: [stroke] })).not.toContain('aria-label="编辑文字"');
     expect(renderSelection({ ...emptySelection, notes: [note], strokes: [stroke] })).not.toContain('aria-label="编辑文字"');
   });
+
+  it('does not offer solid pen switching for a highlighter selection', () => {
+    const highlighter = { ...stroke, id: 'highlighter', brush: { ...stroke.brush, kind: 'highlighter' as const } };
+    expect(renderSelection({ ...emptySelection, strokes: [highlighter] })).not.toContain('笔型');
+  });
 });

@@ -1,4 +1,4 @@
-import type { Table } from 'dexie';
+import Dexie, { type Table } from 'dexie';
 import { inkDb, type InkOSDB } from '../db/inkDb';
 import { readWorkspaceDocuments, workspaceContainsTarget, workspaceContentScope } from '../db/workspaceContent';
 import { flushLibrary } from '../store/library';
@@ -8,12 +8,11 @@ import { dehydrateSnapshotMedia, rehydrateSnapshotMedia } from '../store/snapsho
 import { createDocRefSpatialLink, docRefLinkId } from '../store/spatialLinks';
 import { useTransferStore } from '../store/transferStore';
 import { emitWorkspaceDiagnostic, workspaceDiagnosticsEnabled } from './workspaceDiagnostic';
-import { useInkStore } from '../store/useInkStore';
+import { parseSelectionColors, useInkStore } from '../store/useInkStore';
 import { retainMissingWorkspaceGroups } from '../store/workspaceModel';
 import type { CanvasTargetId, Folder, InkDocument, InkSelection, SpatialLink, Stroke, ToolSet } from '../types/ink';
 import { stripLegacyTranscriptionStrokeIds } from '../engine/transcriptionFingerprint';
 import { multiWindowSync } from './multiWindowSync';
-import { p2pTransferManager } from './p2pTransfer';
 import { assemblePdf, cachedPdfLength } from './pdfChunkCache';
 import { uploadBlobSmart } from './smartBlobUpload';
 import {
@@ -422,7 +421,7 @@ export async function downloadDocumentBlob(config: SyncConfig, hash: string, onP
   options: BlobDownloadOptions = {}): Promise<Blob> {
   const { signal, backgroundCache, documentId, name } = options;
   signal?.throwIfAborted();
-  if (!blobKeyPattern.test(hash)) throw new Error('文档的 SHA-256 摘要无效');
+  if (!blobKeyPattern.test(hash)) throw new Error('文档信息不完整，请重新同步');
   const cached = await inkDb.blobs.get(hash);
   if (cached) {
     if (onProgress) notifyBlobProgress(onProgress, { loaded: cached.blob.size, total: cached.blob.size, percent: 100 });
@@ -464,7 +463,7 @@ export async function downloadDocumentBlob(config: SyncConfig, hash: string, onP
             controller.signal, report);
         } else {
           blob = await client.downloadBlob(hash, report, { signal: controller.signal, priority: backgroundCache ? 'low' : undefined });
-          if (await sha256(await blob.arrayBuffer()) !== hash) throw new Error('同步源文件的 SHA-256 校验失败');
+          if (await sha256(await blob.arrayBuffer()) !== hash) throw new Error('文件校验失败，请重新下载');
         }
         controller.signal.throwIfAborted();
         await inkDb.blobs.put({ sha256: hash, blob });
@@ -473,7 +472,6 @@ export async function downloadDocumentBlob(config: SyncConfig, hash: string, onP
           const source = documents.find((doc) => documentId ? doc.id === documentId : doc.sourceSha256 === hash);
           emitWorkspaceDiagnostic(source?.parentWorkspaceId ?? source?.id ?? activeTabId, 'source');
         }
-        p2pTransferManager.notifyLocalBlobsChanged();
         return blob;
       })().then((blob) => {
         transfers.updateTransferProgress(id, { loadedBytes: blob.size, totalBytes: blob.size });
@@ -927,6 +925,18 @@ type RemoteRow = InkRow | InkDocument | Folder | SpatialLink | ToolSet;
 type TrackRemoteChange = (operation: SyncOperation, previous?: RemoteRow) => void;
 type RemoteTable = typeof workspaceCollections[number] | 'documents' | 'folders' | 'toolPresets';
 
+async function persistSelectionColors(selectionColors: string[]): Promise<void> {
+  const previous = useInkStore.getState().selectionColors;
+  const settings = (await inkDb.kv.get('settings'))?.value;
+  await inkDb.kv.put({ key: 'settings', value: { ...(isRecord(settings) ? settings : {}), selectionColors } });
+  const publish = () => {
+    if (useInkStore.getState().selectionColors === previous) useInkStore.setState({ selectionColors });
+  };
+  const transaction = Dexie.currentTransaction;
+  if (transaction) transaction.on('complete', publish);
+  else publish();
+}
+
 export async function applyRemoteOperations(
   scope: string, operations: SyncOperation[], beforeApply?: TrackRemoteChange,
   skip?: (operation: SyncOperation) => boolean,
@@ -940,6 +950,7 @@ export async function applyRemoteOperations(
   const pending = groupOperations(pendingRows);
   const batches = new Map<RemoteTable, { operation: SyncOperation; track: boolean }[]>();
   const sessions: SyncOperation[] = [];
+  let selectionColors: string[] | undefined;
   const versionsToPut: SyncVersion[] = [];
   const clearedPendingIds = new Set<string>();
   function collect(operation: SyncOperation, track: boolean) {
@@ -965,7 +976,14 @@ export async function applyRemoteOperations(
       }
       continue;
     }
-    collect(operation, true);
+    if (operation.collection === 'preferences') {
+      const { entityId, value } = operation;
+      if (entityId !== 'selectionColors' || operation.documentId !== entityId) continue;
+      const colors = operation.action === 'delete' ? [...useInkStore.getInitialState().selectionColors]
+        : isRecord(value) && value.id === entityId ? parseSelectionColors(value.selectionColors) : undefined;
+      if (!colors) continue;
+      selectionColors = colors;
+    } else collect(operation, true);
     versionsToPut.push(versions[index]);
     for (const id of local?.ids ?? []) clearedPendingIds.add(id);
   }
@@ -1023,6 +1041,7 @@ export async function applyRemoteOperations(
     if (deletes.size) await table.bulkDelete([...deletes]);
   }));
   for (const operation of sessions) await applyOperation(operation);
+  if (selectionColors) await persistSelectionColors(selectionColors);
   await Promise.all([
     inkDb.syncVersions.bulkPut(versionsToPut),
     clearedPendingIds.size ? inkDb.syncOps.bulkDelete([...clearedPendingIds]) : undefined,
@@ -1061,6 +1080,7 @@ async function bootstrapRemoteMetadata(
   }
   const operations = metadataCollections.flatMap((collection) =>
     bundleOperations(collection, response[collection], response.versions?.[collection]));
+  if (response.selectionColorsOp?.collection === 'preferences') operations.push(response.selectionColorsOp);
   return inkDb.transaction('rw', [...dataTables, ...syncTables], async () => {
     await bindAccount(accountScope);
     const state = (await readState(scope))!;

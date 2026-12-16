@@ -1,4 +1,4 @@
-import type { RuntimeAdapter, WebPaneAnchor, WebPaneBounds } from '../runtime/adapter';
+import type { RuntimeAdapter, WebPaneAction, WebPaneAnchor, WebPaneBounds, WebPaneNavigation } from '../runtime/adapter';
 import { randomUuid } from '../utils/randomUuid';
 
 const hidden = { x: 0, y: 0, width: 0, height: 0 };
@@ -13,7 +13,7 @@ function paneBounds(host: HTMLElement): WebPaneBounds {
 }
 
 export function mountNativePane(bridge: NonNullable<RuntimeAdapter['webPane']>, host: HTMLElement,
-  url: string, onError: () => void) {
+  url: string, onError: () => void, onNavigation: (state: WebPaneNavigation) => void) {
   // Each mount owns a different child. A late StrictMode teardown can never
   // close the replacement child, even when an open command is still pending.
   const id = randomUuid();
@@ -33,7 +33,9 @@ export function mountNativePane(bridge: NonNullable<RuntimeAdapter['webPane']>, 
         return;
       }
       cancelPendingOpen = undefined;
-      bridge.open(id, url, bounds).then(() => {
+      bridge.open(id, url, bounds, (state) => {
+        if (!closed) onNavigation(state);
+      }).then(() => {
         opened = true;
         resolve();
       }, reject);
@@ -65,6 +67,8 @@ export function mountNativePane(bridge: NonNullable<RuntimeAdapter['webPane']>, 
 
   return {
     navigate: (address: string) => run(() => bridge.navigate(id, address)),
+    control: (action: WebPaneAction) => run(() => bridge.control(id, action)),
+    openExternal: () => run(() => bridge.openExternal(id)),
     seek: (anchor: WebPaneAnchor) => run(() => bridge.seekAnchor(id, anchor)),
     getAnchor: () => run(() => bridge.getAnchor(id)),
     capture: () => run(() => bridge.captureRegion(id)),

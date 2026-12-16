@@ -115,6 +115,33 @@ describe('PDF scroll pane Space drag', () => {
     return pane;
   }
 
+  it('prioritizes a pending region over remembered scroll on mount and consumes it only once', async () => {
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(200);
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(360);
+    const state = useInkStore.getState();
+    state.setActivePdf('Previous', 'other', 2);
+    state.requestPdfJump(5, { minX: 270, minY: 200, maxX: 290, maxY: 240 }, source.id);
+    const saved = { ...defaultReadingState, page: 2, cameraX: 9, scrollY: 700, offsetRatio: .4 };
+    const change = vi.fn();
+    await act(() => root.render(<CanvasInteractionProvider onOpenPdf={noop}>
+      <PdfWorkspace source={source} zoom={1} setZoom={noop} registerFit={noop} onOpen={noop}
+        readingState={saved} onReadingStateChange={change} />
+    </CanvasInteractionProvider>));
+    const pane = mount.querySelector<HTMLDivElement>('.pdf-scroll')!;
+    const pages = Array.from(mount.querySelectorAll<HTMLElement>('[data-frame-page]'));
+    const page = pages.find((entry) => entry.dataset.framePage === '5');
+    if (!page) throw new Error('missing target page');
+    expect(pane.scrollTop).toBe(parseFloat(page.style.top) + 40);
+    expect(pane.scrollLeft).toBeGreaterThan(150);
+    expect(useInkStore.getState().pdfJumpRequest).toBeNull();
+    pane.scrollTop += 35;
+    await act(() => {
+      fireEvent.scroll(pane);
+      window.dispatchEvent(new Event('pagehide'));
+    });
+    expect(change).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ page: 5, cameraY: 75 }));
+  });
+
   it('calculates clamped positions from one immutable drag origin', () => {
     const start = { clientX: 30, clientY: 60, scrollLeft: 50, scrollTop: 200 };
     expect(scrollPanPosition(start, 110, 40)).toEqual({ left: 0, top: 220 });

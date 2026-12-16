@@ -863,7 +863,14 @@ describe('Wave 3B workspace UI', () => {
     await waitForSummary('已导入 1 篇文献至 1 个分组');
     expect(mount.querySelectorAll('[data-dock-tab-id]')).toHaveLength(tabsBefore);
 
-    const folderInput = mount.querySelector<HTMLInputElement>('.workspace-explorer input[webkitdirectory][multiple]')!;
+    const header = mount.querySelector('.workspace-explorer-header')!;
+    await act(() => button('更多资料操作', header).click());
+    const folderInput = header.querySelector<HTMLInputElement>('input[webkitdirectory][multiple]')!;
+    const pickFolder = vi.spyOn(folderInput, 'click');
+    await act(() => button('导入文件夹', header).click());
+    expect(pickFolder).toHaveBeenCalledOnce();
+    expect(header.querySelector('[role="menu"]')).toBeNull();
+    expect(folderInput.isConnected).toBe(true);
     const picked = new File(['fourth'], '选取.pdf');
     const note = new File(['notes'], '说明.txt');
     Object.defineProperty(picked, 'webkitRelativePath', { value: '文件夹选择/子目录/选取.pdf' });

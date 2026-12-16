@@ -41,10 +41,9 @@ import { resolveBoardPaper, resolveScratchpadPaper, selectActiveLayers, subscrib
 import { collectWorkspaceDocIds, dockTabForResource, getDockResources, isTopLevelWorkspace, resolveBoardCanvasTarget, resolveDockTabTargetId,
   isDocumentResource, mediaFileKind, resolveStudyWorkspace, targetBelongsToWorkspace } from './store/workspaceModel';
 import { resolveFocusedContext, useFocusedPages } from './store/focusedContext';
-import { p2pTransferManager } from './sync/p2pTransfer';
 import { multiWindowSync } from './sync/multiWindowSync';
 import { oidcCallbackPath } from './auth/oidcClient';
-import { clearActiveSuiteProfile, setActiveSuiteProfile, useSuiteProfile } from './sync/ssoClient';
+import { applyVerifiedAccount, clearActiveSuiteProfile, useSuiteProfile } from './sync/ssoClient';
 import { getWorkspaceShare } from './sync/collabClient';
 import { createSyncClient, documentIdForTarget, SyncHttpError, type SyncConfig, type SyncProgress } from './sync/syncClient';
 import { formatSyncStage, syncStageLabels, type SyncProgressState } from './sync/syncProgress';
@@ -468,9 +467,7 @@ function AppWorkspace({ onImport, prepareSource, pptxToast, onDismissPptxToast }
               if (!accountId) throw new Error('服务器未返回有效账号');
               if (!isCurrent()) return syncUnavailableMessage;
               if (accountId !== config.accountId) state.setWorkspaceSettings({ accountId });
-              if (!suiteConfig.enabled || !suiteConfig.sso) {
-                setActiveSuiteProfile({ accountId, name: account.username }, config.authToken);
-              }
+              applyVerifiedAccount({ ...account, accountId }, config.authToken);
             } catch (problem) {
               if (!(problem instanceof SyncHttpError) || ![404, 405].includes(problem.status)) throw problem;
               if (isCurrent() && config.accountId) state.setWorkspaceSettings({ accountId: undefined });
@@ -580,7 +577,6 @@ function AppWorkspace({ onImport, prepareSource, pptxToast, onDismissPptxToast }
           const lastSyncedAt = Date.now();
           setSyncStatus(`上次同步 ${new Date(lastSyncedAt).toLocaleString()}`);
           useTransferStore.getState().markSynced(lastSyncedAt);
-          p2pTransferManager.notifyLocalBlobsChanged();
           void inkDb.kv.put({ key: 'lastSyncStatus', value: lastSyncedAt }).catch(() => undefined);
           void inkDb.kv.delete(pendingExitKey).catch(() => undefined);
         }
@@ -652,24 +648,6 @@ function AppWorkspace({ onImport, prepareSource, pptxToast, onDismissPptxToast }
     }).catch(() => undefined);
     return () => { active = false; };
   }, []);
-
-  useEffect(() => {
-    const { syncEnabled, serverUrl, authToken, accountId, p2pEnabled, iceServers } = settings;
-    if (!libraryReady || !syncEnabled || !serverUrl.trim() || p2pEnabled === false || (cloud && !authToken)) {
-      p2pTransferManager.stop();
-      return;
-    }
-    const config = { serverUrl, authToken, accountId };
-    let active = true;
-    void import('./sync/workspaceSync').then(async ({ assertWorkspaceSyncAccount }) => {
-      await assertWorkspaceSyncAccount(config);
-      if (!active) return;
-      await p2pTransferManager.start(config, {
-        label: runtimeAdapter.platform === 'tauri' ? 'InkOS Desktop' : 'InkOS Web', iceServers,
-      });
-    }).catch(() => undefined);
-    return () => { active = false; p2pTransferManager.stop(); };
-  }, [libraryReady, settings.syncEnabled, settings.serverUrl, settings.authToken, settings.accountId, settings.p2pEnabled, settings.iceServers]);
 
   useEffect(() => {
     void runtimeAdapter.setMinimizeToTray(settings.minimizeToTray !== false).catch(() => undefined);

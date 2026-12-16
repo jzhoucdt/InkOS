@@ -1,8 +1,8 @@
 import { AppWindow, CircleUserRound, Grid3X3, LogOut, RefreshCw, Settings } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { suiteConfig } from '../config/suiteConfig';
 import { useInkStore } from '../store/useInkStore';
-import { clearActiveSuiteProfile, useActiveSuiteProfile } from '../sync/ssoClient';
+import { clearActiveSuiteProfile, isAccountAvatar, useActiveSuiteProfile } from '../sync/ssoClient';
 import { createSyncClient, SyncHttpError } from '../sync/syncClient';
 import { Popover } from './Popover';
 
@@ -25,18 +25,38 @@ export function AppSwitcher({ align = 'start' }: { align?: 'start' | 'end' }) {
   </Popover>;
 }
 
-function Avatar({ name, url }: { name?: string; url?: string }) {
+function Avatar({ name, url, serverUrl, token }: { name: string; url?: string; serverUrl: string; token: string }) {
   const [failed, setFailed] = useState(false);
-  const initials = name?.trim().split(/\s+/).slice(0, 2).map((part) => Array.from(part)[0]).join('').toUpperCase() || '?';
+  const [source, setSource] = useState<string>();
+  const authenticated = url && isAccountAvatar(url, suiteConfig, serverUrl);
+  useEffect(() => {
+    if (!url || !authenticated) return;
+    const controller = new AbortController();
+    let localUrl: string | undefined;
+    void fetch(url, { headers: { Authorization: `Bearer ${token}` }, credentials: 'omit', redirect: 'error',
+      referrerPolicy: 'no-referrer', signal: controller.signal }).then(async (response) => {
+      if (!response.ok) throw new Error();
+      const image = await response.blob();
+      if (controller.signal.aborted) return;
+      localUrl = URL.createObjectURL(image);
+      setSource(localUrl);
+    }).catch(() => { if (!controller.signal.aborted) setSource(url); });
+    return () => {
+      controller.abort();
+      if (localUrl) URL.revokeObjectURL(localUrl);
+    };
+  }, [authenticated, token, url]);
+  const src = authenticated ? source : url;
+  const initials = Array.from(name)[0].toUpperCase();
   return <span aria-hidden="true" className="flex size-[22px] shrink-0 items-center justify-center overflow-hidden rounded-full bg-[#007AFF]/10 text-[10px] font-semibold text-[#007AFF] dark:bg-[#0A84FF]/15 dark:text-[#0A84FF]">
-    {url && !failed ? <img src={url} alt="" className="h-full w-full object-cover" referrerPolicy="no-referrer" onError={() => setFailed(true)} /> : initials}
+    {src && !failed ? <img src={src} alt="" className="h-full w-full object-cover" referrerPolicy="no-referrer" onError={() => setFailed(true)} /> : initials}
   </span>;
 }
 
 export function AccountBadge({ onCloudAuth, onSettings, onSync, syncStatus }: {
   onCloudAuth(): void; onSettings?(): void; onSync?(): void; syncStatus?: string;
 }) {
-  const { authToken, syncEnabled, serverUrl } = useInkStore((state) => state.workspaceSettings);
+  const { authToken, syncEnabled, serverUrl, accountId } = useInkStore((state) => state.workspaceSettings);
   const profile = useActiveSuiteProfile();
   const [logoutMessage, setLogoutMessage] = useState('');
   const cloud = suiteConfig.cloud;
@@ -58,9 +78,9 @@ export function AccountBadge({ onCloudAuth, onSettings, onSync, syncStatus }: {
     <span className="hidden sm:inline">登录云端</span>
   </button>;
 
-  const name = profile?.name || '已登录';
+  const name = profile?.name || profile?.username || '我的账户';
   return <Popover label={name} triggerClassName={triggerClass} align="end" closeOnSelect trigger={<>
-    <Avatar key={profile?.avatarUrl} name={profile?.name} url={profile?.avatarUrl} />
+    <Avatar key={`${accountId}:${profile?.avatarUrl}`} name={name} url={profile?.avatarUrl} serverUrl={serverUrl} token={authToken} />
     <span className="hidden max-w-[92px] truncate lg:inline">{name}</span>
   </>}>
     <div className="grid w-44 max-w-[calc(100vw-40px)] gap-0.5">

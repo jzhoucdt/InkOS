@@ -339,47 +339,6 @@ describe('room socket', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it('sends and emits room P2P signaling through the joined socket', () => {
-    const { client, socket } = joinedRoom();
-    const blobHash = 'a'.repeat(64);
-    const destination = { toPeerId: 'seed', transferId: 'transfer-1', blobHash };
-    const offer = { ...destination, sdp: { type: 'offer', sdp: 'offer data' } } as const;
-    const answer = { ...destination, sdp: { type: 'answer', sdp: 'answer data' } } as const;
-    const ice = { ...destination, candidate: { candidate: 'ice data' } };
-    const requestId = 'request-1';
-    expect(client.sendP2PHave([blobHash])).toBe(true);
-    expect(client.sendP2PWant(blobHash, requestId)).toBe(true);
-    expect(client.sendP2PSignal('p2p_offer', offer)).toBe(true);
-    expect(client.sendP2PSignal('p2p_answer', answer)).toBe(true);
-    expect(client.sendP2PSignal('p2p_ice', ice)).toBe(true);
-    expect(client.sendP2PSignal('p2p_offer', { ...destination, sdp: 'x'.repeat(65_536) })).toBe(false);
-    expect(socket.frames).toEqual([
-      { type: 'p2p_have', blobHashes: [blobHash] },
-      { type: 'p2p_want', blobHash, requestId },
-      { type: 'p2p_offer', ...offer },
-      { type: 'p2p_answer', ...answer },
-      { type: 'p2p_ice', ...ice },
-    ]);
-
-    const events = [
-      { type: 'p2p_have', fromPeerId: 'seed', blobHashes: [blobHash] },
-      { type: 'p2p_want', fromPeerId: 'peer', blobHash, requestId },
-      { type: 'p2p_peers', blobHash, requestId, peerIds: ['seed'] },
-      { type: 'p2p_offer', ...offer, toPeerId: 'self', fromPeerId: 'peer' },
-      { type: 'p2p_answer', ...answer, toPeerId: 'self', fromPeerId: 'seed' },
-      { type: 'p2p_ice', ...ice, toPeerId: 'self', fromPeerId: 'seed' },
-    ] satisfies CollabEvents[keyof CollabEvents][];
-    for (const event of events) {
-      const listener = vi.fn();
-      const unsubscribe = client.on(event.type, listener);
-      socket.receive(event);
-      expect(listener).toHaveBeenCalledExactlyOnceWith(event);
-      unsubscribe();
-    }
-    client.disconnect();
-    expect(client.sendP2PWant(blobHash)).toBe(false);
-  });
-
   it('sends heartbeats, backs off after a failed connection, and stops retrying on terminal close', () => {
     vi.useFakeTimers();
     const { socket } = joinedRoom();
@@ -413,20 +372,15 @@ describe('room socket', () => {
 });
 
 describe('room state', () => {
-  it('tracks each peer’s latest room blob inventory and removes departed seeds', () => {
+  it('updates room participants on presence and clears them on disconnect', () => {
     const { client, socket } = joinedRoom();
     cleanup = bindCollabRoom(client, serverUrl, { mode: 'guest', share, token: 'public-token', participants: [] });
-    const initialHash = 'a'.repeat(64);
-    const otherHash = 'b'.repeat(64);
-    const seed = { clientId: 'seed', nickname: 'Seed', color: '#385641', role: 'owner', availableBlobs: [initialHash] };
+    const owner = { clientId: 'owner', nickname: 'Owner', color: '#385641', role: 'owner' };
     const peer = { clientId: 'peer', nickname: 'Peer', color: '#415078', role: 'guest' };
-    socket.receive({ ...welcome, participants: [seed, peer] });
-    expect(useCollabStore.getState().participants).toEqual([seed, { ...peer, availableBlobs: [] }]);
-    socket.receive({ type: 'p2p_have', fromPeerId: 'seed', blobHashes: [otherHash] });
-    expect(useCollabStore.getState().participants[0].availableBlobs).toEqual([otherHash]);
-    socket.receive({ type: 'presence', participants: [{ ...peer, availableBlobs: [initialHash] }] });
-    socket.receive({ type: 'p2p_have', fromPeerId: 'seed', blobHashes: [otherHash] });
-    expect(useCollabStore.getState().participants).toEqual([{ ...peer, availableBlobs: [initialHash] }]);
+    socket.receive({ ...welcome, participants: [owner, peer] });
+    expect(useCollabStore.getState().participants).toEqual([owner, peer]);
+    socket.receive({ type: 'presence', participants: [peer] });
+    expect(useCollabStore.getState().participants).toEqual([peer]);
     socket.close(1006);
     expect(useCollabStore.getState().participants).toEqual([]);
   });

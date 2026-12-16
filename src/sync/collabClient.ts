@@ -15,7 +15,6 @@ export interface CollabParticipant {
   role: 'owner' | 'guest';
   activeTargetId?: CanvasTargetId;
   page?: number;
-  availableBlobs?: string[];
 }
 
 interface ShareConfig {
@@ -195,21 +194,6 @@ export interface SpotlightEvent {
   viewport?: RemoteViewportEvent;
 }
 
-export type RoomP2PSignalType = 'p2p_offer' | 'p2p_answer' | 'p2p_ice';
-
-export interface RoomP2PSignalPayload {
-  toPeerId: string;
-  transferId: string;
-  blobHash: string;
-  sdp?: string | RTCSessionDescriptionInit;
-  candidate?: RTCIceCandidateInit | null;
-}
-
-export type RoomP2PSignalEvent<T extends RoomP2PSignalType = RoomP2PSignalType> = RoomP2PSignalPayload & {
-  type: T;
-  fromPeerId: string;
-};
-
 export interface CollabEvents {
   welcome: ShareConfig & { type: 'welcome'; clientId: string; role: 'owner' | 'guest'; nickname: string; color: string;
     shareId: string; workspaceId: string; participants: CollabParticipant[]; blobHashes?: string[]; cursor?: number; catchUpTruncated?: boolean;
@@ -225,12 +209,6 @@ export interface CollabEvents {
   viewport_request: { type: 'viewport_request'; clientId: string; targetClientId?: string };
   spotlight: SpotlightEvent;
   follow_state: { type: 'follow_state'; clientId: string; followingClientId: string | null };
-  p2p_have: { type: 'p2p_have'; fromPeerId: string; blobHashes: string[] };
-  p2p_want: { type: 'p2p_want'; fromPeerId: string; blobHash: string; requestId?: string };
-  p2p_peers: { type: 'p2p_peers'; blobHash: string; requestId?: string; peerIds: string[] };
-  p2p_offer: RoomP2PSignalEvent<'p2p_offer'>;
-  p2p_answer: RoomP2PSignalEvent<'p2p_answer'>;
-  p2p_ice: RoomP2PSignalEvent<'p2p_ice'>;
   'room-config': ShareConfig & { type: 'room-config' };
   'room-closed': { type: 'room-closed'; reason: 'revoked' | 'rotated' };
   error: { type: 'error'; code: string; opId?: string; detail: string };
@@ -252,7 +230,6 @@ const maxPointsPerFrame = 512;
 const clientEvents = new Set([
   'welcome', 'presence', 'cursor', 'stroke-live', 'laser', 'op', 'op-ack', 'viewport',
   'viewport_request', 'spotlight', 'follow_state',
-  'p2p_have', 'p2p_want', 'p2p_peers', 'p2p_offer', 'p2p_answer', 'p2p_ice',
   'room-config', 'room-closed', 'error',
 ]);
 const terminalCodes: Record<number, string> = { 4401: 'unauthorized', 4404: 'unavailable', 4410: 'revoked' };
@@ -519,18 +496,6 @@ export class CollabRoomClient {
 
   sendLaser(event: LiveInput<LaserEvent>): void {
     this.sendLive('laser', { ...event, points: event.points.slice(-maxPointsPerFrame) });
-  }
-
-  sendP2PHave(blobHashes: readonly string[]): boolean {
-    return this.joined && this.send({ type: 'p2p_have', blobHashes });
-  }
-
-  sendP2PWant(blobHash: string, requestId?: string): boolean {
-    return this.joined && this.send({ type: 'p2p_want', blobHash, requestId });
-  }
-
-  sendP2PSignal(type: RoomP2PSignalType, payload: RoomP2PSignalPayload): boolean {
-    return this.joined && this.send({ ...payload, type });
   }
 
   private retrySending(): void {

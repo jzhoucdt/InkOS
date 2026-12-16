@@ -16,10 +16,13 @@
 .page-frame-card .page-frame-card-source {
   position: absolute;
   inset: 8px auto auto 8px;
+  width: max-content;
+  min-width: min-content;
   max-width: calc(100% - 16px);
   min-height: 28px;
   padding: 2px 4px 2px 9px;
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) max-content;
   align-items: center;
   gap: 6px;
   border-radius: 999px;
@@ -28,7 +31,7 @@
   white-space: nowrap;
 }
 
-.page-frame-card-source-title { overflow: hidden; text-overflow: ellipsis; }
+.page-frame-card-source-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .page-frame-card-source-page { padding-inline: 4px; }
 
 .page-frame-card-jump {
@@ -47,6 +50,11 @@
 }
 
 .page-frame-card-jump svg { flex: none; }
+.page-frame-card-source-page, .page-frame-card-jump {
+  width: max-content;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
 .page-frame-card-jump:is(:hover, :focus-visible) { background: var(--lg-control-hover); }
 .ink-canvas-disabled .page-frame-card-jump,
 .ink-link-picking .page-frame-card-jump { visibility: hidden; }
@@ -76,6 +84,7 @@
   background: var(--lg-control-bg);
   box-shadow: inset 0 0.5px 0 var(--lg-rim-top), var(--lg-shadow-sm);
   font: 550 11px / 1 var(--font-ui, system-ui);
+  font-variant-numeric: tabular-nums;
 }
 
 .ink-pdf-clip > .ink-clip-page:not(:disabled):is(:hover, :focus-visible) {

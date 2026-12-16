@@ -6,7 +6,7 @@ import { addNamedCanvasToWorkspace, addSource, flushLibrary, newDocument, openTa
   setWorkspaceDockPreset, updateReadingState } from '../library';
 import { resolveStudyWorkspace } from '../workspaceModel';
 import { initialLibrary } from '../libraryState';
-import { readCanvasCamera } from '../canvasCameraStore';
+import { readCanvasCamera, saveCanvasCamera } from '../canvasCameraStore';
 import { useInkStore } from '../useInkStore';
 
 const firstPage = { x: -124.25, y: 65.5, zoom: 1.75 };
@@ -17,6 +17,32 @@ describe('saved reading state', () => {
   beforeEach(async () => {
     useInkStore.setState({ ...initialLibrary, persistenceError: null });
     await inkDb.open();
+  });
+
+  it('keeps docked scratchpad cameras local and scoped to the stable page target', () => {
+    const book = newDocument('pdf', 'Book', 'page-camera');
+    book.readingState.pageScratchpadCameras = { 7: firstPage };
+    book.readingState.docScratchpadCamera = wholeDocument;
+    expect(readCanvasCamera('pdf-scratch-page:page-camera:7', book)).toEqual(firstPage);
+    expect(readCanvasCamera('pdf-scratch-page:page-camera:8', book)).toEqual({ x: 0, y: 0, zoom: 1 });
+    saveCanvasCamera('pdf-scratch-page:page-camera:7', secondPage);
+    expect(readCanvasCamera('pdf-scratch-page:page-camera:7', book)).toEqual(secondPage);
+    expect(book.readingState.pageScratchpadCameras[7]).toEqual(firstPage);
+  });
+
+  it('keeps a targeted jump intact through previous reader measurements and destination activation', () => {
+    const state = useInkStore.getState();
+    state.setActivePdf('Previous', 'previous', 3);
+    const bbox = { minX: 800, minY: 120, maxX: 850, maxY: 170 };
+    state.requestPdfJump(19, bbox, 'next', 'right');
+    const pending = useInkStore.getState().pdfJumpRequest!;
+    state.setPdfPageCount(2);
+    state.setActivePdf('Next', 'next');
+    expect(useInkStore.getState().pdfJumpRequest).toEqual({ ...pending, page: 19, bbox, paneId: 'right' });
+    state.setPdfPageCount(12);
+    expect(useInkStore.getState().pdfJumpRequest?.page).toBe(12);
+    state.clearPdfJumpRequest(pending.nonce);
+    state.setActivePdf(null, null);
   });
 
   afterEach(async () => {

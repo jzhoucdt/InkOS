@@ -29,6 +29,7 @@ interface ImageFingerprint {
 let lastCopied: { selection: InkSelection; bytes: string; pixels: ImageFingerprint | null } | undefined;
 
 interface CopyOptions {
+  layers?: readonly LayerMeta[];
   darkPaper?: boolean;
   paper?: PaperConfig;
   includePaperBackground?: boolean;
@@ -42,7 +43,6 @@ interface SelectionRenderOptions extends CopyOptions {
   bounds?: BBox;
   scale?: number;
   strictSize?: boolean;
-  layers?: readonly LayerMeta[];
   opacity?: number;
 }
 
@@ -214,7 +214,7 @@ export async function selectionPng(selection: InkSelection, options: SelectionRe
     context.scale(scale, scale);
     context.translate(x, y);
     const groups = options.layers ? groupLayerContent(selection, options.layers) : [{ content: selection, opacity: options.opacity ?? 1 }];
-    for (const { content, opacity } of groups) await paintSelection(context, content, opacity, dark, options);
+    await paintSelection(context, groups, dark, options);
     return await canvasBlob(canvas);
   } finally {
     canvas.width = 0;
@@ -227,51 +227,59 @@ function selectionBounds(selection: InkSelection, layers?: readonly LayerMeta[])
   return getSelectionBounds({ ...visible, notes: visible.notes.map((note) => note.collapsed ? { ...note, height: 32 } : note) });
 }
 
-async function paintSelection(context: CanvasRenderingContext2D, selection: InkSelection, opacity: number, dark: boolean,
+type PaintGroup = { content: InkSelection; opacity: number };
+
+type PaintAssets = {
+  images: (HTMLImageElement | null)[];
+  notes: (HTMLImageElement | null)[];
+  covers: (HTMLImageElement | null)[];
+  pages: (HTMLImageElement | null)[];
+};
+
+async function paintSelection(context: CanvasRenderingContext2D, groups: readonly PaintGroup[], dark: boolean,
   { drawStroke: paintStroke, docRefCover, pageFramePreview }: CopyOptions) {
   const colors = dark ? { surface: '#17181B', header: '#1D1E22', text: '#ECEDEF', border: '#34363D' }
     : { surface: '#FFFFFF', header: '#F6F6F8', text: '#16171A', border: '#D5D7DE' };
-  const objects = [...selection.images, ...selection.clips];
-  const cards = selection.docRefs ?? [];
-  const frames = [...selection.pageFrames].sort((a, b) => a.z - b.z);
-  const [images, notes, covers, pages] = await Promise.all([
-    decodeImagesBounded(objects.map((object) => object.imageDataUrl)),
-    Promise.all(selection.notes.map((note) => note.collapsed || note.width < 2 || note.height < 33 ? null
-      : renderNoteImage(note, note.width, note.height - 32, colors.text))),
-    Promise.all(cards.map(({ docId }) => {
-      const source = docRefCover?.(docId);
-      return source ? decodeImage(source).catch(() => null) : null;
-    })),
-    decodeImagesBounded(frames.map((frame) => pageFramePreview?.(frame))),
-  ]);
-  for (const [index, frame] of frames.entries()) {
+  const assets = await Promise.all(groups.map(async ({ content }) => {
+    const objects = [...content.images, ...content.clips];
+    const cards = content.docRefs ?? [];
+    const frames = [...content.pageFrames].sort((a, b) => a.z - b.z);
+    return {
+      images: await decodeImagesBounded(objects.map((object) => object.imageDataUrl)),
+      notes: await Promise.all(content.notes.map((note) => note.collapsed || note.width < 2 || note.height < 33 ? null
+        : renderNoteImage(note, note.width, note.height - 32, colors.text))),
+      covers: await Promise.all(cards.map(({ docId }) => {
+        const source = docRefCover?.(docId);
+        return source ? decodeImage(source).catch(() => null) : null;
+      })),
+      pages: await decodeImagesBounded(frames.map((frame) => pageFramePreview?.(frame))),
+    } satisfies PaintAssets;
+  }));
+
+  const drawFrame = (frame: CanvasPageFrame, image: HTMLImageElement | null, opacity: number) => {
     context.save();
     context.globalAlpha = opacity;
     applyPosition(context, frame);
     context.fillStyle = '#FFFFFF';
     context.fillRect(0, 0, frame.w, frame.h);
-    const image = pages[index];
     const preview = image ?? (pageFramePreview ? undefined : cachedPageFrameCanvas(frame));
     const previewWidth = image?.naturalWidth ?? preview?.width ?? 0;
     const previewHeight = image?.naturalHeight ?? preview?.height ?? 0;
     if (preview && previewWidth > 0 && previewHeight > 0) {
       const scale = Math.min(frame.w / previewWidth, frame.h / previewHeight);
-      const width = previewWidth * scale, height = previewHeight * scale;
+      const width = previewWidth * scale;
+      const height = previewHeight * scale;
       context.drawImage(preview, (frame.w - width) / 2, (frame.h - height) / 2, width, height);
     } else if (frame.w > 16 && frame.h > 24) {
       context.fillStyle = '#4B5563';
       context.font = '11px monospace';
-      context.fillText(`PDF · P.${frame.page}`, 8, 18, frame.w - 16);
+      context.fillText('PDF · P.' + frame.page, 8, 18, frame.w - 16);
     }
     context.restore();
-  }
-  for (const stroke of selection.strokes) {
-    if (paintStroke) paintStroke(context, stroke, dark);
-    else drawStroke(context, stroke, dark, true, undefined, opacity);
-  }
-  for (const [index, object] of objects.entries()) {
-    const image = images[index];
-    if (!image) continue;
+  };
+
+  const drawObject = (object: InkSelection['images'][number] | InkSelection['clips'][number], image: HTMLImageElement,
+    opacity: number) => {
     context.save();
     context.globalAlpha = opacity;
     applyPosition(context, object);
@@ -279,11 +287,9 @@ async function paintSelection(context: CanvasRenderingContext2D, selection: InkS
     if (crop) {
       const { naturalWidth: iw, naturalHeight: ih } = image;
       context.drawImage(image, crop.x * iw, crop.y * ih, crop.width * iw, crop.height * ih, 0, 0, object.width, object.height);
-    } else {
-      context.drawImage(image, 0, 0, object.width, object.height);
-    }
+    } else context.drawImage(image, 0, 0, object.width, object.height);
     if ('sourcePage' in object) {
-      const label = `P.${object.sourcePage}`;
+      const label = 'P.' + object.sourcePage;
       context.font = '11px monospace';
       const labelWidth = context.measureText(label).width + 12;
       const x = Math.max(0, object.width - labelWidth - 5);
@@ -294,8 +300,9 @@ async function paintSelection(context: CanvasRenderingContext2D, selection: InkS
       context.fillText(label, x + 6, 19);
     }
     context.restore();
-  }
-  for (const [index, card] of cards.entries()) {
+  };
+
+  const drawCard = (card: NonNullable<InkSelection['docRefs']>[number], image: HTMLImageElement | null, opacity: number) => {
     context.save();
     context.globalAlpha = opacity;
     applyPosition(context, card);
@@ -312,7 +319,6 @@ async function paintSelection(context: CanvasRenderingContext2D, selection: InkS
     const height = docRefPreviewHeight(card);
     context.fillStyle = colors.header;
     context.fillRect(0, 0, card.width, height);
-    const image = covers[index];
     if (image) {
       context.beginPath();
       context.rect(0, 0, card.width, height);
@@ -323,8 +329,9 @@ async function paintSelection(context: CanvasRenderingContext2D, selection: InkS
       context.drawImage(image, (card.width - width) / 2, (height - scaledHeight) / 2, width, scaledHeight);
     }
     context.restore();
-  }
-  for (const [index, note] of selection.notes.entries()) {
+  };
+
+  const drawNote = (note: InkSelection['notes'][number], image: HTMLImageElement | null, opacity: number) => {
     const noteHeight = note.collapsed ? 32 : note.height;
     context.save();
     context.globalAlpha = opacity;
@@ -342,14 +349,42 @@ async function paintSelection(context: CanvasRenderingContext2D, selection: InkS
     context.fillText('Markdown', 11, 20);
     if (!note.collapsed) {
       context.translate(0, 32);
-      const image = notes[index];
       if (image) context.drawImage(image, 0, 0, note.width, noteHeight - 32);
       else printNoteFallback(context, note.content, note.width, noteHeight - 32);
     }
     context.restore();
+  };
+
+  const frameEntries = groups.flatMap((group, groupIndex) => group.content.pageFrames
+    .map((frame) => ({ frame, opacity: group.opacity, groupIndex })));
+  frameEntries.sort((a, b) => a.frame.z - b.frame.z || a.groupIndex - b.groupIndex);
+  for (const { frame, opacity, groupIndex } of frameEntries) {
+    const sortedFrames = [...groups[groupIndex].content.pageFrames].sort((a, b) => a.z - b.z);
+    const frameIndex = sortedFrames.findIndex(({ id }) => id === frame.id);
+    drawFrame(frame, assets[groupIndex].pages[frameIndex], opacity);
+  }
+
+  for (const [groupIndex, { content, opacity }] of groups.entries()) {
+    const objects = [...content.images, ...content.clips];
+    for (const [index, object] of objects.entries()) {
+      const image = assets[groupIndex].images[index];
+      if (image) drawObject(object, image, opacity);
+    }
+    for (const [index, card] of (content.docRefs ?? []).entries()) drawCard(card, assets[groupIndex].covers[index], opacity);
+    for (const stroke of content.strokes.filter(({ shape }) => !shape?.maskReveal)) {
+      if (paintStroke) paintStroke(context, stroke, dark);
+      else drawStroke(context, stroke, dark, true, undefined, opacity);
+    }
+    for (const [index, note] of content.notes.entries()) drawNote(note, assets[groupIndex].notes[index], opacity);
+  }
+
+  for (const { content, opacity } of groups) {
+    for (const stroke of content.strokes.filter(({ shape }) => shape?.maskReveal)) {
+      if (paintStroke) paintStroke(context, stroke, dark);
+      else drawStroke(context, stroke, dark, true, undefined, opacity);
+    }
   }
 }
-
 function textFromSelection(selection: InkSelection) {
   return [...selection.notes.map((note) => note.content), ...(selection.docRefs ?? []).map((card) => card.titleSnapshot),
     ...selection.pageFrames.map(({ docId, page }) => `PDF ${docId} · P.${page}`)]
@@ -365,18 +400,20 @@ function mirror(serialized: string, text: string) {
   }
 }
 
-function legacyCopy(html: string, text: string) {
+function legacyCopy(html: string, text: string): boolean {
+  let written = false;
   const listener = (event: ClipboardEvent) => {
     if (!event.clipboardData) return;
     event.preventDefault();
     event.clipboardData.setData('text/html', html);
     event.clipboardData.setData('text/plain', text);
+    written = true;
   };
   document.addEventListener('copy', listener, true);
   try {
-    document.execCommand('copy');
+    return document.execCommand('copy') && written;
   } catch {
-    // Continue to use the in-app mirror when system access is unavailable.
+    return false;
   } finally {
     document.removeEventListener('copy', listener, true);
   }
@@ -433,14 +470,19 @@ async function decodedFingerprint(blob: Blob): Promise<ImageFingerprint | null> 
   }
 }
 
-export async function copySelection(selection: InkSelection, options: CopyOptions = {}): Promise<void> {
+export async function copySelection(selection: InkSelection, options: CopyOptions = {}, requireSystem = false): Promise<boolean> {
   const serialized = JSON.stringify({ version: 1, selection });
   const text = textFromSelection(selection);
   const html = `<div ${attribute}="${escapeHtml(serialized)}">${escapeHtml(text)}</div>`;
-  mirror(serialized, text);
+  if (!requireSystem) mirror(serialized, text);
+  function fallbackCopy() {
+    if (!legacyCopy(html, text)) return false;
+    lastCopied = undefined;
+    if (requireSystem) mirror(serialized, text);
+    return true;
+  }
   if (!navigator.clipboard?.write || typeof ClipboardItem === 'undefined') {
-    legacyCopy(html, text);
-    return;
+    return fallbackCopy();
   }
   pendingCopy = selection;
   try {
@@ -450,14 +492,18 @@ export async function copySelection(selection: InkSelection, options: CopyOption
       padding: options.padding ?? 18,
     });
     const [bytes, pixels] = await Promise.all([blobHash(png), decodedFingerprint(png)]);
-    lastCopied = { selection, bytes, pixels };
+    if (pendingCopy !== selection) return false;
     await navigator.clipboard.write([new ClipboardItem({
       'text/html': new Blob([html], { type: 'text/html' }),
       'text/plain': new Blob([text], { type: 'text/plain' }),
       'image/png': png,
     })]);
+    if (pendingCopy !== selection) return false;
+    lastCopied = { selection, bytes, pixels };
+    if (requireSystem) mirror(serialized, text);
+    return true;
   } catch {
-    if (pendingCopy === selection) legacyCopy(html, text);
+    return pendingCopy === selection && fallbackCopy();
   } finally {
     if (pendingCopy === selection) pendingCopy = null;
   }
@@ -528,7 +574,7 @@ function strokeEntry(value: unknown): boolean {
     && shapeStroke(value.shape)
     && (value.rulerSnap === undefined || (record(value.rulerSnap) && point(value.rulerSnap.start) && point(value.rulerSnap.end)))
     && record(value.brush) && typeof value.brush.color === 'string' && numbers(value.brush, ['size', 'opacity', 'smoothing'])
-    && ['gel', 'fountain', 'pencil', 'highlighter', 'engineering', 'neon', 'eraser'].includes(String(value.brush.kind))
+    && ['gel', 'fountain', 'ballpoint', 'pencil', 'highlighter', 'engineering', 'neon', 'eraser'].includes(String(value.brush.kind))
     && Array.isArray(value.points) && value.points.every((sample) => record(sample)
       && numbers(sample, ['x', 'y', 'pressure', 'tiltX', 'tiltY', 'timestamp']));
 }

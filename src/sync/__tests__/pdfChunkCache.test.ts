@@ -111,11 +111,11 @@ describe('PDF chunk cache', () => {
 
   it('rejects corrupt data and clears poisoned chunks before retry', async () => {
     const hash = 'b'.repeat(64);
-    await expect(assemblePdf(inkDb, hash, 10, async () => new Uint8Array(10))).rejects.toThrow('SHA-256');
+    await expect(assemblePdf(inkDb, hash, 10, async () => new Uint8Array(10))).rejects.toThrow('文件校验失败');
     expect(await inkDb.blob_chunks.count()).toBe(0);
     expect(await inkDb.blobs.get(hash)).toBeUndefined();
     await inkDb.blobs.put({ sha256: hash, blob: new Blob(['invalid']) });
-    await expect(documentSourceForExport({ kind: 'pdf', sourceSha256: hash } as InkDocument)).rejects.toThrow('SHA-256');
+    await expect(documentSourceForExport({ kind: 'pdf', sourceSha256: hash } as InkDocument)).rejects.toThrow('文件校验失败');
   });
 
   it('uses natural cloud download copy in progress and transfer labels', () => {

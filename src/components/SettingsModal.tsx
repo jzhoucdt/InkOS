@@ -14,7 +14,6 @@ import { clearHandwritingFont, restoreHandwritingFont, setHandwritingFont } from
 import type { DesktopUpdaterController } from '../runtime/useDesktopUpdater';
 import { flushLibrary, refreshLibrary } from '../store/library';
 import { resolveMathAutoMode } from '../store/libraryState';
-import { useTransferStore } from '../store/transferStore';
 import { resolveBoardPaper, useInkStore } from '../store/useInkStore';
 import { normalizeSyncUrl, type SyncConfig } from '../sync/syncClient';
 import { clearActiveSuiteProfile } from '../sync/ssoClient';
@@ -468,8 +467,6 @@ function SnapshotSettings({ config }: { config: SyncConfig }) {
 function SyncSettings({ onSync, syncStatus, onCloudAuth }: Pick<SettingsModalProps, 'onSync' | 'syncStatus' | 'onCloudAuth'>) {
   const settings = useInkStore((state) => state.workspaceSettings);
   const change = useInkStore((state) => state.setWorkspaceSettings);
-  const onlinePeers = useTransferStore((state) => state.onlinePeers);
-  const onlinePeerLabels = useTransferStore((state) => state.onlinePeerLabels);
   const [draft, setDraft] = useState<{ serverUrl: string; authToken: string }>();
   const [connectionError, setConnectionError] = useState('');
   const serverUrl = settings.serverUrl.trim();
@@ -524,20 +521,12 @@ function SyncSettings({ onSync, syncStatus, onCloudAuth }: Pick<SettingsModalPro
       </div>
       {connectionError && <p className="settings-feedback text-red-600 dark:text-red-400" role="alert">{connectionError}</p>}
     </Section>}
-    <Section title="跨设备传输与桌面常驻" desc={!settings.syncEnabled && '开启同步后可使用 P2P 跨设备传输。'} aside={
-      <span role="status" title={onlinePeerLabels.length ? onlinePeerLabels.join(' · ') : undefined}
-        className="inline-flex shrink-0 items-center gap-1.5 rounded-[7px] border border-[var(--ink-border)] bg-[var(--ink-subtle)] px-2 py-0.5 text-[11px] text-[var(--ink-text-secondary)]">
-        <span aria-hidden="true" className={`h-1.5 w-1.5 rounded-full ${onlinePeers > 0 ? 'bg-emerald-500' : 'bg-[var(--ink-text-muted)]'}`} />
-        <span>在线同账号设备：{onlinePeers} 台</span>
-      </span>
-    }>
-      <Toggle label="P2P 跨设备局域网直传加速" desc="优先从我的其他在线设备或桌面端托盘拉取大文件，零中转流量"
-        checked={settings.p2pEnabled !== false} change={(p2pEnabled) => change({ p2pEnabled })} />
+    <Section title="桌面常驻">
       <Toggle label={<>
         <span>关闭窗口时最小化到系统托盘</span>
         {runtimeAdapter.platform !== 'tauri' && <span aria-hidden="true"
           className="ml-1.5 inline-block rounded-[7px] border border-[var(--ink-border)] bg-[var(--ink-subtle)] px-1.5 text-[10px] text-[var(--ink-text-muted)]">桌面端专属</span>}
-      </>} desc="保持后台静默同步与 P2P 做种节点在线，可随时从托盘图标一键唤醒或完全退出"
+      </>} desc="保持后台静默同步，可随时从托盘图标一键唤醒或完全退出"
         checked={settings.minimizeToTray !== false} change={(minimizeToTray) => {
           change({ minimizeToTray });
           void runtimeAdapter.setMinimizeToTray(minimizeToTray).catch(() => undefined);

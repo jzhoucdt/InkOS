@@ -15,6 +15,7 @@ export interface CanvasCommands {
   zoomBy?(factor: number): void;
   readOnly?: boolean;
   copy(): boolean;
+  cut?(): boolean;
   paste(data: DataTransfer | null): void;
   duplicate(): void;
   remove(): void;
@@ -142,6 +143,11 @@ function useInteraction(onOpenPdf: (file: File) => void) {
           else state.undo(historyTarget);
         }
       } else if (modifier && key === 'c' && !window.getSelection()?.toString() && available?.copy()) {
+        e.preventDefault();
+      } else if (modifier && key === 'x' && !e.shiftKey && !e.altKey && !e.repeat && !e.defaultPrevented &&
+        !available?.readOnly && canEditWorkspaceContent() && !window.getSelection()?.toString() &&
+        ![...e.composedPath(), document.activeElement].some((node) => isEditing(node) ||
+          (node instanceof Element && node.closest('.block-workspace, .web-pane-workspace, iframe'))) && available?.cut?.()) {
         e.preventDefault();
       } else if (modifier && key === 'd' && available && !available.readOnly) {
         e.preventDefault();

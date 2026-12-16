@@ -40,7 +40,7 @@ function fixtures(locked: boolean) {
   };
   const clip: PdfClipCard = {
     id: `${name}-clip`, targetId, layerId, x, y: 100, width: 36, height: 25, createdAt: 0,
-    sourceDocId: 'book', sourcePage: 1, sourceRect: { minX: 0, minY: 0, maxX: 36, maxY: 25 }, imageDataUrl,
+    sourceDocId: 'book', sourcePage: 144, sourceRect: { minX: 0, minY: 0, maxX: 36, maxY: 25 }, imageDataUrl,
   };
   return { stroke, note, image, clip };
 }
@@ -59,6 +59,7 @@ describe('locked layers in the mounted ink canvas', () => {
       notesByTarget: { [targetId]: items.map(({ note }) => note) },
       imagesByTarget: { [targetId]: items.map(({ image }) => image) },
       clipsByTarget: { [targetId]: items.map(({ clip }) => clip) },
+      pageFramesByTarget: {},
     }, true);
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
@@ -82,8 +83,8 @@ describe('locked layers in the mounted ink canvas', () => {
   });
 
   function Canvas({ darkPaper }: { darkPaper: boolean }) {
-    const { getSelection } = useCanvasInteraction();
-    useEffect(() => { selection = () => getSelection(targetId)!; }, [getSelection]);
+    const { getSelection, setActiveTarget } = useCanvasInteraction();
+    useEffect(() => { setActiveTarget(targetId); selection = () => getSelection(targetId)!; }, [getSelection, setActiveTarget]);
     return <InkCanvas targetId={targetId} zoom={1} darkPaper={darkPaper} onClipSource={jumpToClip} />;
   }
 
@@ -116,42 +117,98 @@ describe('locked layers in the mounted ink canvas', () => {
     expect(selected.clips.map(({ id }) => id)).toEqual(['editable-clip']);
   });
 
+  it.each(['auto', 'manual'] as const)('copies and pastes page frames, clips and masks together in %s mode', async (layerMode) => {
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(640);
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(480);
+    const layers = createDefaultLayers().filter(({ id }) => id === 'tool:images' || id === 'tool:shape').reverse()
+      .map((layer) => ({ ...layer, opacity: layer.id === 'tool:images' ? .6 : .8 }));
+    useInkStore.setState({ documents: [{ ...board, layers, layerMode, activeLayerId: 'tool:shape' }],
+      strokesByTarget: {}, clipsByTarget: {}, imagesByTarget: {}, notesByTarget: {} });
+    const canvas = await render('select-rect');
+    const { stroke, clip } = fixtures(false);
+    const source: InkSelection = { notes: [], images: [], clips: [clip], pageFrames: [
+      { id: 'source-frame', targetId, docId: 'book', page: 9, x: 80, y: 90, w: 60, h: 80, z: 2, createdAt: 0 },
+    ], strokes: [{ ...stroke,
+      layerId: 'tool:shape', points: [], bbox: { minX: 92, minY: 102, maxX: 120, maxY: 122 },
+      shape: { kind: 'rect', x1: 92, y1: 102, x2: 120, y2: 122, maskReveal: true, revealed: false,
+        fillMode: 'fill', fillColor: '#ff0000', strokeColor: '#000000', strokeWidth: 1, opacity: 1 },
+    }] };
+    const html = `<div data-inkos-clipboard='${JSON.stringify({ version: 1, selection: source })}'></div>`;
+    const clipboardData = { getData: (type: string) => type === 'text/html' ? html : '', items: [], files: [], types: ['text/html'] };
+    expect(html).toContain('source-frame');
+    await act(async () => {
+      window.dispatchEvent(Object.assign(new Event('paste', { cancelable: true }), { clipboardData }));
+    });
+    const pasted = selection();
+    const cardLayer = layerMode === 'manual' ? 'tool:shape' : 'tool:images';
+    expect(pasted.pageFrames).toMatchObject([{ docId: 'book', page: 9, w: 60, h: 80, z: 2, layerId: cardLayer }]);
+    expect(pasted.pageFrames[0].id).not.toBe('source-frame');
+    expect(pasted.strokes[0].id).not.toBe(stroke.id);
+    expect(pasted.strokes[0].shape!.x1 - pasted.pageFrames[0].x).toBeCloseTo(12);
+    expect(pasted.strokes[0].shape!.y1 - pasted.pageFrames[0].y).toBeCloseTo(12);
+    expect(pasted.clips).toMatchObject([{ sourcePage: 144, layerId: layerMode === 'manual' ? 'tool:shape' : 'tool:images' }]);
+    expect(pasted.strokes).toMatchObject([{ layerId: 'tool:shape', shape: { maskReveal: true, revealed: false } }]);
+    expect(pasted.strokes[0].shape!.x1 - pasted.clips[0].x).toBeCloseTo(2);
+    const assertCardOrder = (mask: Element) => {
+      const frame = canvas.querySelector('.page-frame-card')!;
+      expect(frame.getAttribute('data-page-frame-id')).toBe(pasted.pageFrames[0].id);
+      expect(frame.closest<HTMLElement>('.ink-object-layer')!.style.opacity).toBe(layerMode === 'manual' ? '0.8' : '0.6');
+      const pdfWorld = frame.closest('.ink-object-world')!;
+      const maskOrder = Array.from(canvas.children).indexOf(mask);
+      expect(Array.from(canvas.children).indexOf(pdfWorld)).toBeLessThan(maskOrder);
+      const clipWorld = canvas.querySelector('.ink-pdf-clip')!.closest('.ink-object-world')!;
+      expect(Array.from(canvas.children).indexOf(clipWorld)).toBeLessThan(maskOrder);
+    };
+    assertCardOrder(canvas.querySelector('.ink-selected-strokes')!);
+    await act(() => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })); });
+    expect(canvas.querySelector('.ink-selected-strokes')).toBeNull();
+    assertCardOrder(canvas.querySelector('.ink-static-canvas')!);
+    await act(() => useInkStore.getState().toggleLayerVisibility(cardLayer));
+    expect(canvas.querySelector('.page-frame-card, .ink-pdf-clip')).toBeNull();
+  });
+
   it('stacks default images and clips below ink, and applies manual order and object opacity', async () => {
     const canvas = await render('note');
-    const world = (id: string) => canvas.querySelector<HTMLElement>(`[data-layer-id="${id}"]`)!;
+    const worlds = (id: string) => [...canvas.querySelectorAll<HTMLElement>(`[data-layer-id="${id}"]`)];
     const order = (element: Element) => Array.from(canvas.children).indexOf(element);
-    const imageLayer = world('tool:images');
-    const noteLayer = world('tool:text');
-    const lockedLayer = world('custom:locked');
+    const imageLayer = worlds('tool:images').find((element) => element.querySelector('.ink-canvas-image'))!;
+    const pdfLayer = worlds('tool:images').find((element) => element.querySelector('.ink-pdf-clip'))!;
+    const noteLayer = worlds('tool:text')[0];
+    const lockedObjects = canvas.querySelectorAll<HTMLElement>('[data-layer-id="custom:locked"] .ink-object');
     expect(imageLayer.classList.contains('ink-object-world-under')).toBe(true);
-    expect(imageLayer.querySelector('.ink-pdf-clip')).toBeTruthy();
     expect(imageLayer.querySelector('.ink-canvas-image')).toBeTruthy();
+    expect(pdfLayer.classList.contains('ink-object-world-under')).toBe(true);
+    expect(pdfLayer.querySelector('.ink-pdf-clip')).toBeTruthy();
     expect(order(imageLayer)).toBeLessThan(order(canvas.querySelector('.ink-static-canvas')!));
     expect(order(noteLayer)).toBeGreaterThan(order(canvas.querySelector('.ink-static-canvas')!));
-    expect(Array.from(lockedLayer.querySelectorAll<HTMLElement>('.ink-object')).map((item) => [item.style.opacity, item.dataset.interactive]))
+    expect(Array.from(lockedObjects, (item) => [item.style.opacity, item.dataset.interactive]))
       .toEqual([['0.3', 'false'], ['0.3', 'false'], ['0.3', 'false']]);
 
     await act(() => useInkStore.getState().reorderLayer('tool:images', 'custom:locked'));
-    expect(world('tool:images').classList.contains('ink-object-world-over')).toBe(true);
-    expect(order(world('tool:images'))).toBeGreaterThan(order(canvas.querySelector('.ink-active-canvas')!));
+    const reorderedImageLayer = worlds('tool:images').find((element) => element.querySelector('.ink-canvas-image'))!;
+    expect(order(reorderedImageLayer)).toBeGreaterThan(order(pdfLayer));
 
     await act(() => useInkStore.getState().toggleLayerVisibility('tool:images'));
-    expect(world('tool:images')).toBeNull();
+    expect(worlds('tool:images')).toHaveLength(0);
   });
 
   it.each(['gel', 'highlighter', 'eraser', 'pan', 'select-lasso', 'select-rect'] as const)(
     '%s passes through card bodies and keeps the external page jump clickable', async (tool) => {
       const canvas = await render(tool);
-      const objects = canvas.querySelector('.ink-object-world[data-layer-id="tool:images"]')!;
-      const clip = objects.querySelector<HTMLElement>('.ink-pdf-clip')!;
+      const objects = [...canvas.querySelectorAll<HTMLElement>('.ink-object-world[data-layer-id="tool:images"]')];
+      const pdfObjects = objects.find((element) => element.querySelector('.ink-pdf-clip'))!;
+      const imageObjects = objects.find((element) => element.querySelector('.ink-canvas-image'))!;
+      const clip = pdfObjects.querySelector<HTMLElement>('.ink-pdf-clip')!;
       const clipImage = clip.querySelector('img')!;
-      const image = objects.querySelector<HTMLElement>('.ink-canvas-image')!;
+      const image = imageObjects.querySelector<HTMLElement>('.ink-canvas-image')!;
       const badge = clip.querySelector<HTMLButtonElement>('.ink-clip-page')!;
       for (const card of [clip, image]) expect(card.dataset.interactive).toBe('false');
       for (const body of [clip, clipImage, image]) expect(getComputedStyle(body).pointerEvents).toBe('none');
       expect(getComputedStyle(clip)).toMatchObject({ overflow: 'visible', padding: '0px' });
       expect(getComputedStyle(clipImage)).toMatchObject({ objectFit: 'contain', width: '100%', height: '100%' });
+      expect(badge.textContent).toBe('P.144');
       expect(getComputedStyle(badge)).toMatchObject({
+        width: 'max-content', fontVariantNumeric: 'tabular-nums', paddingRight: '8px',
         position: 'absolute', left: 'calc(100% + 6px)', top: '0px', bottom: '', right: '',
         whiteSpace: 'nowrap', visibility: 'visible', pointerEvents: 'auto',
       });
@@ -164,7 +221,7 @@ describe('locked layers in the mounted ink canvas', () => {
       });
       document.body.removeEventListener('pointerdown', canvasPointerDown);
       expect(canvasPointerDown).not.toHaveBeenCalled();
-      expect(jumpToClip).toHaveBeenCalledExactlyOnceWith('book', 1);
+      expect(jumpToClip).toHaveBeenCalledExactlyOnceWith('book', 144);
     },
   );
 

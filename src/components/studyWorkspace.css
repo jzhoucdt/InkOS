@@ -339,8 +339,8 @@
 }
 
 .study-dock-actions {
-  flex: 0 1 auto;
-  min-width: 0;
+  flex: none;
+  width: max-content;
   gap: 2px;
   padding: 1px 3px;
   opacity: 0.8;
@@ -363,8 +363,11 @@
 }
 
 .study-pane-compact-pill {
-  flex: 0 0 auto;
-  padding-inline: 4px;
+  flex: none;
+  width: max-content;
+  min-width: calc(5ch + 16px);
+  padding-inline: 8px;
+  text-align: center;
   color: var(--ink-text-secondary);
   font-size: var(--ink-fs-xs, 11px);
   font-variant-numeric: tabular-nums;
@@ -372,7 +375,6 @@
 }
 
 @container (max-width: 290px) {
-  .study-pane-compact-pill { display: none; }
   .study-dock-actions {
     justify-content: flex-end;
     flex-wrap: wrap;

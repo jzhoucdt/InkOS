@@ -153,7 +153,7 @@ describe('Settings migration v6 → v7', () => {
 
   it('upgrades persisted default smoothing for each brush kind and leaves custom settings intact', async () => {
     const { brushSlots, activeBrushPreset, stylusSettings } = useInkStore.getInitialState();
-    const legacySmoothing = { gel: .4, fountain: .45, pencil: .25, highlighter: .5, engineering: .4, eraser: 0, neon: .1 };
+    const legacySmoothing = { gel: .4, fountain: .45, ballpoint: .1, pencil: .25, highlighter: .5, engineering: .4, eraser: 0, neon: .1 };
     const custom = { ...activeBrushPreset, id: 'custom-gel', smoothing: .72 };
     await inkDb.kv.put({
       key: 'settings',
@@ -167,7 +167,7 @@ describe('Settings migration v6 → v7', () => {
 
     await useInkStore.getState().hydrateFromDb();
     const state = useInkStore.getState();
-    const expected = { gel: .10, fountain: .10, pencil: .10, highlighter: .20, engineering: .15, eraser: 0, neon: .1 };
+    const expected = { gel: .10, fountain: .10, ballpoint: .10, pencil: .10, highlighter: .20, engineering: .15, eraser: 0, neon: .1 };
     const migratedSlots = brushSlots.map((brush) => ({ ...brush, smoothing: expected[brush.kind] }));
     expect(state).toMatchObject({
       settingsVersion: CURRENT_SETTINGS_VERSION,

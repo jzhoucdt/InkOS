@@ -1,17 +1,20 @@
 import type { CanvasTargetId, InkDocument, ScratchpadCamera } from '../types/ink';
 
-const key = (target: CanvasTargetId) => 'inkos:camera:' + target;
-const pending = new Map<CanvasTargetId, ScratchpadCamera>();
+const key = (target: CanvasTargetId, paneId?: string) => 'inkos:camera:' + target + (paneId ? `:pane:${paneId}` : '');
+const pending = new Map<string, ScratchpadCamera>();
 let timer: ReturnType<typeof setTimeout> | undefined;
 
-export function readCanvasCamera(target: CanvasTargetId, owner?: InkDocument): ScratchpadCamera {
+export function readCanvasCamera(target: CanvasTargetId, owner?: InkDocument, paneId?: string): ScratchpadCamera {
   const reading = owner?.readingState;
   const legacy = target.startsWith('board:') && reading
-    ? { x: reading.cameraX, y: reading.cameraY, zoom: reading.zoom } : reading?.docScratchpadCamera;
-  let value = pending.get(target);
+    ? { x: reading.cameraX, y: reading.cameraY, zoom: reading.zoom }
+    : target.startsWith('pdf-scratch-page:')
+      ? reading?.pageScratchpadCameras?.[Number(target.slice(target.lastIndexOf(':') + 1))]
+      : reading?.docScratchpadCamera;
+  let value = pending.get(key(target, paneId));
   if (!value) {
     try {
-      const stored = JSON.parse(localStorage.getItem(key(target)) ?? 'null');
+      const stored = JSON.parse(localStorage.getItem(key(target, paneId)) ?? localStorage.getItem(key(target)) ?? 'null');
       if (stored && [stored.x, stored.y, stored.zoom].every(Number.isFinite)) value = stored;
     } catch { /* Storage may be unavailable in a private window. */ }
   }
@@ -24,15 +27,15 @@ export function flushCanvasCameras() {
   clearTimeout(timer);
   timer = undefined;
   try {
-    for (const [target, camera] of pending) {
-      localStorage.setItem(key(target), JSON.stringify(camera));
-      pending.delete(target);
+    for (const [storageKey, camera] of pending) {
+      localStorage.setItem(storageKey, JSON.stringify(camera));
+      pending.delete(storageKey);
     }
   } catch { /* Keep session values when local storage is full. */ }
 }
 
-export function saveCanvasCamera(target: CanvasTargetId, camera: ScratchpadCamera) {
-  pending.set(target, { x: camera.x, y: camera.y, zoom: camera.zoom });
+export function saveCanvasCamera(target: CanvasTargetId, camera: ScratchpadCamera, paneId?: string) {
+  pending.set(key(target, paneId), { x: camera.x, y: camera.y, zoom: camera.zoom });
   timer ??= setTimeout(flushCanvasCameras, 200);
 }
 

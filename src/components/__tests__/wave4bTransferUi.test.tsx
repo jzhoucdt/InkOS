@@ -11,7 +11,6 @@ import { runtimeAdapter } from '../../runtime/adapter';
 import { flushLibrary, newDocument } from '../../store/library';
 import { useTransferStore, type TransferItem } from '../../store/transferStore';
 import { useInkStore } from '../../store/useInkStore';
-import { p2pTransferManager } from '../../sync/p2pTransfer';
 import { createSyncOperation } from '../../sync/syncClient';
 import * as workspaceSync from '../../sync/workspaceSync';
 import { LibraryView } from '../LibraryView';
@@ -91,14 +90,14 @@ describe('Wave 4B transfer UI', () => {
 
     await act(() => pill().click());
     await act(() => setTransfers(upload,
-      transfer('reference', { channel: 'p2p', direction: 'download', speedBps: mb, updatedAt: 3 }),
+      transfer('reference', { channel: 'direct', direction: 'download', speedBps: mb, updatedAt: 3 }),
       transfer('notes', { channel: 'range', direction: 'download', backgroundCache: true, speedBps: 512 * 1024, updatedAt: 4 }),
     ));
     const popover = queue()!;
     expect(popover.textContent).toContain('3 项进行中');
     expect([...popover.querySelectorAll('[data-transfer-channel]')].map((row) => row.getAttribute('data-transfer-channel')))
-      .toEqual(['range', 'p2p', 'edge']);
-    for (const label of ['云端加速', 'P2P 通道', '正在从云端下载 PDF…', '2 MB/s', '1 MB/s', '512 KB/s']) {
+      .toEqual(['range', 'direct', 'edge']);
+    for (const label of ['云端加速', '云端直连', '正在从云端下载 PDF…', '2 MB/s', '1 MB/s', '512 KB/s']) {
       expect(popover.textContent).toContain(label);
     }
     const bars = [...popover.querySelectorAll('[role="progressbar"]')];
@@ -111,14 +110,11 @@ describe('Wave 4B transfer UI', () => {
     expect(queue()).toBeNull();
   });
 
-  it('prioritizes P2P and distinguishes background cache from direct downloads', async () => {
-    const p2p = transfer('peer', { channel: 'p2p', direction: 'download' });
-    setTransfers(transfer('upload'), p2p);
-    await render(<TransferStatusPill />);
-    expect(pill().textContent).toContain('P2P 42%');
-    expect(pill().querySelector('svg.lucide-zap')).toBeTruthy();
-
+  it('prioritizes uploads and distinguishes background cache from direct downloads', async () => {
     const range = transfer('cache', { channel: 'range', direction: 'download', backgroundCache: true });
+    setTransfers(transfer('upload'), range);
+    await render(<TransferStatusPill />);
+    expect(pill().getAttribute('data-transfer-tone')).toBe('upload');
     await act(() => setTransfers(range));
     expect(pill().textContent).toContain('缓存中');
     await act(() => setTransfers(range, transfer('download', { channel: 'direct', direction: 'download' })));
@@ -217,7 +213,7 @@ describe('Wave 4B transfer UI', () => {
     await act(() => pill().click());
     expect(queue()?.textContent).toContain('同步中');
     expect(queue()?.textContent).toContain('尚未同步');
-    expect(queue()?.textContent).toContain('0 台');
+    expect(queue()?.textContent).not.toContain('在线节点');
     await act(() => button('立即同步', queue()!).click());
     expect(onSync).toHaveBeenCalledOnce();
   });
@@ -297,24 +293,19 @@ describe('Wave 4B transfer UI', () => {
     expect(progress()).toBeNull();
   });
 
-  it('shows live peer information and persists the P2P and tray switches', async () => {
+  it('persists the desktop tray switch', async () => {
     const setMinimizeToTray = vi.spyOn(runtimeAdapter, 'setMinimizeToTray');
     await render(<SettingsModal onClose={noop} />);
     await act(() => button('同步与快照').click());
-    await act(() => useTransferStore.getState().setOnlinePeers(2, ['墨台', '书房']));
-    const peerStatus = mount.querySelector('[title="墨台 · 书房"]');
-    expect(peerStatus?.textContent).toContain('在线同账号设备：2 台');
+    expect(mount.textContent).not.toContain('在线同账号设备');
 
     const labeledSwitch = (name: string) => [...mount.querySelectorAll<HTMLInputElement>('input[role="switch"]')]
       .find((input) => [...input.labels ?? []].some((label) => label.textContent?.trim().startsWith(name)))!;
-    const p2p = labeledSwitch('P2P 跨设备局域网直传加速');
     const tray = labeledSwitch('关闭窗口时最小化到系统托盘');
-    expect(p2p.checked).toBe(true);
     expect(tray.checked).toBe(true);
     expect(mount.textContent).toContain('桌面端专属');
-    await act(() => p2p.click());
     await act(() => tray.click());
-    expect(useInkStore.getState().workspaceSettings).toMatchObject({ p2pEnabled: false, minimizeToTray: false });
+    expect(useInkStore.getState().workspaceSettings).toMatchObject({ minimizeToTray: false });
     expect(setMinimizeToTray).toHaveBeenCalledWith(false);
   });
 
@@ -350,7 +341,7 @@ describe('Wave 4B transfer UI', () => {
 
     const timeout = vi.spyOn(globalThis, 'setTimeout');
     const conflicts = vi.spyOn(inkDb.syncOps, 'filter');
-    await act(() => useInkStore.getState().setWorkspaceSettings({ serverUrl: '/sync', syncEnabled: true, p2pEnabled: false }));
+    await act(() => useInkStore.getState().setWorkspaceSettings({ serverUrl: '/sync', syncEnabled: true }));
     await act(async () => {
       await vi.waitFor(() => expect(conflicts).toHaveBeenCalledTimes(3));
       const retryCheck = conflicts.mock.results[2].value;
@@ -369,10 +360,7 @@ describe('Wave 4B transfer UI', () => {
     expect(await inkDb.syncOps.count()).toBe(0);
   });
 
-  it('starts P2P when eligible, handles tray sync and removes the tray listener on unmount', async () => {
-    const start = vi.spyOn(p2pTransferManager, 'start').mockResolvedValue(undefined);
-    const stop = vi.spyOn(p2pTransferManager, 'stop');
-    const notify = vi.spyOn(p2pTransferManager, 'notifyLocalBlobsChanged');
+  it('handles tray sync and removes the tray listener on unmount', async () => {
     const syncWorkspace = vi.spyOn(workspaceSync, 'syncWorkspace').mockResolvedValue({ cursor: 0, changed: false });
     const unlisten = vi.fn();
     let traySync: (() => void) | undefined;
@@ -384,16 +372,11 @@ describe('Wave 4B transfer UI', () => {
     await act(async () => {
       useInkStore.getState().setWorkspaceSettings({ serverUrl, syncEnabled: true });
       traySync!();
-      await vi.waitFor(() => expect(notify).toHaveBeenCalled());
+      await vi.waitFor(() => expect(useTransferStore.getState().lastSyncedAt).not.toBeNull());
     });
-    await act(async () => { await vi.waitFor(() => expect(start).toHaveBeenCalled()); });
-    expect(start).toHaveBeenCalledWith({ serverUrl, authToken: '', accountId: undefined }, { label: 'InkOS Web', iceServers: undefined });
     expect(useTransferStore.getState().justSyncedUntil).toBeGreaterThan(Date.now());
     expect(syncWorkspace).toHaveBeenCalled();
 
-    stop.mockClear();
-    await act(() => useInkStore.getState().setWorkspaceSettings({ p2pEnabled: false }));
-    expect(stop).toHaveBeenCalled();
     await act(() => root.render(null));
     expect(unlisten).toHaveBeenCalledOnce();
   });

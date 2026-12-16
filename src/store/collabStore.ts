@@ -102,7 +102,7 @@ function snapshotStroke(stroke: StrokeDraft): RemoteLiveStroke {
 }
 
 export interface BlobSource {
-  channel: 'local' | 'room-p2p' | 'range' | 'direct';
+  channel: 'local' | 'range' | 'direct';
   sha256: string;
   name: string;
   updatedAt: number;
@@ -228,10 +228,6 @@ export function getGuestShareAuthHeaders(): ShareAuthHeaders | null {
   } : null;
 }
 
-function withBlobAvailability(participants: CollabParticipant[]): CollabParticipant[] {
-  return participants.map((peer) => peer.availableBlobs ? peer : { ...peer, availableBlobs: [] });
-}
-
 export function bindCollabRoom(client: CollabRoomClient, serverUrl: string, room: RoomIdentity): () => void {
   detachCurrent?.();
   currentClient = client;
@@ -239,7 +235,7 @@ export function bindCollabRoom(client: CollabRoomClient, serverUrl: string, room
   const state = useCollabStore;
   state.setState({ ...emptyRoom(), mode: room.mode, serverUrl, shareId: share.id, workspaceId: share.workspaceId,
     permission: share.permission, allowMathOcr: share.allowMathOcr, expiresAt: share.expiresAt, hasPassword: share.hasPassword,
-    participants: withBlobAvailability(room.mode === 'owner' ? room.share.participants : room.participants),
+    participants: room.mode === 'owner' ? room.share.participants : room.participants,
     ...(room.mode === 'guest' ? { shareToken: room.token, shareSessionToken: room.sessionToken ?? null } : {}),
   });
 
@@ -277,7 +273,7 @@ export function bindCollabRoom(client: CollabRoomClient, serverUrl: string, room
     const current = state.getState();
     const following = current.followingClientId && connected.has(current.followingClientId);
     if (!following && current.followingClientId && !current.followPaused) client.sendFollowState(null);
-    state.setState({ participants: withBlobAvailability(participants),
+    state.setState({ participants,
       followers: current.followers.filter((id) => connected.has(id)),
       spotlight: current.spotlight && keep(current.spotlight) ? current.spotlight : null,
       ...(following ? {} : { followingClientId: null, followPaused: false, followedViewport: null }) });
@@ -339,13 +335,6 @@ export function bindCollabRoom(client: CollabRoomClient, serverUrl: string, room
       setRoomPresence(event.participants);
     }),
     client.on('presence', ({ participants }) => setRoomPresence(participants)),
-    client.on('p2p_have', ({ fromPeerId, blobHashes }) => {
-      const { participants } = state.getState();
-      if (!participants.some(({ clientId }) => clientId === fromPeerId)) return;
-      state.setState({ participants: participants.map((peer) => peer.clientId === fromPeerId
-        ? { ...peer, availableBlobs: blobHashes }
-        : peer) });
-    }),
     client.on('status', ({ status, reason }) => {
       const wasConnected = state.getState().connectionStatus === 'connected';
       state.setState({ connectionStatus: status, closedReason: reason ?? null });

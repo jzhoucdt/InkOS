@@ -775,14 +775,23 @@ class Database(AclDatabaseMixin):
         with self.transaction(consistent_read=True) as run:
             rows = run(
                 """SELECT kind, id, payload, timestamp, op_id FROM metadata
-                   WHERE owner = ? AND kind IN ('folders', 'documents', 'toolPresets')
+                   WHERE owner = ? AND kind IN ('folders', 'documents', 'toolPresets', 'preferences')
                    ORDER BY kind, id""",
                 (owner,),
             )
+            selection_colors_op = None
             for row in rows:
                 kind = row["kind"]
-                versions[kind][row["id"]] = {"timestamp": row["timestamp"], "opId": row["op_id"]}
                 payload = json.loads(row["payload"])
+                if kind == "preferences":
+                    if row["id"] == "selectionColors":
+                        selection_colors_op = {
+                            "opId": row["op_id"], "documentId": row["id"], "collection": kind,
+                            "entityId": row["id"], "timestamp": row["timestamp"],
+                            **({"action": "delete"} if payload.get("deleted") is True else {"action": "put", "value": payload}),
+                        }
+                    continue
+                versions[kind][row["id"]] = {"timestamp": row["timestamp"], "opId": row["op_id"]}
                 if payload.get("deleted") is not True:
                     collections[kind].append(payload)
 
@@ -792,6 +801,7 @@ class Database(AclDatabaseMixin):
         return {
             "cursor": int(sequence["cursor"]) if sequence else 0,
             **collections,
+            **({"selectionColorsOp": selection_colors_op} if selection_colors_op else {}),
             "sessionState": json.loads(session["payload"]) if session else None,
             "versions": versions,
         }
@@ -929,12 +939,12 @@ class Database(AclDatabaseMixin):
                     self._record_head(run, attributes[-2], attributes[-1], op, cursor)
                     if op["collection"] in SHARE_ANNOTATIONS:
                         document_counts[op["documentId"]] += 1
-                    if op["collection"] in ("documents", "folders", "toolPresets"):
+                    if op["collection"] in ("documents", "folders", "toolPresets", "preferences"):
                         # The log stays partitioned by author. Workspace readers
                         # and live rooms resolve metadata under the workspace
                         # owner, never the collaborating editor's private library.
                         account = owner
-                        if attributes[-2] == "shared" and op["collection"] != "toolPresets":
+                        if attributes[-2] == "shared" and op["collection"] not in ("toolPresets", "preferences"):
                             account = self.workspace_owner(run, attributes[-1], owner)
                         self._record_metadata(run, account, op)
                         if op["collection"] == "documents":

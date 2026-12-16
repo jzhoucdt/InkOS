@@ -8,6 +8,7 @@ use std::{
     time::Duration,
 };
 use tauri::{
+    ipc::Channel,
     webview::{NewWindowResponse, PageLoadEvent, WebviewBuilder},
     LogicalPosition, LogicalSize, Manager, State, Webview, WebviewUrl,
 };
@@ -95,6 +96,31 @@ fn validate_url(raw: &str) -> Result<Url, String> {
         .ok()
         .filter(allowed)
         .ok_or_else(|| "Expected a public HTTP(S) URL".into())
+}
+
+fn redirect_popup(url: Url, navigate: impl FnOnce(Url)) -> NewWindowResponse<tauri::Wry> {
+    if allowed(&url) {
+        navigate(url);
+    }
+    NewWindowResponse::Deny
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum NavigationAction {
+    Back,
+    Forward,
+    Reload,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct NavigationState {
+    url: String,
+    #[cfg(windows)]
+    can_go_back: bool,
+    #[cfg(windows)]
+    can_go_forward: bool,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
@@ -294,6 +320,11 @@ fn message(error: impl std::fmt::Display) -> String {
     error.to_string()
 }
 
+fn navigate(view: &Webview, pane: &Pane, url: Url) -> Result<(), String> {
+    pane.page.lock().unwrap().pending = None;
+    view.navigate(url).map_err(message)
+}
+
 #[tauri::command]
 pub(crate) async fn web_pane_open(
     webview: Webview,
@@ -301,6 +332,7 @@ pub(crate) async fn web_pane_open(
     pane_id: String,
     url: String,
     bounds: Bounds,
+    on_navigation: Channel<NavigationState>,
 ) -> Result<(), String> {
     let url = validate_url(&url)?;
     let key = pane_key(&webview, pane_id)?;
@@ -310,12 +342,26 @@ pub(crate) async fn web_pane_open(
     }
     let _guard = registry.lifecycle.lock().await;
     let pane = registry.insert(key.clone(), bounds)?;
+    let owner = webview.clone();
+    let popup_pane = pane.clone();
     let builder = WebviewBuilder::new(pane.label.clone(), WebviewUrl::External(url))
         .on_navigation(allowed)
-        .on_new_window(|_, _| NewWindowResponse::Deny)
+        .on_new_window(move |url, _| {
+            redirect_popup(url, |destination| {
+                if let Ok(view) = child(&owner, &popup_pane) {
+                    let _ = navigate(&view, &popup_pane, destination);
+                }
+            })
+        })
         .initialization_script_for_all_frames(FULLSCREEN_LOCK)
         .on_page_load(move |view, payload| {
             if matches!(payload.event(), PageLoadEvent::Finished) {
+                #[cfg(not(windows))]
+                if allowed(payload.url()) {
+                    let _ = on_navigation.send(NavigationState {
+                        url: payload.url().to_string(),
+                    });
+                }
                 let pending = pane.page.lock().unwrap().finish(payload.url());
                 if let Some(anchor) = pending {
                     let _ = view.eval(anchor.script());
@@ -324,13 +370,21 @@ pub(crate) async fn web_pane_open(
                 pane.page.lock().unwrap().loaded = false;
             }
         });
-    if let Err(error) = webview
+    let view = webview
         .window()
         .add_child(builder, bounds.position(), bounds.size())
-    {
+        .map_err(|error| {
+            registry.remove(&key);
+            message(error)
+        })?;
+    #[cfg(windows)]
+    if let Err(error) = history::watch(&view, on_navigation).await {
+        let _ = view.close();
         registry.remove(&key);
-        return Err(message(error));
+        return Err(error);
     }
+    #[cfg(not(windows))]
+    let _ = view;
     Ok(())
 }
 
@@ -339,12 +393,85 @@ pub(crate) async fn web_pane_navigate(
     webview: Webview,
     registry: State<'_, WebPaneRegistry>,
     pane_id: String,
-    url: String,
+    url: Option<String>,
+    action: Option<NavigationAction>,
 ) -> Result<(), String> {
-    let url = validate_url(&url)?;
     let pane = registry.get(&pane_key(&webview, pane_id)?)?;
+    let view = child(&webview, &pane)?;
+    let action = match (url, action) {
+        (Some(url), None) => return navigate(&view, &pane, validate_url(&url)?),
+        (None, Some(action)) => action,
+        _ => return Err("Expected exactly one web pane destination or action".into()),
+    };
     pane.page.lock().unwrap().pending = None;
-    child(&webview, &pane)?.navigate(url).map_err(message)
+    if matches!(action, NavigationAction::Reload) {
+        return view.reload().map_err(message);
+    }
+    let back = matches!(action, NavigationAction::Back);
+    #[cfg(windows)]
+    return history::step(&view, back).await;
+    #[cfg(not(windows))]
+    view.eval(if back {
+        "history.back()"
+    } else {
+        "history.forward()"
+    })
+    .map_err(message)
+}
+
+#[tauri::command]
+pub(crate) async fn web_pane_open_external(
+    webview: Webview,
+    registry: State<'_, WebPaneRegistry>,
+    pane_id: String,
+) -> Result<(), String> {
+    let pane = registry.get(&pane_key(&webview, pane_id)?)?;
+    let current = child(&webview, &pane)?.url().map_err(message)?;
+    tauri::async_runtime::spawn_blocking(move || open_current_url(&current, open_system_browser))
+        .await
+        .map_err(message)?
+}
+
+fn open_current_url(
+    current: &Url,
+    open: impl FnOnce(&str) -> Result<(), String>,
+) -> Result<(), String> {
+    if !allowed(current) {
+        return Err("Expected a public HTTP(S) URL".into());
+    }
+    open(current.as_str())
+}
+
+#[cfg(windows)]
+fn open_system_browser(url: &str) -> Result<(), String> {
+    use windows::{
+        core::{w, HSTRING},
+        Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL},
+    };
+
+    let address = HSTRING::from(url);
+    let result = unsafe { ShellExecuteW(None, w!("open"), &address, None, None, SW_SHOWNORMAL) };
+    if result.0 as isize <= 32 {
+        return Err("Could not open the system browser".into());
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn open_system_browser(url: &str) -> Result<(), String> {
+    let opener = if cfg!(target_os = "macos") {
+        "/usr/bin/open"
+    } else {
+        "xdg-open"
+    };
+    let status = std::process::Command::new(opener)
+        .arg(url)
+        .status()
+        .map_err(message)?;
+    if !status.success() {
+        return Err("Could not open the system browser".into());
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -466,6 +593,96 @@ pub(crate) async fn web_pane_capture_region(
     {
         let _ = (view, rect);
         Err("Region capture requires Windows WebView2".into())
+    }
+}
+
+#[cfg(windows)]
+mod history {
+    use super::*;
+    use webview2_com::{
+        take_pwstr, HistoryChangedEventHandler, Microsoft::Web::WebView2::Win32::ICoreWebView2,
+        SourceChangedEventHandler,
+    };
+    use windows::core::{Result as ComResult, BOOL, PWSTR};
+
+    async fn with_core(
+        view: &Webview,
+        work: impl FnOnce(ICoreWebView2) -> ComResult<()> + Send + 'static,
+    ) -> Result<(), String> {
+        let (send, receive) = tokio::sync::oneshot::channel();
+        view.with_webview(move |webview| {
+            let core = unsafe { webview.controller().CoreWebView2() };
+            let _ = send.send(core.and_then(work).map_err(message));
+        })
+        .map_err(message)?;
+        tokio::time::timeout(Duration::from_secs(5), receive)
+            .await
+            .map_err(message)?
+            .map_err(message)?
+    }
+
+    fn publish(core: &ICoreWebView2, channel: &Channel<NavigationState>) -> ComResult<()> {
+        let mut source = PWSTR::null();
+        let mut back = BOOL::default();
+        let mut forward = BOOL::default();
+        unsafe { core.Source(&mut source)? };
+        let Ok(url) = validate_url(&take_pwstr(source)) else {
+            return Ok(());
+        };
+        unsafe {
+            core.CanGoBack(&mut back)?;
+            core.CanGoForward(&mut forward)?;
+        }
+        let _ = channel.send(NavigationState {
+            url: url.to_string(),
+            can_go_back: back.as_bool(),
+            can_go_forward: forward.as_bool(),
+        });
+        Ok(())
+    }
+
+    pub(super) async fn watch(
+        view: &Webview,
+        channel: Channel<NavigationState>,
+    ) -> Result<(), String> {
+        with_core(view, move |core| {
+            let history = channel.clone();
+            let source = channel.clone();
+            let mut token = 0;
+            unsafe {
+                core.add_HistoryChanged(
+                    &HistoryChangedEventHandler::create(Box::new(move |sender, _| {
+                        if let Some(sender) = sender {
+                            publish(&sender, &history)?;
+                        }
+                        Ok(())
+                    })),
+                    &mut token,
+                )?;
+                core.add_SourceChanged(
+                    &SourceChangedEventHandler::create(Box::new(move |sender, _| {
+                        if let Some(sender) = sender {
+                            publish(&sender, &source)?;
+                        }
+                        Ok(())
+                    })),
+                    &mut token,
+                )?;
+            }
+            publish(&core, &channel)
+        })
+        .await
+    }
+
+    pub(super) async fn step(view: &Webview, back: bool) -> Result<(), String> {
+        with_core(view, move |core| unsafe {
+            if back {
+                core.GoBack()
+            } else {
+                core.GoForward()
+            }
+        })
+        .await
     }
 }
 
@@ -634,6 +851,80 @@ mod tests {
             "http://[fd00::1]/",
         ] {
             assert!(validate_url(address).is_err(), "{address}");
+        }
+    }
+
+    #[test]
+    fn popup_requests_never_create_windows_and_only_forward_public_pages() {
+        for address in [
+            "https://example.org/lesson?part=2#notes",
+            "http://example.org/",
+        ] {
+            let url = Url::parse(address).unwrap();
+            let mut redirected = None;
+            let response = redirect_popup(url.clone(), |target| redirected = Some(target));
+            assert!(matches!(response, NewWindowResponse::Deny));
+            assert_eq!(redirected, Some(url));
+        }
+        for address in [
+            "about:blank",
+            "javascript:alert(1)",
+            "file:///local",
+            "data:text/plain,abc",
+            "blob:https://example.org/123",
+            "mailto:reader@example.org",
+            "tauri://localhost/",
+            "http://tauri.localhost/",
+            "https://user:pass@example.org/",
+            "http://127.1/",
+            "https://[::1]/",
+            "https://10.255.255.1/",
+        ] {
+            let response = redirect_popup(Url::parse(address).unwrap(), |_| {
+                panic!("unexpected navigation to {address}")
+            });
+            assert!(matches!(response, NewWindowResponse::Deny));
+        }
+    }
+
+    #[test]
+    fn external_open_passes_the_current_public_url_intact_and_rejects_others() {
+        let current = Url::parse("https://example.org/next?q=one%20two&part=3#notes").unwrap();
+        let mut opened = None;
+        open_current_url(&current, |url| {
+            opened = Some(url.to_owned());
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(opened.as_deref(), Some(current.as_str()));
+        let http = Url::parse("http://example.org/").unwrap();
+        assert_eq!(
+            open_current_url(&http, |_| Err("no handler".into())),
+            Err("no handler".into())
+        );
+        for address in [
+            "about:blank",
+            "javascript:alert(1)",
+            "file:///local",
+            "data:text/plain,abc",
+            "tauri://localhost/",
+            "http://tauri.localhost/",
+            "https://user:pass@example.org/",
+            "http://127.1/",
+            "http://10.255.255.1/",
+        ] {
+            let current = Url::parse(address).unwrap();
+            assert!(open_current_url(&current, |_| panic!("unexpected open: {address}")).is_err());
+        }
+    }
+
+    #[test]
+    fn pane_controls_accept_only_fixed_history_actions() {
+        for action in ["back", "forward", "reload"] {
+            assert!(serde_json::from_value::<NavigationAction>(action.into()).is_ok());
+        }
+        for action in ["javascript:alert(1)", "open", "history.back()", ""] {
+            assert!(serde_json::from_value::<NavigationAction>(action.into()).is_err());
         }
     }
 

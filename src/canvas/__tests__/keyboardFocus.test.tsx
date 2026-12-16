@@ -21,7 +21,7 @@ afterEach(() => {
 function makeCommands(readOnly = false) {
   return {
     center: () => ({ x: 0, y: 0 }), camera: () => ({ x: 0, y: 0, zoom: 1 }), fit: noop,
-    readOnly, copy: vi.fn(() => true), paste: vi.fn(), duplicate: vi.fn(), remove: vi.fn(),
+    readOnly, copy: vi.fn(() => true), cut: vi.fn(() => true), paste: vi.fn(), duplicate: vi.fn(), remove: vi.fn(),
     clear: vi.fn(() => true), note: vi.fn(), mathNote: noop,
     selection: () => ({ strokes: [], images: [], notes: [], clips: [], pageFrames: [] }),
   } satisfies CanvasCommands;
@@ -182,6 +182,24 @@ it('keeps destructive shortcuts disabled for a read-only registered target', () 
   expect(readOnly.remove).toHaveBeenCalledTimes(0);
   expect(fireEvent.keyDown(window, { key: 'c', ctrlKey: true })).toBe(false);
   expect(readOnly.copy).toHaveBeenCalledOnce();
+});
+
+it('routes canvas cut to the active target but leaves native editor cut untouched', () => {
+  useInkStore.setState({ activeTabId: null, libraryReady: true });
+  const commands = makeCommands();
+  const input = document.createElement('input');
+  document.body.append(input);
+  render(<CanvasInteractionProvider onOpenPdf={noop}>
+    <RegisteredTarget targetId="workspace-canvas:workspace:cut" commands={commands} active />
+  </CanvasInteractionProvider>);
+
+  expect(fireEvent.keyDown(window, { key: 'x', ctrlKey: true })).toBe(false);
+  expect(commands.cut).toHaveBeenCalledOnce();
+  commands.cut.mockClear();
+  input.focus();
+  expect(fireEvent.keyDown(input, { key: 'x', ctrlKey: true })).toBe(true);
+  expect(commands.cut).not.toHaveBeenCalled();
+  input.remove();
 });
 
 it('leaves shortcuts unhandled for an empty Dock without a current target', () => {

@@ -22,6 +22,26 @@ function Editor({ initial = createEmptyBlockDoc(), ...props }:
   return <BlockDocWorkspace title="课堂笔记" data={data} onChange={setData} {...props} />;
 }
 
+it('restores scroll per resource before explicit block focus and leaves subsequent scrolling alone', () => {
+  const initial = createEmptyBlockDoc();
+  const { container, rerender } = render(<Editor initial={initial} viewportKey='first' />);
+  const pane = container.querySelector<HTMLElement>('.block-workspace')!;
+  pane.scrollTop = 480;
+  rerender(<Editor initial={initial} viewportKey='second' />);
+  expect(pane.scrollTop).toBe(0);
+  pane.scrollTop = 120;
+  rerender(<Editor initial={initial} viewportKey='first' />);
+  expect(pane.scrollTop).toBe(480);
+  const row = pane.querySelector<HTMLElement>('[data-block-id]')!;
+  row.scrollIntoView = vi.fn(() => { pane.scrollTop = 760; });
+  const focusBlockId = initial.blocks[0].id;
+  rerender(<Editor initial={initial} viewportKey='second' focusBlockId={focusBlockId} focusToken={1} />);
+  expect(pane.scrollTop).toBe(760);
+  pane.scrollTop = 90;
+  rerender(<Editor initial={initial} viewportKey='second' focusBlockId={focusBlockId} focusToken={1} />);
+  expect(pane.scrollTop).toBe(90);
+});
+
 function openMenu() {
   fireEvent.keyDown(screen.getByRole('textbox', { name: '正文' }), { key: '/' });
   return screen.getByRole('combobox', { name: '搜索块类型' });

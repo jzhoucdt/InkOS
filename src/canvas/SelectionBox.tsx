@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react';
-import { Copy, Crop, FileOutput, FileText, Files, Link2, LockKeyhole, LockKeyholeOpen, Pencil, RotateCw, SlidersHorizontal, Trash2 } from 'lucide-react';
+import { Copy, Crop, FileOutput, FileText, Files, Link2, LockKeyhole, LockKeyholeOpen, Palette, Pencil, Plus, RotateCw, Scissors, SlidersHorizontal, Trash2, X } from 'lucide-react';
+import { isSolidPen } from '../types/ink';
 import type { PointerEvent } from 'react';
 import { useInkStore } from '../store/useInkStore';
 import { DOC_REF_SIZES, docRefPreviewHeight } from '../store/docRefCards';
@@ -12,9 +13,8 @@ import { applyMatrix, boxCorners, center, screen } from './geometry';
 import type { Camera, Matrix, Point } from './geometry';
 import { isMixedSelection, spatialAnchorSelectionId } from './selection';
 
-export const inkColors = ['#202124', '#3758CA', '#A34239', '#23775E', '#A56816', '#9A4296'];
 const brushKinds = [
-  ['gel', '签字笔'], ['fountain', '钢笔'], ['pencil', '铅笔'], ['highlighter', '荧光笔'], ['engineering', '工程笔'],
+  ['gel', '签字笔'], ['fountain', '钢笔'], ['ballpoint', '圆珠笔'],
 ] as const;
 export const handles = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'] as const;
 export type Handle = typeof handles[number] | 'move' | 'rotate';
@@ -53,6 +53,7 @@ interface Props {
   onKeepForeground: () => void;
   onDuplicate: () => void;
   onCopy: () => void;
+  onCut?: () => void;
   onDelete: () => void;
   onTransfer: (document: InkDocument, mode: 'move' | 'copy') => boolean;
   /** Starts a 2-step spatial link from this selection; absent outside a study workspace. */
@@ -108,11 +109,18 @@ function BrushRange({ label, value, min, max, step, display, preview, commit }: 
   </label>;
 }
 
-function Swatches({ selected, onChange }: { selected?: string; onChange: (color: string) => void }) {
+function Swatches({ colors, selected, onChange, onRemove }: {
+  colors: string[]; selected?: string; onChange: (color: string) => void; onRemove?: (color: string) => void;
+}) {
   return <div className="ink-selection-colors" role="group" aria-label="笔迹颜色">
-    {inkColors.map((color) => <button type="button" key={color} title={color} aria-label={`批量改色 ${color}`}
-      aria-pressed={selected?.toLowerCase() === color.toLowerCase()} onClick={() => onChange(color)}
-      style={{ '--ink-swatch': color } as React.CSSProperties} />)}
+    {colors.map((color) => <span key={color}>
+      <button type="button" title={color} aria-label={`批量改色 ${color}`}
+        aria-pressed={selected?.toLowerCase() === color.toLowerCase()} onClick={() => onChange(color)}
+        style={{ '--ink-swatch': color } as React.CSSProperties} />
+      {onRemove && <button type="button" title="移除常用色" aria-label={`移除常用色 ${color}`} onClick={() => onRemove(color)}>
+        <X size={13} />
+      </button>}
+    </span>)}
   </div>;
 }
 
@@ -143,15 +151,18 @@ function TransferDocuments({ targetId, onTransfer }: {
 }
 
 export function SelectionBox({ box, targetId, camera, preview, selection, anchors, rotationDegrees, scalePercent, isTransforming, lockStrokeWidth, onToggleLockStrokeWidth, onFlipHorizontal, onFlipVertical, viewport, toolbarTop = 38, onStart,
-  brushDraft, onBrushPreview, onBrushChange, onCrop, onEditNote, onDocRefUpdate, onKeepForeground, onDuplicate, onCopy, onDelete, onTransfer, onEmbedBlock, onLink }: Props) {
-  const [open, setOpen] = useState<'brush' | 'transfer' | 'doc-ref' | null>(null);
+  brushDraft, onBrushPreview, onBrushChange, onCrop, onEditNote, onDocRefUpdate, onKeepForeground, onDuplicate, onCopy, onCut, onDelete, onTransfer, onEmbedBlock, onLink }: Props) {
+  const [open, setOpen] = useState<'brush' | 'colors' | 'transfer' | 'doc-ref' | null>(null);
+  const colors = useInkStore((state) => state.selectionColors);
+  const setColors = useInkStore((state) => state.setSelectionColors);
+  const paletteToggle = useRef<HTMLButtonElement>(null);
   const popoverId = useId();
   const toolbar = useRef<HTMLElement>(null);
   const brushToggle = useRef<HTMLButtonElement>(null);
   const transferToggle = useRef<HTMLButtonElement>(null);
   const docRefToggle = useRef<HTMLButtonElement>(null);
   useEffect(() => {
-    if (open !== 'transfer' && open !== 'doc-ref') return;
+    if (open !== 'transfer' && open !== 'doc-ref' && open !== 'colors') return;
     const closeOutside = (event: globalThis.PointerEvent) => {
       const target = event.target;
       if (!(target instanceof Node) || toolbar.current?.contains(target)) return;
@@ -199,10 +210,11 @@ export function SelectionBox({ box, targetId, camera, preview, selection, anchor
   const preset = firstBrush && { ...firstBrush, ...brushDraft };
   const showForegroundFilter = isMixedSelection(selection);
   const filterWidth = showForegroundFilter ? 52 : 0;
-  const quickSwatches = Boolean(preset) && viewport.width >= 338 + filterWidth;
-  const textTransfer = viewport.width >= 220 + filterWidth;
-  const toolbarHalfWidth = Math.min(viewport.width / 2,
-    94 + (preset || imageOnly || editNote || singleDocRef ? 16 : 0) + (textTransfer ? 14 : 0) + (quickSwatches ? 69 : 0) + (onEmbedBlock ? 15 : 0) + (onLink ? 26 : 0) + filterWidth / 2);
+  const extraWidth = filterWidth + (onEmbedBlock ? 32 : 0) + (onLink ? 56 : 0) + (onCut ? 32 : 0);
+  const textTransfer = viewport.width >= 360 + extraWidth;
+  const baseWidth = 220 + extraWidth + (selection.strokes.length ? 40 : 0) + (preset ? 64 : imageOnly || editNote || singleDocRef ? 32 : 0) + (textTransfer ? 30 : 0);
+  const quickColors = colors.slice(0, Math.max(0, Math.floor((viewport.width - baseWidth - 12) / 24)));
+  const toolbarHalfWidth = Math.min(viewport.width / 2, (baseWidth + (preset ? quickColors.length * 24 : 0)) / 2);
   const left = Math.min(viewport.width - toolbarHalfWidth, Math.max(toolbarHalfWidth, middle.x));
   const above = rotateY - 16;
   const below = maxY + 52;
@@ -215,6 +227,7 @@ export function SelectionBox({ box, targetId, camera, preview, selection, anchor
     ...(showAbove ? { bottom: 'calc(100% + 6px)', maxHeight: toolbarY - 44 }
       : { top: 'calc(100% + 6px)', maxHeight: viewport.height - toolbarY - 12 }) };
   const color = mixed('color') ? undefined : preset?.color;
+  const customColor = color && /^#[\da-f]{6}$/i.test(color) ? color : '#202124';
   const changeColor = (value: string) => onBrushChange({ color: value });
   function range(key: 'size' | 'opacity' | 'smoothing', label: string) {
     const value = preset![key];
@@ -282,17 +295,21 @@ export function SelectionBox({ box, targetId, camera, preview, selection, anchor
 
     {!isTransforming && <LiquidSurface ref={toolbar} tier="control" bucket="lg-refract-pill-sm"
       className="ink-selection-actions" role="toolbar" aria-label="选区操作"
-      style={{ left, top: toolbarY }} onKeyDown={(e) => {
+      style={{ left, top: toolbarY, maxWidth: viewport.width }} onKeyDown={(e) => {
         if (e.key !== 'Escape' || !open) return;
         e.stopPropagation();
         setOpen(null);
         if (open === 'brush') {
           onBrushPreview(null);
           brushToggle.current?.focus();
-        } else if (open === 'transfer') transferToggle.current?.focus();
+        } else if (open === 'colors') paletteToggle.current?.focus();
+        else if (open === 'transfer') transferToggle.current?.focus();
         else docRefToggle.current?.focus();
       }}>
-      {quickSwatches && <Swatches selected={color} onChange={changeColor} />}
+      {preset && quickColors.length > 0 && <Swatches colors={quickColors} selected={color} onChange={changeColor} />}
+      {preset && <button ref={paletteToggle} type="button" title="管理常用色" aria-label="管理常用色"
+        aria-expanded={open === 'colors'} aria-controls={open === 'colors' ? popoverId : undefined}
+        onClick={() => { onBrushPreview(null); setOpen(open === 'colors' ? null : 'colors'); }}><Palette size={16} /></button>}
       {selection.strokes.length > 0 && <>
         <button type="button" title={lockStrokeWidth ? '已锁定线宽（缩放不改粗细）· 点击切换等比缩放' : '等比缩放线宽 · 点击锁定线宽'}
           aria-label="锁定线宽" aria-pressed={lockStrokeWidth} onClick={onToggleLockStrokeWidth}
@@ -338,7 +355,7 @@ export function SelectionBox({ box, targetId, camera, preview, selection, anchor
         aria-label="仅笔迹" onPointerDown={(e) => e.stopPropagation()} onClick={onKeepForeground}>仅笔迹</button>}
       <button type="button" title="复制 (Ctrl+D)" aria-label="复制" onClick={onDuplicate}><Files size={16} strokeWidth={1.5} /></button>
       <button type="button" title="拷贝 (Ctrl+C)" aria-label="拷贝" onClick={onCopy}><Copy size={16} strokeWidth={1.5} /></button>
-      <button type="button" title="删除 (Delete)" aria-label="删除" onClick={onDelete}><Trash2 size={16} strokeWidth={1.5} /></button>
+      {onCut && <button type="button" title="剪切 (Ctrl+X)" aria-label="剪切" onClick={onCut}><Scissors size={16} strokeWidth={1.5} /></button>}
       {onEmbedBlock && <button type="button" title="嵌入块文档" aria-label="嵌入块文档"
         onClick={onEmbedBlock}><FileText size={16} strokeWidth={1.5} /></button>}
       {onLink && <button type="button" className="ink-selection-link" title="关联到任意 PDF 页或画布" aria-label="建立空间关联"
@@ -374,26 +391,36 @@ export function SelectionBox({ box, targetId, camera, preview, selection, anchor
           if (mode === 'copy') transferToggle.current?.focus();
         }} />
       </LiquidSurface>}
-      {preset && open === 'brush' && <LiquidSurface as="section" tier="modal" bucket="lg-refract-card"
-        className="ink-selection-panel ink-selection-brush" id={popoverId} aria-label="笔迹设置" style={panelStyle}>
+      {preset && (open === 'brush' || open === 'colors') && <LiquidSurface as="section" tier="modal" bucket="lg-refract-card"
+        className="ink-selection-panel ink-selection-brush" id={popoverId} aria-label={open === 'colors' ? '常用色' : '笔迹设置'} style={panelStyle}>
         <div className="ink-selection-brush-colors">
-          {!quickSwatches && <Swatches selected={color} onChange={changeColor} />}
           <label className="ink-selection-color">自定义颜色
-            <input type="color" value={/^#[\da-f]{6}$/i.test(preset.color) ? preset.color : inkColors[0]}
+            <input type="color" value={customColor}
               onChange={(e) => changeColor(e.currentTarget.value)} />
           </label>
+          {open === 'colors' && <button type="button" title="添加常用色" aria-label="添加常用色"
+            disabled={colors.some((entry) => entry.toLowerCase() === customColor.toLowerCase())}
+            onClick={() => setColors([...colors, customColor])}><Plus size={16} /></button>}
         </div>
-        <div className="ink-selection-brush-kind">
+        {open === 'colors' ? <Swatches colors={colors} selected={color} onChange={changeColor}
+          onRemove={(removed) => setColors(colors.filter((entry) => entry !== removed))} /> : <>
+        {brushStrokes.every(({ brush }) => isSolidPen(brush.kind)) && <div className="ink-selection-brush-kind">
           <span>笔型</span>
           <LiquidSelect size="sm" fullWidth ariaLabel="笔型" placeholder="选择笔型"
+            menuClassName="ink-selection-brush-kind-menu"
             value={mixed('kind') ? '' : brushKinds.find(([kind]) => kind === preset.kind)?.[0] ?? ''}
             options={brushKinds.map(([value, label]) => ({ value, label }))}
             onChange={(kind) => { if (kind) onBrushChange({ kind }); }} />
-        </div>
+        </div>}
         {range('size', '粗细')}
         {range('opacity', '不透明度')}
         {range('smoothing', '平滑度')}
+        </>}
       </LiquidSurface>}
+      <div className="ink-toolbar-divider ink-delete-divider" role="separator" aria-orientation="vertical" />
+      <button type="button" className="ink-selection-delete" title="删除 (Delete)" aria-label="删除" onClick={onDelete}>
+        <Trash2 size={16} strokeWidth={1.5} />
+      </button>
     </LiquidSurface>}
   </div>;
 }

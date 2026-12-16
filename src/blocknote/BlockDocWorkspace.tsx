@@ -23,6 +23,7 @@ export interface BlockDocWorkspaceProps {
   captureCanvas?: () => CanvasEmbed | undefined;
   renderCanvasPreview?: (embed: CanvasEmbed) => ReactNode;
   focusBlockId?: string;
+  viewportKey?: string;
   focusToken?: number;
 }
 
@@ -87,6 +88,27 @@ export function BlockDocWorkspace(props: BlockDocWorkspaceProps) {
   const { data, title, onChange, onJumpToCard, onSendToCanvas, captureCanvas, focusBlockId, focusToken } = props;
   const readOnly = props.readOnly || !onChange;
   const root = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    const element = root.current;
+    if (!element || !props.viewportKey) return;
+    const key = `inkos:block-scroll:${props.viewportKey}`;
+    try {
+      const top = Number(localStorage.getItem(key));
+      element.scrollTop = Number.isFinite(top) && top > 0 ? top : 0;
+    } catch {
+      element.scrollTop = 0;
+    }
+    const save = () => {
+      try {
+        localStorage.setItem(key, String(element.scrollTop));
+      } catch { return; }
+    };
+    window.addEventListener('pagehide', save);
+    return () => {
+      window.removeEventListener('pagehide', save);
+      save();
+    };
+  }, [props.viewportKey]);
   const [menu, setMenu] = useState<MenuState>();
   const [actions, setActions] = useState<string>();
   const pendingFocus = useRef<string | undefined>(undefined);

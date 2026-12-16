@@ -21,7 +21,7 @@ import { LiquidSurface } from '../ui/glass/LiquidSurface';
 import { PdfPageFrame, type PageFrame, type PageSize } from './PdfPageFrame';
 import { effectiveMarginPx } from './margin';
 import { PdfRasterPriority } from './pdfRasterPool';
-import { createReadingPositionWriter, readingOffsetRatio, restoreReadingScrollTop } from './readingPosition';
+import { createReadingPositionWriter, readingFocusPosition, readingOffsetRatio, restoreReadingScrollTop } from './readingPosition';
 import { pageRenderWindow } from './pageRenderWindow';
 import { listPdfPages, resolveActivePdfPage, VIRTUAL_PDF_PAGE_SIZE, type OrderedPdfPage } from './pdfPageOrder';
 import { InkPdfRangeTransport } from './inkPdfRangeTransport';
@@ -411,6 +411,7 @@ function PdfDocumentViewport({ source, loaded, zoom, setZoom, registerFit, onCli
   const inserted = useRef<number | null>(null);
   const lastVirtualPageId = useRef(loaded.pdf.numPages);
   const anchor = useRef<ScrollAnchor | null>(null);
+  const initialJump = useRef(jump?.nonce);
   const initialPosition = useRef(readingState);
   const [cameraMemory] = useState(createScratchpadCameraMemory);
   const savedPageCameras = useRef(readingState?.pageScratchpadCameras);
@@ -580,6 +581,7 @@ function PdfDocumentViewport({ source, loaded, zoom, setZoom, registerFit, onCli
     anchor.current = null;
     if (!restored.current) {
       restored.current = true;
+      if (initialJump.current !== undefined) return;
       const position = initialPosition.current;
       if (position) {
         const index = Math.max(0, Math.min(layout.frames.length - 1, position.page - 1));
@@ -646,7 +648,7 @@ function PdfDocumentViewport({ source, loaded, zoom, setZoom, registerFit, onCli
     }, index + 1);
   }, [isFocusedPane, layout, pages, paneId, roomConnected, scroll, source.id, workspaceId, zoom]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const element = pane.current;
     if (!element) return;
     const flushReading = () => {
@@ -658,10 +660,12 @@ function PdfDocumentViewport({ source, loaded, zoom, setZoom, registerFit, onCli
       readingWriter.current?.flush();
     };
     window.addEventListener('blur', flushReading);
+    window.addEventListener('pagehide', flushReading);
     const observer = new ResizeObserver(scheduleScrollUpdate);
     observer.observe(element);
     return () => {
       window.removeEventListener('blur', flushReading);
+      window.removeEventListener('pagehide', flushReading);
       flushReading();
       observer.disconnect();
       cancelAnimationFrame(animationFrame.current);
@@ -921,27 +925,35 @@ function PdfDocumentViewport({ source, loaded, zoom, setZoom, registerFit, onCli
       useInkStore.getState().clearPdfJumpRequest(jump.nonce);
       return;
     }
-    const frame = currentView.current.layout.frames[jump.page - 1];
+    const page = Math.min(jump.page, currentView.current.layout.frames.length);
+    const frame = currentView.current.layout.frames[page - 1];
     if (!frame) return;
-    const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    const topFor = (current: PageFrame) => Math.max(0, current.top + (jump.bbox
-      ? (jump.bbox.minY + jump.bbox.maxY) * currentView.current.zoom / 2 - element.clientHeight / 2 : -pageGap / 2));
-    deferredJump.current = jump.page;
+    const reduceMotion = initialJump.current === jump.nonce || window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const positionFor = (current: PageFrame) => {
+      const view = currentView.current;
+      return jump.bbox ? readingFocusPosition(jump.bbox, current, element, view.layout.width, view.margin, view.zoom)
+        : { top: Math.max(0, current.top - pageGap / 2), left: element.scrollLeft };
+    };
+    deferredJump.current = page;
     const moveToPage = () => {
-      const currentFrame = currentView.current.layout.frames[jump.page - 1];
-      if (currentFrame) element.scrollTop = topFor(currentFrame);
+      const currentFrame = currentView.current.layout.frames[page - 1];
+      if (currentFrame) {
+        const position = positionFor(currentFrame);
+        element.scrollLeft = position.left;
+        element.scrollTop = position.top;
+      }
       deferredJump.current = null;
-      updateScroll(jump.page);
-      setPulse({ page: jump.page, nonce: jump.nonce, bbox: jump.bbox });
+      updateScroll(page);
+      setPulse({ page, nonce: jump.nonce, bbox: jump.bbox });
     };
     const state = useInkStore.getState();
-    if (!embeddedInMultiPane || (focused.current && state.activePdfDocId === source.id)) state.setPdfCurrentPage(jump.page);
+    if (!embeddedInMultiPane || (focused.current && state.activePdfDocId === source.id)) state.setPdfCurrentPage(page);
     useInkStore.getState().clearPdfJumpRequest(jump.nonce);
     clearTimeout(jumpTimer.current);
     setPulse(null);
     if (reduceMotion) moveToPage();
     else {
-      element.scrollTo({ top: topFor(frame), behavior: 'smooth' });
+      element.scrollTo({ ...positionFor(frame), behavior: 'smooth' });
       jumpTimer.current = setTimeout(moveToPage, 550);
     }
   }, [embeddedInMultiPane, jump, source.id, updateScroll]);

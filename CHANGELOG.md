@@ -1,5 +1,11 @@
 # Changelog
 
+## [v0.5.2] - 2026-12-14
+
+Refine workspace creation, scoped blob caching, editable PDF clips, reading positions and native web-pane navigation.
+
+优化工作区创建、限定范围的文件缓存、可编辑 PDF 剪辑、阅读位置与原生网页面板导航。
+
 ## [v0.5.1] - 2026-12-14
 
 Promote stored blobs without redundant transfer, improve snapshot synchronization and keep the companion scratchpad aligned with the active PDF reader.

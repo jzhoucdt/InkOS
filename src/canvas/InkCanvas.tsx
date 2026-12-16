@@ -146,7 +146,7 @@ const sanitizeCamera = (camera: Camera, minimumZoom = .1): Camera => ({
   x: clampCameraCoordinate(camera.x), y: clampCameraCoordinate(camera.y), zoom: clampZoom(camera.zoom, minimumZoom),
 });
 export { sanitizeCamera };
-const brushKinds = new Set<InkTool>(['gel', 'fountain', 'pencil', 'highlighter', 'engineering', 'neon', 'eraser']);
+const brushKinds = new Set<InkTool>(['gel', 'fountain', 'ballpoint', 'pencil', 'highlighter', 'engineering', 'neon', 'eraser']);
 const maskTapDistance = 5;
 const maskTapDuration = 350;
 const maskPeekMinOpacity = 0.14;
@@ -487,9 +487,13 @@ function InkCanvasTarget({ targetId, paper, artboard, initialOrigin, onOriginCha
     images: objects.images.filter((image) => canEdit(imageLayer(image))),
     pageFrames: objects.pageFrames.filter((frame) => canEdit(imageLayer(frame))),
   }), [objects, canEdit, imageLayer, noteLayer]);
-  const objectLayerKey = JSON.stringify([...new Set([
-    ...objects.notes.map(noteLayer), ...objects.images.map(imageLayer), ...objects.clips.map(imageLayer), ...objects.docRefs.map(imageLayer),
+  const noteLayerKey = JSON.stringify([...new Set(objects.notes.map(noteLayer))].sort());
+  const cardLayerKey = JSON.stringify([...new Set([
+    ...objects.images.map(imageLayer), ...objects.clips.map(imageLayer), ...objects.docRefs.map(imageLayer),
     ...objects.pageFrames.map(imageLayer),
+  ])].sort());
+  const pdfLayerKey = JSON.stringify([...new Set([
+    ...objects.clips.map(imageLayer), ...objects.pageFrames.map(imageLayer),
   ])].sort());
   const inkLayerCounts = useRef<{
     strokes: readonly Stroke[]; resolveLayer: (stroke: Stroke) => LayerId; counts: Map<LayerId, number>;
@@ -513,12 +517,19 @@ function InkCanvasTarget({ targetId, paper, artboard, initialOrigin, onOriginCha
     return JSON.stringify([...objectOnlyLayerIds].filter((id) => (counts.get(id) ?? 0) > 0));
   }, [strokes, resolveLayer, objectOnlyLayerIds]);
   const stack = useMemo(() => {
-    const objectIds = new Set<string>(JSON.parse(objectLayerKey));
+    const cardIds = new Set<string>(JSON.parse(cardLayerKey));
+    const pdfIds = new Set<string>(JSON.parse(pdfLayerKey));
+    const noteIds = new Set<string>(JSON.parse(noteLayerKey));
     const inkIds = new Set<string>(JSON.parse(inkInObjectLayersKey));
-    const result: ({ id: LayerId; kind: 'objects' } | { id: string; kind: 'ink'; ids: Set<LayerId>; cache: InkTileCache; highlighter?: boolean })[] = [];
+    const result: ({ id: LayerId; kind: 'pdf' | 'cards' | 'notes' } | { id: string; kind: 'ink'; ids: Set<LayerId>; cache: InkTileCache; highlighter?: boolean })[] = [];
     let current: Set<LayerId> | undefined;
     for (const layer of layers) {
       if (!layer.visible) continue;
+      if (cardIds.has(layer.id)) {
+        current = undefined;
+        if (pdfIds.has(layer.id)) result.push({ id: layer.id, kind: 'pdf' });
+        result.push({ id: layer.id, kind: 'cards' });
+      }
       if (layer.id === 'tool:highlighter') {
         current = undefined;
         result.push({ id: `ink:${layer.id}`, kind: 'ink', ids: new Set([layer.id]), cache: new InkTileCache(), highlighter: true });
@@ -529,16 +540,21 @@ function InkCanvasTarget({ targetId, paper, artboard, initialOrigin, onOriginCha
         }
         current.add(layer.id);
       }
-      if (objectIds.has(layer.id)) {
+      if (noteIds.has(layer.id)) {
         current = undefined;
-        result.push({ id: layer.id, kind: 'objects' });
+        result.push({ id: layer.id, kind: 'notes' });
       }
     }
     if (!result.some(({ kind }) => kind === 'ink')) {
       result.unshift({ id: 'ink:empty', kind: 'ink', ids: new Set(), cache: new InkTileCache() });
     }
-    return result;
-  }, [layers, objectLayerKey, inkInObjectLayersKey, manualLayer, objectOnlyLayerIds]);
+    const forcedCardIds = new Set([...pdfIds]);
+    const forcedCards = result.filter(({ id, kind }) => forcedCardIds.has(id) && (kind === 'pdf' || kind === 'cards'));
+    const withoutForcedCards = result.filter(({ id, kind }) => !(forcedCardIds.has(id) && (kind === 'pdf' || kind === 'cards')));
+    const firstInk = withoutForcedCards.findIndex(({ kind }) => kind === 'ink');
+    withoutForcedCards.splice(firstInk < 0 ? 0 : firstInk, 0, ...forcedCards);
+    return withoutForcedCards;
+  }, [layers, cardLayerKey, pdfLayerKey, noteLayerKey, inkInObjectLayersKey, manualLayer, objectOnlyLayerIds]);
   const [eraseSelectionRevision, refreshEraseSelection] = useState(0);
   const selectedIds = useMemo(() => new Set(selectionIds), [selectionIds]);
   const selectedStrokes = useMemo(() => selectedIds.size ? [...selectedIds].flatMap((id) => {
@@ -1260,12 +1276,34 @@ function InkCanvasTarget({ targetId, paper, artboard, initialOrigin, onOriginCha
     setSelectionIds([], { recordHistory: false });
   }
 
+  const cutting = useRef(false);
+
+  function writeSelection(requireSystem: boolean) {
+    const { documents } = useInkStore.getState();
+    return copySelection(selection, { layers, paper, darkPaper, includePaperBackground,
+      docRefCover: (id) => documents.find((doc) => doc.id === id && doc.trashedAt === null)?.coverDataUrl }, requireSystem);
+  }
+
   function copy(): boolean {
     if (!box) return false;
-    const { documents } = useInkStore.getState();
-    void copySelection(selection, { paper, darkPaper, includePaperBackground,
-      docRefCover: (id) => documents.find((doc) => doc.id === id && doc.trashedAt === null)?.coverDataUrl })
-      .then(() => notify('已拷贝选区'), () => notify('已保留应用内拷贝'));
+    void writeSelection(false).then((written) => notify(written ? '已拷贝选区' : '已保留应用内拷贝'), () => notify('无法拷贝选区'));
+    return true;
+  }
+
+  function cut(): boolean {
+    if (!hasSelection || editsBlockedRef.current || selectedAnchors.length || cutting.current) return false;
+    const cutIds = [...selectionIds];
+    const cutSnapshot = JSON.stringify(selection);
+    cutting.current = true;
+    void writeSelection(true).then((written) => {
+      if (!written) { notify('无法剪切，已保留选区'); return; }
+      const state = useInkStore.getState();
+      if (editsBlockedRef.current || JSON.stringify(state.selectionByTarget[targetId] ?? []) !== JSON.stringify(cutIds) ||
+        JSON.stringify(readSelection(targetId, cutIds)) !== cutSnapshot) return;
+      state.deleteSelection(targetId, selectedElementIds(selection));
+      setSelectionIds([], { recordHistory: false });
+      notify('已剪切');
+    }, () => notify('无法剪切，已保留选区')).finally(() => { cutting.current = false; });
     return true;
   }
 
@@ -1338,7 +1376,7 @@ function InkCanvasTarget({ targetId, paper, artboard, initialOrigin, onOriginCha
       const mid = center(bounds);
       updateCamera({ x: viewport.width / 2 - mid.x * z, y: viewport.height / 2 - mid.y * z, zoom: z }, true);
     },
-    copy, paste: (data) => void paste(data), duplicate, remove,
+    copy, cut, paste: (data) => void paste(data), duplicate, remove,
     clear: () => {
       flushWheelTransform();
       if (mathAnswerRef.current || mathRequest.current) { dismissMathAnswer(); return true; }
@@ -2438,17 +2476,19 @@ function InkCanvasTarget({ targetId, paper, artboard, initialOrigin, onOriginCha
       ...(index === lastInk ? [<canvas key="active" ref={activeCanvas} className="ink-active-canvas" {...canvasProps} />] : [])];
       const position = index < firstInk ? 'under' : index > lastInk ? 'over' : 'between';
       const writable = canEdit(entry.id);
-      return [<div key={entry.id} className={`ink-object-world ink-object-world-${position}`}
+      const pdf = entry.kind === 'pdf';
+      const cards = entry.kind === 'cards';
+      return [<div key={`${entry.kind}:${entry.id}`} className={`ink-object-world ink-object-world-${position}`}
         data-layer-id={entry.id} style={{ transform: `translate(${camera.x}px, ${camera.y}px) scale(${zoom})` }}>
-        {pageFramesByLayer.has(entry.id) && <div className="ink-object-layer" style={{ opacity: layerOpacity.get(entry.id) }}>
+        {pdf && pageFramesByLayer.has(entry.id) && <div className="ink-object-layer" style={{ opacity: layerOpacity.get(entry.id) }}>
           {pageFramesByLayer.get(entry.id)!.map(({ frame, priority }) => <PageFrameCard key={frame.id} frame={frame} zoom={zoom}
             rasterPriority={priority} selected={hasSelection && selectedIds.has(frame.id)} snapshotSource={snapshotSources.get(frame.docId)} />)}
         </div>}
         <MarkdownNoteLayer objects={{ strokes: noStrokes,
-          notes: shown.notes.filter((note) => noteLayer(note) === entry.id),
-          images: shown.images.filter((image) => imageLayer(image) === entry.id),
-          clips: shown.clips.filter((clip) => imageLayer(clip) === entry.id),
-          docRefs: shown.docRefs.filter((card) => imageLayer(card) === entry.id),
+          notes: entry.kind === 'notes' ? shown.notes.filter((note) => noteLayer(note) === entry.id) : [],
+          images: cards ? shown.images.filter((image) => imageLayer(image) === entry.id) : [],
+          clips: pdf ? shown.clips.filter((clip) => imageLayer(clip) === entry.id) : [],
+          docRefs: cards ? shown.docRefs.filter((card) => imageLayer(card) === entry.id) : [],
           pageFrames: noPageFrames,
         }} opacity={layerOpacity.get(entry.id)} locked={!writable} readOnly={readOnly} zoom={zoom} paper={paper}
           selectedIds={hasSelection ? selectedIds : undefined}
@@ -2547,7 +2587,8 @@ function InkCanvasTarget({ targetId, paper, artboard, initialOrigin, onOriginCha
         setBrushDraft(null);
         useInkStore.getState().updateSelectedStrokesBrush(targetId, reportedStrokes.map((stroke) => stroke.id), patch);
       }}
-      onCrop={() => setCrop({ image: selection.images[0], region: fullCrop })} onDuplicate={duplicate} onCopy={copy} onDelete={remove}
+      onCrop={() => setCrop({ image: selection.images[0], region: fullCrop })} onDuplicate={duplicate} onCopy={copy}
+      onCut={selectedAnchors.length ? undefined : cut} onDelete={remove}
       onEditNote={(id) => { setSelectionIds([], { recordHistory: false }); setNoteId(id); }}
       onDocRefUpdate={(id, patch) => useInkStore.getState().updateDocRefCard(targetId, id, patch)}
       onKeepForeground={() => {

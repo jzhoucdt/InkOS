@@ -304,6 +304,8 @@ pub fn run() {
             #[cfg(desktop)]
             web_pane::web_pane_navigate,
             #[cfg(desktop)]
+            web_pane::web_pane_open_external,
+            #[cfg(desktop)]
             web_pane::web_pane_set_bounds,
             #[cfg(desktop)]
             web_pane::web_pane_close,

@@ -195,6 +195,10 @@ html.dark .study-pane .pdf-workspace {
 
 .pdf-center-cursor-pill {
   display: inline-flex;
+  flex: none;
+  width: max-content;
+  min-width: calc(8ch + 18px);
+  justify-content: center;
   align-items: center;
   padding: 3px 8px;
   border-radius: 999px;
@@ -230,12 +234,13 @@ html.dark .study-pane .pdf-workspace {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  max-width: calc(100% - 24px);
+  width: max-content;
   min-height: 28px;
   padding: 2px 8px;
   border-radius: 999px;
   color: var(--text-secondary);
   font: 550 11px/1.2 var(--font-mono);
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 
@@ -261,6 +266,7 @@ html.dark .study-pane .pdf-workspace {
 
 .pdf-quick-jump input {
   appearance: textfield;
+  font-variant-numeric: tabular-nums;
   padding: 0 2px;
   text-align: end;
 }
@@ -412,7 +418,11 @@ html.dark .study-pane .pdf-workspace {
   align-items: center;
   gap: 6px;
   height: 20px;
-  padding: 0 2px;
+  width: max-content;
+  min-width: calc(5ch + 18px);
+  justify-content: center;
+  padding: 0 8px;
+  white-space: nowrap;
   border-radius: 999px;
   font: 500 10.5px/18px var(--font-mono);
   font-variant-numeric: tabular-nums;
@@ -424,7 +434,12 @@ html.dark .study-pane .pdf-workspace {
 .pdf-page-label:not(:has(.pdf-page-actions)) {
   left: 50%;
   transform: translateX(-50%);
-  white-space: nowrap;
+}
+
+.pdf-page-label-number {
+  display: inline-block;
+  min-width: 3ch;
+  text-align: start;
 }
 
 .pdf-page-actions {
@@ -457,7 +472,6 @@ html.dark .study-pane .pdf-workspace {
 }
 
 .pdf-page-frame[data-active] .pdf-page-label {
-  padding: 0 8px;
   border: 0.5px solid var(--lg-outer-border);
   background: var(--lg-control-bg);
   color: var(--ink-text-primary);

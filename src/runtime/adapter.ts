@@ -1,4 +1,4 @@
-import { invoke } from '@tauri-apps/api/core';
+import { Channel, invoke } from '@tauri-apps/api/core';
 import { version } from '../../package.json';
 
 export interface RuntimeInfo {
@@ -26,10 +26,20 @@ export interface WebPaneAnchor {
   scrollY?: number;
 }
 
+export type WebPaneAction = 'back' | 'forward' | 'reload';
+
+export interface WebPaneNavigation {
+  url: string;
+  canGoBack?: boolean;
+  canGoForward?: boolean;
+}
+
 const nativeWebPane = {
-  open: (paneId: string, url: string, bounds: WebPaneBounds) =>
-    invoke<void>('web_pane_open', { paneId, url, bounds }),
+  open: (paneId: string, url: string, bounds: WebPaneBounds, onNavigation: (state: WebPaneNavigation) => void) =>
+    invoke<void>('web_pane_open', { paneId, url, bounds, onNavigation: new Channel(onNavigation) }),
   navigate: (paneId: string, url: string) => invoke<void>('web_pane_navigate', { paneId, url }),
+  control: (paneId: string, action: WebPaneAction) => invoke<void>('web_pane_navigate', { paneId, action }),
+  openExternal: (paneId: string) => invoke<void>('web_pane_open_external', { paneId }),
   setBounds: (paneId: string, bounds: WebPaneBounds) => invoke<void>('web_pane_set_bounds', { paneId, bounds }),
   close: (paneId: string) => invoke<void>('web_pane_close', { paneId }),
   getAnchor: (paneId: string) => invoke<WebPaneAnchor>('web_pane_get_anchor', { paneId }),

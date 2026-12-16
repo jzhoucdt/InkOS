@@ -3,6 +3,7 @@ import type { BrushKind, BrushPreset, Stroke, StrokePoint } from '../types/ink'
 
 const thinningByBrush: Record<BrushKind, number> = {
   gel: 0.35,
+  ballpoint: 0.12,
   fountain: 0.78,
   pencil: 0.62,
   highlighter: 0,

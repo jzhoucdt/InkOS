@@ -79,6 +79,17 @@ def test_bootstrap_metadata_is_empty_on_a_new_database(lazy_client):
     }
 
 
+def test_bootstrap_returns_only_the_accounts_winning_selection_colors(lazy_client):
+    client, _ = lazy_client
+    cleared = operation("preferences", "selectionColors", timestamp=200, value={"selectionColors": []})
+    push(client, cleared, operation("preferences", "selectionColors", value={"selectionColors": ["#202124"]}))
+    palette = get_json(client, BOOTSTRAP)["selectionColorsOp"]
+    assert palette["opId"] == cleared["opId"]
+    assert palette["value"]["id"] == cleared["value"]["id"]
+    assert palette["value"]["selectionColors"] == cleared["value"]["selectionColors"]
+    assert "selectionColorsOp" not in get_json(client, BOOTSTRAP, headers=OTHER)
+
+
 def test_bootstrap_returns_active_metadata_and_tombstone_versions(lazy_client):
     client, _ = lazy_client
     active = {

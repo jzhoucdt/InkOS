@@ -1,9 +1,20 @@
 import { FolderInput } from 'lucide-react';
-import { useRef } from 'react';
+import { useRef, type RefObject } from 'react';
 import { LiquidPillButton } from '../ui/glass/LiquidPillButton';
 import { extractFolderFiles, type FolderDropExtraction } from '../utils/folderDropImport';
 
 export type ImportFolders = (extraction: Promise<FolderDropExtraction>, groupId?: string | null) => Promise<void>;
+
+export function FolderImportInput({ input, onImport }: { input: RefObject<HTMLInputElement | null>; onImport: ImportFolders }) {
+  return <input type="file" multiple hidden ref={(element) => {
+    input.current = element;
+    element?.setAttribute('webkitdirectory', '');
+  }} onChange={({ currentTarget }) => {
+    const files = Array.from(currentTarget.files ?? []);
+    currentTarget.value = '';
+    if (files.length) void onImport(Promise.resolve(extractFolderFiles(files)));
+  }} />;
+}
 
 export function FolderImportPicker({ onImport, className }: { onImport: ImportFolders; className?: string }) {
   const input = useRef<HTMLInputElement>(null);
@@ -15,13 +26,6 @@ export function FolderImportPicker({ onImport, className }: { onImport: ImportFo
     ) : (
       <button className={className} type="button" onClick={openPicker}>{label}</button>
     )}
-    <input type="file" multiple hidden ref={(element) => {
-      input.current = element;
-      element?.setAttribute('webkitdirectory', '');
-    }} onChange={({ currentTarget }) => {
-      const files = Array.from(currentTarget.files ?? []);
-      currentTarget.value = '';
-      if (files.length) void onImport(Promise.resolve(extractFolderFiles(files)));
-    }} />
+    <FolderImportInput input={input} onImport={onImport} />
   </>;
 }

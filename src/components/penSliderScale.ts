@@ -103,7 +103,7 @@ function mixedProgressToValue(progress: number): number {
 }
 
 // ── Configuration per brush type/attribute ──────────────────────────────────
-const FINE_PEN_KINDS: readonly BrushKind[] = ['gel', 'fountain', 'pencil', 'engineering', 'neon'];
+const FINE_PEN_KINDS: readonly BrushKind[] = ['gel', 'fountain', 'ballpoint', 'pencil', 'engineering', 'neon'];
 
 export function attributeConfig(attribute: ScrubAttribute, kind: BrushKind | null): AttributeConfig {
   if (attribute === 'size') {

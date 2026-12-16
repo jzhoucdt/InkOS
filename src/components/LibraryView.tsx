@@ -3,7 +3,7 @@ import {
 import {
   AlertCircle, ArrowDownToLine, ArrowRight, ArrowUp, BookOpen, Check, CheckSquare, CircleHelp, Clock, CloudDownload, Copy, Download,
   FilePlus2, FileText, Folder as FolderIcon, FolderInput, FolderPlus, Hash, LayoutGrid, Layers, Link2, List, Moon, MoreHorizontal,
-  Pencil, Pin, Plus, RotateCcw, Search, Settings, Sparkles, Star, Sun, Tag, Trash2, X, Zap, type LucideIcon,
+  Pencil, Pin, Plus, RotateCcw, Search, Settings, Sparkles, Star, Sun, Tag, Trash2, X, type LucideIcon,
 } from 'lucide-react';
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ComponentProps, type DragEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
@@ -361,6 +361,23 @@ function DocumentCover({ doc }: { doc: InkDocument }) {
   </svg>;
 }
 
+function FolderPreview({ covers, folders }: { covers: InkDocument[]; folders: Folder[] }) {
+  if (!covers.length && !folders.length) {
+    return <span className="lib-folder-preview is-empty" aria-hidden="true">
+      <FolderIcon size={40} strokeWidth={1.25} fill="currentColor" fillOpacity={0.14} />
+    </span>;
+  }
+  const tiles = [
+    ...covers.map((doc) => <DocumentCover key={doc.id} doc={doc} />),
+    ...folders.slice(0, 4 - covers.length).map((folder) =>
+      <FolderIcon key={folder.id} size={22} strokeWidth={1.5} color={folderColor(folder.id)} />),
+  ];
+  return <span className="lib-folder-preview" aria-hidden="true">
+    {Array.from({ length: 4 }, (_, index) =>
+      <span key={index} className="lib-folder-preview-tile">{tiles[index]}</span>)}
+  </span>;
+}
+
 interface MenuItem { label: string; icon: LucideIcon; run(): void; danger?: boolean; disabled?: boolean }
 
 function CardMenu({ label, items }: { label: string; items: MenuItem[] }) {
@@ -493,9 +510,7 @@ function DocumentCard({ doc, view, selecting, selected, syncEnabled, cloudOnly, 
       style={{ width: `${uploadProgress.percent}%` }} />
   </span>;
   const uploadLabel = uploadProgress && <span className="inline-flex shrink-0 items-center gap-1">
-    {uploadProgress.channel === 'p2p'
-      ? <><Zap className="h-[11px] w-[11px] text-[var(--accent)]" aria-hidden="true" strokeWidth={1.5} />P2P</>
-      : <><ArrowUp className="h-[11px] w-[11px] text-[var(--accent)]" aria-hidden="true" strokeWidth={1.5} />上传中</>}
+    <ArrowUp className="h-[11px] w-[11px] text-[var(--accent)]" aria-hidden="true" strokeWidth={1.5} />上传中
     <span className="font-mono-tabular">{uploadPercent}%</span>
   </span>;
   const cloudBadge = cloudOnly && <span title="打开时从云端下载" className="absolute right-2 bottom-2 inline-flex items-center gap-1 rounded-[5px] bg-[var(--ink-surface)] px-1.5 py-0.5 text-[10px] font-medium whitespace-nowrap text-[var(--ink-text-secondary)] shadow-xs">
@@ -1133,19 +1148,20 @@ export function LibraryView({ filter, onFilter, onOpen, onExport, onSync, onCanc
                 <h2 className="lib-child-folders-heading">子文件夹</h2>
                 <div className={`lib-grid lib-folder-grid${view === 'list' ? ' is-list' : ''}`}>
                   {childFolders.map((folder) => {
-                    const directDocuments = live.filter((doc) => doc.folderId === folder.id).length;
-                    const nestedFolders = folders.filter((child) => child.parentId === folder.id).length;
+                    const directDocuments = folderDocuments.filter((doc) => doc.folderId === folder.id);
+                    const covers = directDocuments.slice(0, 4).map((doc) => summaries.get(doc.id)!.cover);
+                    const nestedFolders = folders.filter((child) => child.parentId === folder.id);
                     return <button key={folder.id} type="button" data-folder-context-trigger className="lib-folder-card"
+                      style={{ color: folderColor(folder.id) }}
                       aria-label={`打开文件夹 ${folder.name}`} title={folder.name}
                       onClick={() => switchFilter({ kind: 'folder', value: folder.id })}
                       onContextMenu={(event) => handleFolderContextMenu(event, folder)}
                       onKeyDown={(event) => handleFolderContextKeyDown(event, folder)}>
-                      <span className="lib-folder-card-icon" style={{ color: folderColor(folder.id) }} aria-hidden="true">
-                        <FolderIcon className="h-5 w-5" strokeWidth={1.5} />
-                      </span>
+                      <FolderPreview covers={covers} folders={nestedFolders} />
+                      <FolderIcon size={16} strokeWidth={1.5} aria-hidden="true" />
                       <span className="lib-folder-card-copy">
                         <span className="lib-folder-card-title">{folder.name}</span>
-                        <span className="lib-folder-card-meta">{nestedFolders ? `${nestedFolders} 个子文件夹 · ` : ''}{directDocuments} 份文档</span>
+                        <span className="lib-folder-card-meta">{nestedFolders.length ? `${nestedFolders.length} 个子文件夹 · ` : ''}{directDocuments.length} 份文档</span>
                       </span>
                       <ArrowRight className="lib-folder-card-arrow" size={15} strokeWidth={1.5} aria-hidden="true" />
                     </button>;

@@ -11,7 +11,7 @@ import { useSpatialLinkContext } from '../components/spatialLinkContext';
 import { convertDocx, DOCX_PAGE_HEIGHT, DOCX_PAGE_WIDTH, type ConvertedDocx } from '../engine/docxConverter';
 import type { PdfSource } from '../pdf/PdfWorkspace';
 import { effectiveMarginPx } from '../pdf/margin';
-import { createReadingPositionWriter, readingOffsetRatio, restoreReadingScrollTop } from '../pdf/readingPosition';
+import { createReadingPositionWriter, readingFocusPosition, readingOffsetRatio, restoreReadingScrollTop } from '../pdf/readingPosition';
 import { pageRenderWindow } from '../pdf/pageRenderWindow';
 import { useCollabStore } from '../store/collabStore';
 import { selectDocumentLayers, useInkStore } from '../store/useInkStore';
@@ -134,6 +134,7 @@ function DocxDocumentViewport({ source, document, zoom, setZoom, registerFit, re
   const [cameraMemory] = useState(createScratchpadCameraMemory);
   const publishedScroll = useRef<Pick<ReadingState, 'page' | 'scrollY' | 'cameraX' | 'offsetRatio'> | undefined>(undefined);
   const [visible, setVisible] = useState({ top: 0, left: 0, height: 0, page: readingState?.page ?? 1 });
+  const initialJump = useRef(jump?.nonce);
   const initialPosition = useRef(readingState);
   const restored = useRef(false);
   const anchor = useRef<{ x: number; y: number } | null>(null);
@@ -165,7 +166,7 @@ function DocxDocumentViewport({ source, document, zoom, setZoom, registerFit, re
     }
     const frameTop = pageGap + (page - 1) * rendered.current.step;
     const position = { page, offsetRatio: readingOffsetRatio(top, { top: frameTop, height: rendered.current.height }),
-      scrollY: top, cameraX: left };
+      scrollY: top, cameraX: left, cameraY: top - frameTop };
     const previous = publishedScroll.current;
     if (previous?.page !== page) callbacks.current.onPageChange?.(page);
     if (previous?.page === position.page && previous.scrollY === position.scrollY && previous.cameraX === position.cameraX &&
@@ -213,13 +214,15 @@ function DocxDocumentViewport({ source, document, zoom, setZoom, registerFit, re
     if (isPanning.current) { updateScroll(); return; }
     if (!restored.current) {
       restored.current = true;
+      if (initialJump.current !== undefined) return;
       const saved = initialPosition.current;
       if (saved) {
-        const frameTop = pageGap + (saved.page - 1) * view.step;
-        element.scrollTop = saved.offsetRatio === undefined ? saved.scrollY : restoreReadingScrollTop(saved,
+        const page = Math.max(1, Math.min(count, saved.page));
+        const frameTop = pageGap + (page - 1) * view.step;
+        element.scrollTop = saved.offsetRatio === undefined || (saved.offsetRatio === 0 && saved.cameraY === 0) ? saved.scrollY : restoreReadingScrollTop(saved,
           { top: frameTop, height: view.height });
         element.scrollLeft = saved.cameraX;
-        updateScroll(Math.max(1, Math.min(count, saved.page)));
+        updateScroll(page);
         return;
       }
     } else if (old !== view) {
@@ -262,15 +265,21 @@ function DocxDocumentViewport({ source, document, zoom, setZoom, registerFit, re
       return;
     }
     const page = Math.max(1, Math.min(count, jump.page));
-    const top = pageGap / 2 + rendered.current.step * (page - 1) + (jump.bbox
-      ? (jump.bbox.minY + jump.bbox.maxY) * rendered.current.zoom / 2 - element.clientHeight / 2 : 0);
-    const behavior = jump.bbox && !window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'smooth' : 'instant';
-    element.scrollTo({ top: Math.max(0, top), behavior });
+    const current = rendered.current;
+    const top = pageGap + current.step * (page - 1);
+    const position = jump.bbox ? readingFocusPosition(jump.bbox, { top, width: current.width }, element,
+      current.width + sideInset * 2, current.margin, current.zoom) : { top: top - pageGap / 2, left: element.scrollLeft };
+    if (initialJump.current !== jump.nonce && jump.bbox && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      element.scrollTo({ ...position, behavior: 'smooth' });
+    } else {
+      element.scrollLeft = position.left;
+      element.scrollTop = position.top;
+    }
     useInkStore.getState().clearPdfJumpRequest(jump.nonce);
     updateScroll(page);
   }, [count, jump, updateScroll]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const element = pane.current;
     if (!element) return;
     const flushReading = () => {
@@ -282,6 +291,7 @@ function DocxDocumentViewport({ source, document, zoom, setZoom, registerFit, re
       readingWriter.current?.flush();
     };
     window.addEventListener('blur', flushReading);
+    window.addEventListener('pagehide', flushReading);
     const observer = new ResizeObserver(scheduleUpdate);
     observer.observe(element);
     function wheel(event: WheelEvent) {
@@ -298,6 +308,7 @@ function DocxDocumentViewport({ source, document, zoom, setZoom, registerFit, re
     element.addEventListener('wheel', wheel, { passive: false });
     return () => {
       window.removeEventListener('blur', flushReading);
+      window.removeEventListener('pagehide', flushReading);
       flushReading();
       element.removeEventListener('wheel', wheel);
       observer.disconnect();

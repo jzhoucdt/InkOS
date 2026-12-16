@@ -115,6 +115,42 @@ describe('cloud sync', () => {
     await inkDb.delete();
   });
 
+  it('syncs selection colors from one device to another and keeps an incremental clear over stale replays', async () => {
+    const server = api();
+    const colors = ['#336699', '#A34239'];
+    useInkStore.getState().setSelectionColors(colors);
+    await useInkStore.getState().flushPersistence();
+    await syncWorkspace(config);
+    const palette = server.pushed.find(({ collection }) => collection === 'preferences')!;
+    expect(palette.value).toEqual({ id: 'selectionColors', selectionColors: colors });
+
+    await inkDb.delete();
+    await inkDb.open();
+    useInkStore.setState(useInkStore.getInitialState(), true);
+    await inkDb.kv.put({ key: 'settings', value: { zenMode: true } });
+    await useInkStore.getState().hydrateFromDb();
+    const fallback = server.fetchMock.getMockImplementation()!;
+    server.fetchMock.mockImplementation(async (input, init) => {
+      if (new URL(input).pathname === '/api/sync/bootstrap-metadata') {
+        return Response.json({ cursor: 1, documents: [], folders: [], toolPresets: [], sessionState: null, selectionColorsOp: palette });
+      }
+      return fallback(input, init);
+    });
+    await syncWorkspace(config);
+    expect(useInkStore.getState().selectionColors).toEqual(colors);
+    const clear = createSyncOperation('preferences', 'selectionColors', 'selectionColors',
+      { id: 'selectionColors', selectionColors: [], zenMode: false }, palette.timestamp + 1);
+    server.remote(clear);
+    await syncWorkspace(config);
+    expect(useInkStore.getState().selectionColors).toEqual([]);
+    server.remote(palette);
+    await syncWorkspace(config);
+    expect(useInkStore.getState().selectionColors).toEqual([]);
+    expect(await inkDb.kv.get('settings')).toMatchObject({ value: { selectionColors: [], zenMode: true } });
+    expect(server.pushed.filter(({ collection }) => collection === 'preferences')).toEqual([palette]);
+    useInkStore.setState(useInkStore.getInitialState(), true);
+  });
+
   it('reads at most two workspace blobs while overlapping uploads are in progress', async () => {
     const entries = await Promise.all(['First paper', 'Second paper', 'Third paper'].map(async (title, index) => {
       const blob = new Blob([title], { type: 'application/pdf' });
@@ -481,7 +517,7 @@ describe('cloud sync', () => {
       .mockResolvedValueOnce(Response.json({ direct: false })).mockResolvedValueOnce(new Response('corrupted'))
       .mockResolvedValueOnce(Response.json({ direct: false })).mockResolvedValueOnce(fallback);
     vi.stubGlobal('fetch', fetchMock);
-    await expect(downloadDocumentBlob(config, hash)).rejects.toThrow('SHA-256');
+    await expect(downloadDocumentBlob(config, hash)).rejects.toThrow('文件校验失败');
     expect(await inkDb.blobs.get(hash)).toBeUndefined();
     const onProgress = vi.fn();
     expect(await downloadDocumentBlob(config, hash, onProgress)).toBe(source);

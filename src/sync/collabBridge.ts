@@ -12,7 +12,7 @@ import type { CanvasTargetId, InkDocument, SpatialLink, Stroke } from '../types/
 import { CollabHttpError, CollabRoomClient, fetchShareBootstrap, getWorkspaceShare,
   type ShareBootstrap, type ShareSummary } from './collabClient';
 import { invalidateShareToken, readShareToken } from './collabShareLink';
-import { bindRoomP2PTransfer, confirmRoomBlobHashes } from './roomP2pTransfer';
+import { bindRoomBlobCache, confirmRoomBlobHashes } from './roomBlobCache';
 import { documentIdForTarget, type RemoteOperation, type SyncConfig, type SyncOperation, type SyncVersion } from './syncClient';
 import { applyRoomOperation, assertWorkspaceSyncAccount, isNewer, isSyncPullCatchingUp, isWorkspaceSyncActive, needsSyncReplay,
   onSyncPullFinished, ownerRoomVersionScope, prepareOwnerRoomOperation, retainRoomNavigation } from './workspaceSync';
@@ -654,8 +654,7 @@ export function mountOwnerCollabRoom(config: SyncConfig, initialShare: ShareSumm
     const cachedToken = readShareToken(share.id);
     const client = new CollabRoomClient({ ...config, mode: 'owner', shareId: share.id, nickname });
     const detach = bindCollabRoom(client, config.serverUrl, { mode: 'owner', share });
-    const stopTransfers = bindRoomP2PTransfer(client, { db, workspaceId, listAllowedBlobHashes: () => workspaceBlobHashes(db, workspaceId),
-      iceServers: useInkStore.getState().workspaceSettings.iceServers });
+    const stopCache = bindRoomBlobCache(client, { db, workspaceId, listAllowedBlobHashes: () => workspaceBlobHashes(db, workspaceId) });
     const bridge = bindOperationBridge(client, db, workspaceId, ownerRoomVersionScope(config), config);
     const unsubscribe = client.on('status', ({ status, reason }) => {
       if (status !== 'closed' || reason === 'unauthorized') return;
@@ -669,7 +668,7 @@ export function mountOwnerCollabRoom(config: SyncConfig, initialShare: ShareSumm
         }
       }).catch(() => undefined);
     });
-    unmount = () => { unsubscribe(); stopTransfers(); detach(); void bridge.stop(); };
+    unmount = () => { unsubscribe(); stopCache(); detach(); void bridge.stop(); };
     client.connect();
   }
   connect(initialShare);
@@ -716,7 +715,7 @@ export function prepareGuestCollabRoom(options: GuestRoomOptions & { onSnapshotR
     const client = new CollabRoomClient({ mode: 'guest', serverUrl, token, sessionToken, nickname, cursor: bootstrap.cursor });
     let unpin: (() => void) | undefined;
     let detach: (() => void) | undefined;
-    let stopTransfers: (() => void) | undefined;
+    let stopCache: (() => void) | undefined;
     let bridge: ReturnType<typeof bindOperationBridge> | undefined;
     let disposal: Promise<void> | undefined;
     const lifetime = new AbortController();
@@ -724,7 +723,7 @@ export function prepareGuestCollabRoom(options: GuestRoomOptions & { onSnapshotR
       lifetime.abort();
       signal?.removeEventListener('abort', release);
       window.removeEventListener('pagehide', pageHidden);
-      stopTransfers?.();
+      stopCache?.();
       await bridge?.stop();
       if (detach) {
         await store.getState().flushPersistence().catch(() => undefined);
@@ -745,7 +744,7 @@ export function prepareGuestCollabRoom(options: GuestRoomOptions & { onSnapshotR
       const { workspace } = bootstrap;
       detach = bindCollabRoom(client, serverUrl, { mode: 'guest', share: bootstrap.share, token, sessionToken,
         participants: bootstrap.participants });
-      stopTransfers = bindRoomP2PTransfer(client, { db, workspaceId: workspace.id,
+      stopCache = bindRoomBlobCache(client, { db, workspaceId: workspace.id,
         listAllowedBlobHashes: () => workspaceBlobHashes(db, workspace.id) });
       confirmRoomBlobHashes(workspace.id, bootstrap.blobHashes);
       store.setState({

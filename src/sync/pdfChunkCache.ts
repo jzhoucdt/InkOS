@@ -1,7 +1,7 @@
 import type { BlobChunk, InkOSDB } from '../db/inkDb';
 import { RANGE_CHUNK_SIZE as CHUNK } from './transferConstants';
 import type { BlobDownloadProgress } from './syncClient';
-import { sha256Matches } from './p2pTransfer';
+import { sha256Bytes } from '../utils/folderDropImport';
 
 export const PDF_CACHE_LIMIT = 500 * 1024 * 1024;
 const EXPORT_BLOCK = 4 * 1024 * 1024;
@@ -126,9 +126,9 @@ export async function assemblePdf(db: InkOSDB, hash: string, length: number, fet
     throw error;
   }
   signal?.throwIfAborted();
-  if (!await sha256Matches(result, hash)) {
+  if (await sha256Bytes(result.buffer) !== hash) {
     await chunksFor(db, hash).delete();
-    throw new Error('PDF 文件的 SHA-256 校验失败');
+    throw new Error('PDF 文件校验失败，请重新下载');
   }
   return new Blob([result], { type: 'application/pdf' });
 }

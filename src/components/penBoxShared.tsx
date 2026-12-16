@@ -18,10 +18,10 @@ import {
 } from './usePenBoxController';
 
 export type PenKind = Exclude<BrushKind, 'eraser'>;
-export const brushIcons: Record<PenKind, LucideIcon> = { gel: Pen, fountain: Feather, pencil: Pencil, highlighter: Highlighter, engineering: ArrowUpRight, neon: Sparkles };
-export const brushLabels: Record<PenKind, string> = { gel: '签字笔', fountain: '钢笔', pencil: '铅笔', highlighter: '荧光笔', engineering: '工程笔', neon: '霓虹发光笔' };
-export const brushShort: Record<PenKind, string> = { gel: '签字', fountain: '钢笔', pencil: '铅笔', highlighter: '荧光', engineering: '工程', neon: '霓虹' };
-export const penKinds = Object.keys(brushIcons) as PenKind[];
+export const brushIcons: Record<PenKind, LucideIcon> = { gel: Pen, fountain: Feather, ballpoint: Pen, pencil: Pencil, highlighter: Highlighter, engineering: ArrowUpRight, neon: Sparkles };
+export const brushLabels: Record<PenKind, string> = { gel: '签字笔', fountain: '钢笔', ballpoint: '圆珠笔', pencil: '铅笔', highlighter: '荧光笔', engineering: '工程笔', neon: '霓虹发光笔' };
+export const brushShort: Record<PenKind, string> = { gel: '签字', fountain: '钢笔', ballpoint: '圆珠', pencil: '铅笔', highlighter: '荧光', engineering: '工程', neon: '霓虹' };
+export const penKinds: PenKind[] = ['gel', 'fountain', 'pencil', 'highlighter', 'engineering', 'neon'];
 export const engineeringModes: [EngineeringSubMode, string][] = [['dashed', '虚线'], ['dotted', '点线'], ['arrow', '箭头']];
 const pressurePresets = [['轻柔', 0.7], ['线性', 1], ['硬朗', 1.5]] as const;
 const neonSwatches = ['#00A8FF', '#10E860', '#FF2A9D', '#FF6B00', '#A855F7', '#FFE600'];

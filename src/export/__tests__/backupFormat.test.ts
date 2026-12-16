@@ -56,6 +56,21 @@ it('preserves a document reference on a workspace canvas through backup and SVG 
   expect(svg).toContain('height="80" preserveAspectRatio="xMidYMid meet"');
 });
 
+it('reserves three digits for exported clip badges and expands for longer page numbers', () => {
+  function badgeWidth(page: number) {
+    const content: InkSelection = { ...emptySelection, clips: [{
+      id: 'clip', targetId: 'workspace-canvas:source:appendix', sourceDocId: 'source', sourcePage: page,
+      sourceRect: { minX: 0, minY: 0, maxX: 160, maxY: 60 }, imageDataUrl: 'data:image/png;base64,AAAA',
+      x: 0, y: 0, width: 160, height: 60, createdAt: 1,
+    }] };
+    const svg = generateSvg(content, computeContentBounds(content)!);
+    expect(svg).toContain(`>P.${page}</text>`);
+    return Number(svg.match(/<rect x="5" y="5" width="(\d+)"/)?.[1]);
+  }
+  expect(badgeWidth(99)).toEqual(badgeWidth(144));
+  expect(badgeWidth(1000)).toBeGreaterThan(badgeWidth(144));
+});
+
 it('preserves a page frame reference and exports its geometry when its source is unavailable', async () => {
   const frame: CanvasPageFrame & { imageDataUrl: string } = {
     id: 'frame', targetId: 'workspace-canvas:source:appendix', docId: 'linked&source', page: 3,

@@ -68,8 +68,7 @@ async function openSource(options: FrameSource, signal: AbortSignal, update: Lis
       : { serverUrl: settings.serverUrl, authToken: settings.authToken, accountId: settings.accountId };
     const { openPdfSourceWithWaterfall } = await import('../sync/pdfBlobSource');
     signal.throwIfAborted();
-    const source = await openPdfSourceWithWaterfall(sync, { ...options, p2pEnabled: settings.p2pEnabled,
-      iceServers: settings.iceServers, signal });
+    const source = await openPdfSourceWithWaterfall(sync, { ...options, signal });
     if (source.mode === 'bytes') {
       update({ pdf: await open(source.bytes) });
       return;

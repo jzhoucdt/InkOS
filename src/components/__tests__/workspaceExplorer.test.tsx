@@ -10,12 +10,13 @@ import {
   createWorkspaceGroup, deleteWorkspaceGroup, flushLibrary, moveWorkspaceResourceToGroup, newDocument, openResourceInDropZone,
   renameWorkspaceGroup, toggleWorkspaceGroupCollapsed,
 } from '../../store/library';
-import { useInkStore } from '../../store/useInkStore';
+import { MIN_WORKSPACE_SIDEBAR_WIDTH, useInkStore } from '../../store/useInkStore';
 import {
   createNamedCanvasResource, getVisiblePanes, getWorkspaceGroupResources, resolveStudyWorkspace,
   type WorkspaceDropZone,
 } from '../../store/workspaceModel';
 import { bindWorkspaceSidebarShortcut, readWorkspaceResourceDrag, WORKSPACE_RESOURCE_MIME, WorkspaceExplorer } from '../WorkspaceExplorer';
+import explorerStyles from '../workspaceExplorer.css?raw';
 
 const workspaceId = 'explorer-test';
 const study = newDocument('board', 'Studio', workspaceId);
@@ -84,6 +85,85 @@ describe('Workspace Explorer', () => {
     useInkStore.setState({ workspaceSidebarOpen: true, workspaceSidebarWidth: 244, hydrated: false });
     await useInkStore.getState().hydrateFromDb();
     expect(useInkStore.getState()).toMatchObject({ workspaceSidebarOpen: false, workspaceSidebarWidth: 340 });
+  });
+
+  it('places 画布, 块文档 and an icon-only plus beside the title at minimum sidebar width', async () => {
+    useInkStore.setState({ workspaceSidebarWidth: MIN_WORKSPACE_SIDEBAR_WIDTH });
+    await act(() => root.render(<><style>{explorerStyles}</style>
+      <WorkspaceExplorer workspaceId={workspaceId} config={config} documents={[workspace]} /></>));
+    const header = container.querySelector('.workspace-explorer-header')!;
+    expect(header.parentElement?.style.width).toBe(`${MIN_WORKSPACE_SIDEBAR_WIDTH}px`);
+    expect(getComputedStyle(header).display).toBe('grid');
+    expect(getComputedStyle(header).gridTemplateColumns).toBe('minmax(0, 1fr) auto auto 28px');
+    expect(Array.from(header.children, (child) => child.textContent)).toEqual(['工作区资料', '画布', '块文档', '']);
+    const buttons = header.querySelectorAll('button');
+    expect(buttons).toHaveLength(3);
+    const [canvas, block, plus] = buttons;
+    expect(plus.querySelectorAll('svg')).toHaveLength(1);
+    expect(plus.querySelector('svg.lucide-plus')).not.toBeNull();
+    expect(plus.getAttribute('aria-haspopup')).toBe('menu');
+    await act(() => canvas.click());
+    expect(container.querySelector<HTMLInputElement>('[aria-label="画布名称"]')?.value).toBe('全局画布');
+    await act(() => { document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
+    await act(() => block.click());
+    expect(container.querySelector<HTMLInputElement>('[aria-label="块文档名称"]')?.value).toBe('块文档');
+    expect(header.querySelector('[role="menu"]')).toBeNull();
+  });
+
+  it('lists only the four ordered plus actions, skips disabled imports and focuses the inline editor', async () => {
+    await act(() => root.render(<WorkspaceExplorer workspaceId={workspaceId} config={config} documents={[workspace]} />));
+    const header = container.querySelector('.workspace-explorer-header')!;
+    const trigger = header.querySelector<HTMLButtonElement>('[aria-haspopup="menu"]')!;
+    const item = (label: string) => header.querySelector<HTMLButtonElement>(`[role="menuitem"][aria-label="${label}"]`)!;
+    const press = (key: string) => act(() => {
+      document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+    });
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+    trigger.focus();
+    await press('ArrowDown');
+    expect(header.querySelector('[role="menu"]')?.id).toBe(trigger.getAttribute('aria-controls'));
+    expect(Array.from(header.querySelectorAll('[role="menuitem"]'), (button) => button.textContent))
+      .toEqual(['浏览器', '分组', '导入资料', '导入文件夹']);
+    expect(item('导入资料').disabled).toBe(true);
+    expect(item('导入文件夹').disabled).toBe(true);
+    expect(document.activeElement).toBe(item('浏览器'));
+    await press('ArrowDown');
+    expect(document.activeElement).toBe(item('分组'));
+    await press('ArrowDown');
+    expect(document.activeElement).toBe(item('浏览器'));
+    await press('ArrowUp');
+    expect(document.activeElement).toBe(item('分组'));
+    await press('Escape');
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+    expect(document.activeElement).toBe(trigger);
+    await act(() => trigger.click());
+    await act(() => item('分组').click());
+    expect(header.querySelector('[role="menu"]')).toBeNull();
+    expect(document.activeElement?.getAttribute('aria-label')).toBe('分组名称');
+  });
+
+  it('dismisses the menu on outside press, attachment, sidebar close or loss of edit access', async () => {
+    const attach = vi.fn();
+    const render = (readOnly: boolean) => act(() => root.render(<WorkspaceExplorer workspaceId={workspaceId}
+      config={config} documents={[workspace]} onAttach={attach} readOnly={readOnly} />));
+    await render(false);
+    const trigger = () => container.querySelector<HTMLButtonElement>('.workspace-explorer-header [aria-haspopup="menu"]')!;
+    const menu = () => container.querySelector('.workspace-explorer-header [role="menu"]');
+    await act(() => trigger().click());
+    await act(() => { document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })); });
+    expect(menu()).toBeNull();
+    await act(() => trigger().click());
+    await act(async () => menu()!.querySelector<HTMLButtonElement>('[aria-label="导入资料"]')!.click());
+    expect(attach).toHaveBeenCalledOnce();
+    expect(menu()).toBeNull();
+    await act(() => trigger().click());
+    await act(() => useInkStore.setState({ workspaceSidebarOpen: false }));
+    await act(() => useInkStore.setState({ workspaceSidebarOpen: true }));
+    expect(menu()).toBeNull();
+    await act(() => trigger().click());
+    await render(true);
+    expect(menu()).toBeNull();
+    expect(container.querySelector('.workspace-explorer-header button')).toBeNull();
   });
 
   it('keeps the closed sidebar inert and synchronizes the workspace through resize and unmount', async () => {

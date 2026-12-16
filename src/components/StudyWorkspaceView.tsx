@@ -27,7 +27,6 @@ import { restoreWorkspaceSnapshot, SnapshotRestoreError, SnapshotRestoreRefreshE
 import { resolveBoardPaper, resolveScratchpadPaper, selectDocumentLayers, useInkStore } from '../store/useInkStore';
 import { setCurrentReaderPage } from '../store/focusedContext';
 import { readCanvasCamera, saveCanvasCamera } from '../store/canvasCameraStore';
-import { p2pTransferManager, sha256Matches } from '../sync/p2pTransfer';
 import { applyRemoteSessionState } from '../sync/sessionHandoff';
 import { multiWindowSync } from '../sync/multiWindowSync';
 import { registerWorkspacePreview, WorkspaceSyncContext, WorkspaceSyncStateMachine } from '../sync/workspaceSyncUiState';
@@ -50,7 +49,7 @@ import { DockViewport } from './DockViewport';
 import { PaperSettingsPopover } from './PaperSettingsPopover';
 import { SpatialLinkContext, type SpatialLinkContextValue } from './spatialLinkContext';
 import { TimeMachineDrawer, TimeMachineRestoreFeedback, type TimeMachineRestoreStatus } from './TimeMachineDrawer';
-import { captureFolderDrop, extractFolderDrop } from '../utils/folderDropImport';
+import { captureFolderDrop, extractFolderDrop, sha256Bytes } from '../utils/folderDropImport';
 import { composeWorkspaceCover, createWorkspaceCoverTriggers } from '../export/workspaceCover';
 import type { ImportFolders } from './FolderImportPicker';
 import { hasWorkspaceFileDrag, WorkspaceExplorer } from './WorkspaceExplorer';
@@ -246,15 +245,15 @@ const CanvasPaneContent = memo(function CanvasPaneContent({ workspaceId, targetI
   const baseVisible = useInkStore((state) => selectDocumentLayers(state, owner?.id ?? workspaceId)
     .some((layer) => layer.id === 'base' && layer.visible));
   const rootBoard = targetId === `board:${owner?.id}`;
-  const [camera] = useState(() => readCanvasCamera(targetId, owner));
-  const persistCamera = useCallback((next: typeof camera) => saveCanvasCamera(targetId, next), [targetId]);
+  const [camera] = useState(() => readCanvasCamera(targetId, owner, paneId));
+  const persistCamera = useCallback((next: typeof camera) => saveCanvasCamera(targetId, next, paneId), [paneId, targetId]);
   return <StudyPaneSurface isFocused={isFocused} onPointerDown={onFocus}>
     <InkCanvas targetId={targetId} paper={baseVisible ? paperOverride ?? paper : undefined}
       artboard={artboard ?? (rootBoard ? owner?.artboard : undefined)}
       readOnly={readOnly} paneId={paneId} collabFocused={isFocused}
-      onClipSource={onClipSource} zoom={scratch ? 1 : camera.zoom}
-      initialOrigin={scratch ? undefined : camera}
-      onCameraChange={!readOnly && !scratch ? persistCamera : undefined}
+      onClipSource={onClipSource} zoom={camera.zoom}
+      initialOrigin={camera}
+      onCameraChange={!readOnly ? persistCamera : undefined}
       onZoomChange={isFocused ? onCanvasZoom : undefined} />
   </StudyPaneSurface>;
 });
@@ -607,7 +606,6 @@ export const StudyWorkspaceView = memo(function StudyWorkspaceView({ doc: rootDo
         updateBlob(docId, { source: null, loading: true, downloading: true });
         const sync = shareHeaders ? { serverUrl: roomServer, shareHeaders }
           : { serverUrl: settings.serverUrl, authToken: settings.authToken, accountId: settings.accountId };
-        const p2pEnabled = settings.p2pEnabled !== false;
         let foreground = true;
         const onProgress = (progress: BlobDownloadProgress) => {
           if (foreground && !signal.aborted) updateBlob(docId, { source: null, loading: true, downloading: true, progress });
@@ -615,7 +613,7 @@ export const StudyWorkspaceView = memo(function StudyWorkspaceView({ doc: rootDo
         if (resource.kind === 'pdf') {
           const { openPdfSourceWithWaterfall } = await import('../sync/pdfBlobSource');
           const pdf = await openPdfSourceWithWaterfall(sync, { docId, workspaceId: doc.id, name: source.name, sha256: hash,
-            p2pEnabled, iceServers: settings.iceServers, onProgress, signal });
+            onProgress, signal });
           signal.throwIfAborted();
           foreground = false;
           if (pdf.mode === 'range') {
@@ -626,41 +624,27 @@ export const StudyWorkspaceView = memo(function StudyWorkspaceView({ doc: rootDo
           return;
         }
         if (shareHeaders) {
-          const { fetchBlobFromRoom, getRoomBlobCache } = await import('../sync/roomP2pTransfer');
-          const cache = getRoomBlobCache(hash, docId, doc.id);
-          let bytes: Uint8Array | null = p2pEnabled && cache ? await fetchBlobFromRoom({
-            sha256: hash, name: source.name, documentId: docId, workspaceId: doc.id, iceServers: settings.iceServers, onProgress, signal,
-          }) : null;
-          signal.throwIfAborted();
-          if (!bytes) {
-            const remote = await createSyncClient(sync).downloadBlob(hash, onProgress, {
-              signal: cache ? AbortSignal.any([cache.signal, signal]) : signal,
-            });
-            const downloaded = new Uint8Array(await remote.arrayBuffer());
-            signal.throwIfAborted();
-            if (cache) {
-              if (!await sha256Matches(downloaded, hash)) throw new Error('同步源文件的 SHA-256 校验失败');
-              cache.signal.throwIfAborted();
-              await cache.write(remote).catch(() => undefined);
-              cache.markSource('direct', source.name);
-            }
-            bytes = downloaded;
+          const { getRoomBlobCache } = await import('../sync/roomBlobCache');
+          const cache = await getRoomBlobCache(hash, docId, doc.id);
+          const downloadSignal = cache ? AbortSignal.any([cache.signal, signal]) : signal;
+          downloadSignal.throwIfAborted();
+          const remote = await createSyncClient(sync).downloadBlob(hash, onProgress, { signal: downloadSignal });
+          const bytes = new Uint8Array(await remote.arrayBuffer());
+          downloadSignal.throwIfAborted();
+          if (cache) {
+            if (await sha256Bytes(bytes.buffer) !== hash) throw new Error('文件校验失败，请重新下载');
+            downloadSignal.throwIfAborted();
+            await cache.write(remote).catch(() => undefined);
+            cache.markSource('direct', source.name);
           }
           signal.throwIfAborted();
           foreground = false;
           updateBlob(docId, { source: { ...source, bytes }, loading: false });
           return;
         }
-        const { assertWorkspaceSyncAccount, downloadDocumentBlob } = await import('../sync/workspaceSync');
-        let bytes: Uint8Array | null = null;
-        if (p2pEnabled) {
-          await assertWorkspaceSyncAccount(sync);
-          bytes = await p2pTransferManager.fetchBlobFromPeer(sync, {
-            sha256: hash, name: source.name, documentId: docId, iceServers: settings.iceServers, onProgress, signal,
-          }).catch(() => null);
-        }
+        const { downloadDocumentBlob } = await import('../sync/workspaceSync');
         signal.throwIfAborted();
-        bytes ??= new Uint8Array(await (await downloadDocumentBlob(sync, hash, onProgress, {
+        const bytes = new Uint8Array(await (await downloadDocumentBlob(sync, hash, onProgress, {
           documentId: docId, name: source.name, signal,
         })).arrayBuffer());
         signal.throwIfAborted();

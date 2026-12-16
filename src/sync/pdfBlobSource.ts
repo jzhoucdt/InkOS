@@ -2,8 +2,8 @@ import { inkDb } from '../db/inkDb';
 import { InkPdfRangeTransport } from '../pdf/inkPdfRangeTransport';
 import { useCollabStore } from '../store/collabStore';
 import { cachedPdfReader } from './pdfChunkCache';
-import { p2pTransferManager, sha256Matches } from './p2pTransfer';
-import { fetchBlobFromRoom, getRoomBlobCache } from './roomP2pTransfer';
+import { sha256Bytes } from '../utils/folderDropImport';
+import { getRoomBlobCache } from './roomBlobCache';
 import { createSyncClient, SyncHttpError, type BlobDownloadProgress, type ShareAuthHeaders, type SyncConfig } from './syncClient';
 import { RANGE_STREAM_THRESHOLD } from './transferConstants';
 import { assertWorkspaceSyncAccount, downloadDocumentBlob } from './workspaceSync';
@@ -15,28 +15,25 @@ export interface OpenPdfSourceOptions {
   workspaceId?: string;
   name: string;
   sha256: string;
-  p2pEnabled?: boolean;
-  iceServers?: RTCIceServer[];
   onProgress?: (progress: BlobDownloadProgress) => void;
   signal?: AbortSignal;
   shareHeaders?: ShareAuthHeaders;
 }
 
 export type PdfBlobSource =
-  | { mode: 'bytes'; bytes: Uint8Array; channel: 'local' | 'p2p' | 'room-p2p' | 'direct' }
+  | { mode: 'bytes'; bytes: Uint8Array; channel: 'local' | 'direct' }
   | { mode: 'range'; rangeTransport: InkPdfRangeTransport; totalLength: number; channel: 'range';
     fallbackDownload: (signal?: AbortSignal) => Promise<Uint8Array> };
 
 export async function openPdfSourceWithWaterfall(sync: SyncConfig, options: OpenPdfSourceOptions): Promise<PdfBlobSource> {
-  const { docId, workspaceId, name, sha256, p2pEnabled, iceServers, onProgress, signal } = options;
+  const { docId, workspaceId, name, sha256, onProgress, signal } = options;
   const config = options.shareHeaders ? { ...sync, shareHeaders: options.shareHeaders } : sync;
   const shared = config.shareHeaders;
   const room = useCollabStore.getState();
   const matchesRoom = shared ? room.mode === 'guest' && shared['X-InkOS-Share-Token'] === room.shareToken &&
     (shared['X-InkOS-Share-Session'] ?? null) === room.shareSessionToken : room.mode === 'owner';
   const roomCache = matchesRoom && config.serverUrl === room.serverUrl
-    ? getRoomBlobCache(sha256, docId, workspaceId) : undefined;
-  const roomOptions = { ...options, workspaceId: workspaceId ?? (roomCache ? room.workspaceId ?? undefined : undefined) };
+    ? await getRoomBlobCache(sha256, docId, workspaceId) : undefined;
   signal?.throwIfAborted();
   const cached = shared ? await roomCache?.read() : (await inkDb.blobs.get(sha256))?.blob;
   if (cached) {
@@ -45,19 +42,6 @@ export async function openPdfSourceWithWaterfall(sync: SyncConfig, options: Open
   }
 
   if (!shared) await assertWorkspaceSyncAccount(config);
-  signal?.throwIfAborted();
-  if (p2pEnabled !== false && (roomCache || !shared)) {
-    try {
-      const request = { sha256, name, documentId: docId, iceServers, onProgress, signal };
-      const bytes = roomCache
-        ? await fetchBlobFromRoom({ ...request, workspaceId: roomOptions.workspaceId })
-        : await p2pTransferManager.fetchBlobFromPeer(config, request);
-      if (bytes) return { mode: 'bytes', bytes, channel: roomCache ? 'room-p2p' : 'p2p' };
-    } catch {
-      // A peer that cannot supply the source leaves the HTTP path available.
-    }
-  }
-
   signal?.throwIfAborted();
   const requestSignal = roomCache && signal ? AbortSignal.any([signal, roomCache.signal]) : roomCache?.signal ?? signal;
   const client = createSyncClient(config);
@@ -77,7 +61,7 @@ export async function openPdfSourceWithWaterfall(sync: SyncConfig, options: Open
       : await downloadDocumentBlob(config, sha256, onProgress, { documentId: docId, name, signal: downloadSignal });
     const bytes = new Uint8Array(await blob.arrayBuffer());
     if (roomCache) {
-      if (!await sha256Matches(bytes, sha256)) throw new Error('PDF SHA-256 verification failed');
+      if (await sha256Bytes(bytes.buffer) !== sha256) throw new Error('PDF 文件校验失败，请重新下载');
       downloadSignal?.throwIfAborted();
       await roomCache.write(blob).catch(() => undefined);
       roomCache.markSource('direct', name);

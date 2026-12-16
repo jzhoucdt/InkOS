@@ -162,6 +162,7 @@ export function BlockDocumentPane({ workspaceId, resource, paneId, readOnly }: R
 
   if (!resource.blockDoc) return <div role="alert">无法读取块文档</div>;
   return <BlockDocWorkspace title={resource.label} data={resource.blockDoc} readOnly={readOnly}
+    viewportKey={JSON.stringify([workspaceId, paneId, resource.id])}
     focusBlockId={focus.id} focusToken={focus.token}
     onChange={(data) => void changeBlockDocument(workspaceId, resource.id, () => data).catch(() => notify('无法保存块文档'))}
     onSendToCanvas={(block) => void send(block).catch(() => notify('无法创建画布卡片'))}

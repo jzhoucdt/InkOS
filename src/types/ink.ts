@@ -37,7 +37,11 @@ export interface StrokePoint {
   timestamp: number;
 }
 
-export type BrushKind = 'gel' | 'fountain' | 'pencil' | 'highlighter' | 'engineering' | 'neon' | 'eraser';
+export const solidPenKinds = ['gel', 'fountain', 'ballpoint'] as const;
+export type BrushKind = typeof solidPenKinds[number] | 'pencil' | 'highlighter' | 'engineering' | 'neon' | 'eraser';
+export function isSolidPen(kind: BrushKind): kind is typeof solidPenKinds[number] {
+  return solidPenKinds.some((pen) => pen === kind);
+}
 export type EngineeringSubMode = 'dashed' | 'dotted' | 'arrow';
 export type EraserMode = 'stroke' | 'partial';
 export type InkTool = BrushKind | 'pan' | 'lasso' | 'select-lasso' | 'select-rect' | 'note' | 'clip' | 'laser' | 'shape';
@@ -637,12 +641,11 @@ export interface WorkspaceSettings {
   copyWithPaperBackground?: boolean;
   thumbnailConcurrency: number;
   syncEnabled: boolean;
-  p2pEnabled?: boolean;
   minimizeToTray?: boolean;
-  iceServers?: RTCIceServer[];
   serverUrl: string;
   authToken: string;
   accountId?: string;
+  accountProfile?: { name?: string; username?: string; avatarUrl?: string };
   snapshotInterval: number;
   ocrProvider: 'disabled' | 'rapidocr' | 'pix2text';
   mathAutoEval: boolean;
@@ -671,6 +674,7 @@ export interface InkPreferences {
   scratchpadOpen: boolean;
   scratchpadScope: ScratchpadScope;
   selectionLockStrokeWidth: boolean;
+  selectionColors: string[];
   magneticSnapEnabled: boolean;
   layers: LayerMeta[];
   layerMode: LayerMode;

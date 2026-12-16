@@ -1,4 +1,4 @@
-import { AlertCircle, ArrowDown, ArrowUp, Check, Cloud, RefreshCw, Zap } from 'lucide-react';
+import { AlertCircle, ArrowDown, ArrowUp, Check, Cloud, RefreshCw } from 'lucide-react';
 import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useCollabStore } from '../store/collabStore';
 import { formatTransferBytes, formatTransferSpeed, transferDisplayName, useTransferStore, type PdfOpenError, type TransferItem } from '../store/transferStore';
@@ -21,10 +21,7 @@ interface TransferStatusPillProps {
 const queueTitle = '传输与同步队列';
 const syncErrorPrefixes = ['同步失败', '登录已过期', '请输入', '同步已取消'];
 const statusOrder = { active: 0, queued: 0, error: 1, done: 2 };
-const roomChannelLabels = { 'room-p2p': '房间 P2P', range: '云端按页加载' };
 const channelLabels = {
-  p2p: 'P2P 通道',
-  'room-p2p': roomChannelLabels['room-p2p'],
   edge: '云端加速',
   range: '正在从云端下载 PDF…',
   direct: '云端直连',
@@ -59,18 +56,17 @@ export function RoomTransferStatusPill({ workspaceId }: { workspaceId: string })
   }, [source]);
 
   const active = Object.values(transfers).filter((item) => item.workspaceId === workspaceId &&
-    item.status === 'active' && (item.channel === 'room-p2p' || item.channel === 'range'))
+    item.status === 'active' && item.channel === 'range')
     .sort((a, b) => b.startedAt - a.startedAt)[0];
   const current = active ?? (source && Date.now() < source.updatedAt + roomSourceVisibleMs ? source : null);
-  if (current?.channel !== 'room-p2p' && current?.channel !== 'range') return null;
-  const ChannelIcon = current.channel === 'room-p2p' ? Zap : Cloud;
+  if (current?.channel !== 'range') return null;
   return <span className="transfer-pill-anchor">
     <span className="transfer-pill transfer-pill-compact" role="status" data-transfer-pill
-      data-transfer-state={active ? 'active' : 'recent'} data-transfer-tone={current.channel === 'room-p2p' ? 'p2p' : 'cache'}
+      data-transfer-state={active ? 'active' : 'recent'} data-transfer-tone="cache"
       data-transfer-channel={current.channel} title={transferDisplayName(current.name)}>
-      <ChannelIcon size={12} strokeWidth={1.5} aria-hidden="true" />
-      <span hidden aria-hidden="true">{current.channel === 'room-p2p' ? '⚡ ' : '☁️ '}</span>
-      {roomChannelLabels[current.channel]}
+      <Cloud size={12} strokeWidth={1.5} aria-hidden="true" />
+      <span hidden aria-hidden="true">☁️ </span>
+      云端按页加载
     </span>
   </span>;
 }
@@ -101,9 +97,8 @@ function TransferRow({ item, pdfOpenError }: { item: TransferItem; pdfOpenError?
   const percent = transferPercent(item);
   const unreadable = pdfOpenError && item.direction === 'download' && item.status === 'done'
     && (item.documentId === pdfOpenError.documentId || (item.sha256 && item.sha256 === pdfOpenError.sha256));
-  const Direction = item.channel === 'p2p' || item.channel === 'room-p2p' ? Zap
-    : item.channel === 'range' || item.channel === 'direct' ? Cloud
-      : item.direction === 'upload' ? ArrowUp : ArrowDown;
+  const Direction = item.channel === 'range' || item.channel === 'direct' ? Cloud
+    : item.direction === 'upload' ? ArrowUp : ArrowDown;
   const telemetry = progressText(item, percent);
   const name = transferDisplayName(item.name);
   return <li className="transfer-queue-row" data-transfer-channel={item.channel} data-transfer-row-status={unreadable ? 'error' : item.status}>
@@ -111,7 +106,6 @@ function TransferRow({ item, pdfOpenError }: { item: TransferItem; pdfOpenError?
       <Direction className="transfer-queue-direction" size={13} strokeWidth={1.5} aria-hidden="true" />
       <span className="transfer-queue-filename" title={name}>{name}</span>
       <span className="transfer-queue-channel">
-        {(item.channel === 'p2p' || item.channel === 'room-p2p') && <Zap size={10} strokeWidth={1.5} aria-hidden="true" />}
         {(item.channel === 'range' || item.channel === 'direct') && <Cloud size={10} strokeWidth={1.5} aria-hidden="true" />}
         {channelLabels[item.channel]}
       </span>
@@ -138,12 +132,9 @@ function TransferRow({ item, pdfOpenError }: { item: TransferItem; pdfOpenError?
 
 export function TransferStatusPill({ pdfOpenError, syncStatus, syncDiagnostic, syncProgress, onSync, onCancelSync }: TransferStatusPillProps) {
   const syncEnabled = useInkStore((state) => state.workspaceSettings.syncEnabled);
-  const p2pEnabled = useInkStore((state) => state.workspaceSettings.p2pEnabled !== false);
   const offline = useSyncExternalStore(subscribeToNetwork, isOffline, () => false);
   const syncingDocument = useInkStore((state) => state.documents.some((doc) => doc.syncState === 'syncing'));
   const items = useTransferStore((state) => state.items);
-  const onlinePeers = useTransferStore((state) => state.onlinePeers);
-  const onlinePeerLabels = useTransferStore((state) => state.onlinePeerLabels);
   const lastSyncedAt = useTransferStore((state) => state.lastSyncedAt);
   const justSyncedUntil = useTransferStore((state) => state.justSyncedUntil);
   const clearJustSynced = useTransferStore((state) => state.clearJustSynced);
@@ -158,8 +149,7 @@ export function TransferStatusPill({ pdfOpenError, syncStatus, syncDiagnostic, s
     const queue = Object.values(items).sort((a, b) =>
       statusOrder[a.status] - statusOrder[b.status] || b.startedAt - a.startedAt || b.updatedAt - a.updatedAt);
     const active = queue.filter((item) => statusOrder[item.status] === statusOrder.active);
-    const activeItem = active.find((item) => item.channel === 'p2p' || item.channel === 'room-p2p')
-      ?? active.find((item) => item.direction === 'upload')
+    const activeItem = active.find((item) => item.direction === 'upload')
       ?? active.find((item) => !item.backgroundCache && item.channel !== 'range')
       ?? active[0];
     return {
@@ -225,12 +215,12 @@ export function TransferStatusPill({ pdfOpenError, syncStatus, syncDiagnostic, s
   ].filter(Boolean).join(' · ') : undefined;
   const lastSyncText = lastSyncedAt === null ? '尚未同步' : `上次同步 ${new Date(lastSyncedAt).toLocaleString()}`;
   let state: 'active' | 'error' | 'syncing' | 'synced' | 'idle' = 'idle';
-  let tone: 'p2p' | 'upload' | 'cache' | undefined;
+  let tone: 'upload' | 'cache' | undefined;
   let Icon = Cloud;
   let label = '';
   let bytes = '';
   let percent = 0;
-  let title = lastSyncedAt === null ? lastSyncText : `云端已最新 · ${lastSyncText} · 在线 P2P 节点 ${onlinePeers} 台`;
+  let title = lastSyncedAt === null ? lastSyncText : `云端已最新 · ${lastSyncText}`;
   let summary = !syncEnabled ? '同步已关闭' : lastSyncedAt === null ? '暂无传输' : '云端已最新';
 
   if (pdfOpenError) {
@@ -244,11 +234,7 @@ export function TransferStatusPill({ pdfOpenError, syncStatus, syncDiagnostic, s
     label = `${percent}%`;
     bytes = transferBytes(activeItem);
     Icon = activeItem.channel === 'range' || activeItem.channel === 'direct' ? Cloud : ArrowDown;
-    if (activeItem.channel === 'p2p' || activeItem.channel === 'room-p2p') {
-      tone = 'p2p';
-      Icon = Zap;
-      label = activeItem.channel === 'room-p2p' ? `${roomChannelLabels['room-p2p']} ${label}` : `P2P ${label}`;
-    } else if (activeItem.direction === 'upload') {
+    if (activeItem.direction === 'upload') {
       tone = 'upload';
       Icon = ArrowUp;
     } else if (activeItem.backgroundCache || activeItem.channel === 'range') {
@@ -299,12 +285,7 @@ export function TransferStatusPill({ pdfOpenError, syncStatus, syncDiagnostic, s
   </div>;
   const cancel = syncing && onCancelSync && <LiquidPillButton size="sm" variant="subtle" bucket="lg-refract-pill-sm"
     className="transfer-queue-action" onClick={onCancelSync}>取消同步</LiquidPillButton>;
-  const syncDetails = <>
-    <span>{lastSyncText}</span>
-    {p2pEnabled && <span className="transfer-queue-peers" title={onlinePeerLabels.length ? onlinePeerLabels.join(' · ') : undefined}>
-      <Zap size={11} strokeWidth={1.5} aria-hidden="true" />P2P 在线节点：{onlinePeers} 台
-    </span>}
-  </>;
+  const syncDetails = <span>{lastSyncText}</span>;
 
   return <div className="ink-popover transfer-pill-anchor" ref={anchor}>
     <button ref={trigger} type="button" className="lg-control transfer-pill dynamic-status-pill" data-transfer-pill data-transfer-state={state}

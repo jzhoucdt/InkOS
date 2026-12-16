@@ -504,7 +504,7 @@ export const PdfPageFrame = memo(function PdfPageFrame({ pdf, docId, sourceSha, 
       }}>
       <div className="pdf-page-label">
         <span aria-hidden="true" style={{ pointerEvents: 'none' }}>
-          {isActive ? `当前页 · P.${pageNumber}` : `P.${pageNumber}`}{paper ? ' · 笔记页' : ''}
+          {isActive && '当前页 · '}P.<span className="pdf-page-label-number">{pageNumber}</span>{paper ? ' · 笔记页' : ''}
         </span>
         {!readOnly && paper && onUpdateVirtualPagePaper && onDeleteVirtualPage && <div className="pdf-page-actions" onPointerDown={(e) => e.stopPropagation()}>
           <Popover

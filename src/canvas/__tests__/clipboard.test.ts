@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
-import { createCanvas, loadImage, Path2D, type Canvas } from '@napi-rs/canvas';
+import { createCanvas, Image, loadImage, Path2D, type Canvas } from '@napi-rs/canvas';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createDefaultLayers } from '../../store/layers';
 import type { InkSelection, PaperConfig } from '../../types/ink';
 import { copySelection, readClipboard, selectionPng, validateSelection } from '../clipboard';
 import { emptySelection } from '../geometry';
@@ -118,6 +119,65 @@ describe('PNG and native clipboard selection', () => {
     const internal = await rasterize(await selectionPng(pasted.selection, { padding: 18 }));
     expect(internal.pixel(0, 0)).toEqual([0, 0, 0, 0]);
     expect(internal.pixel(36, 40)).toEqual([0, 0, 0, 255]);
+  });
+
+  it('paints a covered mask over the PDF clip in the clipboard PNG and keeps both editable', async () => {
+    vi.stubGlobal('Image', Image);
+    const page = createCanvas(120, 80);
+    const context = page.getContext('2d');
+    context.fillStyle = '#00ff00';
+    context.fillRect(0, 0, page.width, page.height);
+    const stroke = selection.strokes[0];
+    const masked: InkSelection = {
+      ...emptySelection,
+      strokes: [{ ...stroke, layerId: 'tool:shape', bbox: { minX: 10, minY: 20, maxX: 90, maxY: 70 },
+        shape: { ...stroke.shape!, x1: 10, y1: 20, x2: 90, y2: 70, maskReveal: true, revealed: false, fillColor: '#ff0000' } }],
+      clips: [{ id: 'clip', targetId: stroke.targetId, layerId: 'tool:images', x: 0, y: 0, width: 120, height: 80,
+        sourceDocId: 'source', sourcePage: 144, sourceRect: { minX: 0, minY: 0, maxX: 120, maxY: 80 },
+        imageDataUrl: page.toDataURL('image/png'), createdAt: 1 }],
+    };
+    const png = await selectionPng(masked, { padding: 0 });
+    const { pixel } = await rasterize(png);
+    expect(pixel(200, 100)).toEqual([0, 255, 0, 255]);
+    expect(pixel(60, 100)).toEqual([255, 0, 0, 255]);
+    const html = `<div data-inkos-clipboard='${JSON.stringify({ version: 1, selection: masked })}'></div>`;
+    const data = { getData: (type: string) => type === 'text/html' ? html : '' } as DataTransfer;
+    expect(await readClipboard(data)).toEqual({ kind: 'inkos', selection: masked });
+
+    const reversed = await rasterize(await selectionPng(masked, { padding: 0, layers: createDefaultLayers().reverse() }));
+    expect(reversed.pixel(60, 100)).toEqual([255, 0, 0, 255]);
+  });
+
+  it.each(['flat', 'normal', 'reversed'] as const)('copies page frames under ink and text with masks on top (%s)', async (order) => {
+    vi.stubGlobal('Image', Image);
+    const preview = createCanvas(120, 80);
+    const context = preview.getContext('2d');
+    context.fillStyle = '#00ff00';
+    context.fillRect(0, 0, 120, 80);
+    const stroke = selection.strokes[0];
+    const targetId = stroke.targetId;
+    const source: InkSelection = {
+      ...emptySelection,
+      pageFrames: [{ id: 'frame', targetId, docId: 'source', page: 2, x: 0, y: 0, w: 120, h: 80, z: 3,
+        layerId: 'tool:images', createdAt: 1 }],
+      notes: [{ id: 'note', targetId, layerId: 'tool:text', content: 'answer', collapsed: true,
+        x: 70, y: 35, width: 40, height: 32, createdAt: 1, updatedAt: 1 }],
+      strokes: [{ ...stroke, id: 'mask', layerId: 'tool:shape', bbox: { minX: 10, minY: 20, maxX: 60, maxY: 70 },
+        shape: { ...stroke.shape!, x1: 10, y1: 20, x2: 60, y2: 70, maskReveal: true, revealed: false, fillColor: '#ff0000' } },
+      { ...stroke, layerId: 'tool:gel', bbox: { minX: 15, minY: 15, maxX: 95, maxY: 33 },
+        shape: { ...stroke.shape!, x1: 15, y1: 15, x2: 95, y2: 33, fillColor: '#0000ff' } }],
+    };
+    const layers = order === 'flat' ? undefined : createDefaultLayers();
+    if (order === 'reversed') layers!.reverse();
+    const png = await selectionPng(source, { padding: 0, layers, pageFramePreview: () => preview.toDataURL('image/png') });
+    const { pixel } = await rasterize(png);
+    expect(pixel(200, 150)).toEqual([0, 255, 0, 255]);
+    expect(pixel(160, 50)).toEqual([0, 0, 255, 255]);
+    expect(pixel(160, 80)).toEqual([246, 246, 248, 255]);
+    expect(pixel(60, 50)).toEqual([255, 0, 0, 255]);
+    expect(pixel(60, 100)).toEqual([255, 0, 0, 255]);
+    const html = `<div data-inkos-clipboard='${JSON.stringify({ version: 1, selection: source })}'></div>`;
+    expect(await readClipboard({ getData: () => html } as unknown as DataTransfer)).toEqual({ kind: 'inkos', selection: source });
   });
 
   it('preserves a referenced PDF page in a native clipboard selection and paints a PNG placeholder', async () => {

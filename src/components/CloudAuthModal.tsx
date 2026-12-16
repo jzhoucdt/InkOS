@@ -5,7 +5,7 @@ import { suiteConfig } from '../config/suiteConfig';
 import { healTauriServerUrl } from '../config/tauriOrigin';
 import { runtimeAdapter } from '../runtime/adapter';
 import { useInkStore } from '../store/useInkStore';
-import { parseSuiteProfile, refreshActiveSuiteProfile, setActiveSuiteProfile } from '../sync/ssoClient';
+import { applyVerifiedAccount, refreshActiveSuiteProfile } from '../sync/ssoClient';
 import { createSyncClient, normalizeSyncUrl, SyncHttpError, type AuthSession, type PhoneAuthConfig } from '../sync/syncClient';
 import { assertWorkspaceSyncAccount } from '../sync/workspaceSync';
 import { LiquidPillButton } from '../ui/glass/LiquidPillButton';
@@ -348,13 +348,13 @@ export function CloudAuthModal({ onClose, onSuccess }: { onClose(): void; onSucc
     const token = (result.token ?? result.authToken ?? result.accessToken ?? result.access_token)?.trim();
     if (!token) throw new Error('服务器未返回访问令牌');
     if (signal.aborted) return;
-    const { accountId, username: accountName } = await createSyncClient({ serverUrl, authToken: token }).getMe();
+    const account = await createSyncClient({ serverUrl, authToken: token }).getMe();
+    const { accountId } = account;
     if (typeof accountId !== 'string' || !accountId.trim()) throw new Error('服务器未返回有效账号');
     await assertWorkspaceSyncAccount({ serverUrl, authToken: token, accountId });
     if (signal.aborted) return;
-    const profile = parseSuiteProfile(result.profile ?? result.user ?? result);
     useInkStore.getState().setWorkspaceSettings({ syncEnabled: true, serverUrl, authToken: token, accountId });
-    setActiveSuiteProfile({ ...profile, accountId, name: profile?.name || result.username || accountName }, token);
+    applyVerifiedAccount(account, token, result);
     void refreshActiveSuiteProfile(suiteConfig, token);
     onSuccess();
   }

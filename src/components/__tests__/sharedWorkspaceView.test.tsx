@@ -209,7 +209,7 @@ describe('SharedWorkspaceView', () => {
     expect(host.querySelector('[role="status"]')).toBeNull();
   });
 
-  it('shows quiet room P2P and range labels in the toolbar while active or recent', async () => {
+  it('shows quiet room range labels in the toolbar while active or recent', async () => {
     vi.useFakeTimers();
     await render();
     await enter();
@@ -220,9 +220,9 @@ describe('SharedWorkspaceView', () => {
     const sha256 = 'a'.repeat(64);
     await act(() => {
       transfers.startTransfer({ id: 'room-transfer', workspaceId: workspace.id, sha256, name: 'Paper.pdf',
-        direction: 'download', channel: 'room-p2p', loadedBytes: 0, totalBytes: 0 });
+        direction: 'download', channel: 'range', loadedBytes: 0, totalBytes: 0 });
     });
-    expect(pill()?.textContent).toBe('⚡ 房间 P2P');
+    expect(pill()?.textContent).toBe('☁️ 云端按页加载');
     expect(pill()?.getAttribute('data-transfer-state')).toBe('active');
     await act(() => {
       transfers.removeTransfer('room-transfer');

@@ -40,43 +40,64 @@ html[data-optical-tier="satin"] .workspace-explorer.lg-surface {
 
 .workspace-explorer-header {
   flex: none;
+  z-index: 3;
+  container-type: inline-size;
   display: grid;
-  gap: calc(8px * var(--ink-ui-scale));
-  margin-inline: 10px;
-  padding: calc(12px * var(--ink-ui-scale)) 0 calc(9px * var(--ink-ui-scale));
+  grid-template-columns: minmax(0, 1fr) auto auto 28px;
+  align-items: center;
+  font-size: 11.5px;
+  gap: 3px;
+  margin-inline: 6px;
+  padding: calc(8px * var(--ink-ui-scale)) 0;
   border-bottom: 0.5px solid var(--lg-outer-border);
 }
 
 .workspace-explorer-header h2 {
   margin: 0;
-  padding-inline: 2px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   color: var(--ink-text-primary);
-  font-size: var(--ink-fs-sm);
+  font-size: min(var(--ink-fs-sm), 6.25cqi);
   font-weight: 600;
 }
 
 .workspace-explorer-create {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
+  position: relative;
+  display: grid;
 }
 
-.workspace-explorer.lg-surface .workspace-explorer-create .workspace-explorer-action-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 7px;
-  height: 28px;
-  padding: 0 11px;
-  overflow: hidden;
-  border-radius: var(--r-pill);
-  background: var(--lg-control-bg);
-  color: var(--ink-text-primary);
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.09) !important;
-  font: inherit;
-  font-size: 11.5px;
-  white-space: nowrap;
+.workspace-explorer-create [aria-expanded="true"] svg { color: var(--accent); }
+
+.workspace-explorer-menu {
+  position: absolute;
+  inset-inline-end: 0;
+  top: calc(100% + 5px);
+  width: min(calc(156px * var(--ink-ui-scale)), 168px);
+  max-height: calc(100dvh - 140px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 5px;
+  border-radius: 15px;
 }
+
+.workspace-explorer-menu button {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  min-height: calc(31px * var(--ink-ui-scale));
+  padding-inline: 9px;
+  border-radius: 10px;
+  font-size: var(--ink-fs-sm);
+}
+
+.workspace-explorer-menu button:enabled:is(:hover, :focus-visible) {
+  background: var(--lg-well-hover);
+  color: var(--accent);
+}
+
+.workspace-explorer-menu button:disabled { opacity: 0.45; cursor: not-allowed; }
 
 .workspace-explorer-header svg, .workspace-explorer-tree svg {
   width: calc(13px * var(--ink-ui-scale));
@@ -177,7 +198,7 @@ html[data-optical-tier="satin"] .workspace-explorer.lg-surface {
 }
 
 .workspace-explorer-row-main:focus-visible,
-.workspace-explorer-create .workspace-explorer-action-btn:focus-visible,
+.workspace-explorer-header button:focus-visible,
 .workspace-explorer-icon:focus-visible {
   outline: 1px solid var(--accent-ring);
   outline-offset: -1px;

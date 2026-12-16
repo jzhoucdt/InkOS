@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { applyStrokeBrushPatch, strokeBounds, type Point } from '../canvas/geometry';
+import { isSolidPen } from '../types/ink';
 import { defaultStylusButtonActions } from '../canvas/stylusButtons';
 import { suiteConfig } from '../config/suiteConfig';
 import { healTauriServerUrl } from '../config/tauriOrigin';
@@ -393,6 +394,7 @@ export interface InkStore extends InkPreferences, InkCollections, LibraryState {
   setScratchpadScope(scope: ScratchpadScope): void;
   setScratchpadPinnedPageId(pageId: number | null): void;
   setSelectionLockStrokeWidth(locked: boolean): void;
+  setSelectionColors(colors: string[]): void;
   toggleLayerVisibility(id: LayerId, docId?: string): void;
   toggleAuthorVisibility(authorKey: string): void;
   resetAuthorFilter(): void;
@@ -520,6 +522,7 @@ const defaultPreferences: InkPreferences = {
   scratchpadOpen: defaultReadingState.scratchpadOpen,
   scratchpadScope: 'page',
   selectionLockStrokeWidth: true,
+  selectionColors: ['#202124', '#A34239', '#3758CA'],
   magneticSnapEnabled: true,
   layers: createDefaultLayers(),
   layerMode: 'auto',
@@ -576,6 +579,11 @@ export function pushRecentColor(list: readonly string[], color: string): string[
   return [hex, ...new Set(rest)].slice(0, MAX_RECENT_COLORS);
 }
 
+export function parseSelectionColors(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  return value.every((color): color is string => typeof color === 'string') ? [...value] : undefined;
+}
+
 function sanitizeRecentColors(value: unknown): string[] {
   if (!Array.isArray(value)) return [...defaultPreferences.recentColors];
   const colors = [...new Set(value.map(normalizeRecentHex).filter((item): item is string => item !== null))];
@@ -628,7 +636,7 @@ export function migrateStoredPreferences(stored: Partial<InkPreferences> | undef
   }
   if (version < 7) {
     const legacyDefaults: Record<BrushPreset['kind'], readonly number[]> = {
-      gel: [.4, .35], fountain: [.45, .4, .35], pencil: [.25, .35], highlighter: [.5], engineering: [.4], neon: [], eraser: [],
+      gel: [.4, .35], fountain: [.45, .4, .35], ballpoint: [], pencil: [.25, .35], highlighter: [.5], engineering: [.4], neon: [], eraser: [],
     };
     const migrateBrush = (brush: BrushPreset): BrushPreset => {
       const defaultBrush = defaultBrushes.find(({ kind }) => kind === brush.kind);
@@ -1844,6 +1852,7 @@ export const useInkStore = create<InkStore>()((set, get, api) => {
         if (typeof preferences.workspaceSidebarOpen !== 'boolean') preferences.workspaceSidebarOpen = true;
         preferences.workspaceSidebarWidth = clampWorkspaceSidebarWidth(preferences.workspaceSidebarWidth);
         preferences.recentColors = sanitizeRecentColors(preferences.recentColors);
+        preferences.selectionColors = parseSelectionColors(preferences.selectionColors) ?? [...defaultPreferences.selectionColors];
         preferences.themeSettings.uiScale = normalizeUiScale(preferences.themeSettings.uiScale);
         const wheel = buildToolWheelFromStore({
           ...preferences,
@@ -2808,9 +2817,10 @@ export const useInkStore = create<InkStore>()((set, get, api) => {
     setWorkspaceSettings: (patch) => {
       const { workspaceSettings: previous, recentAiBatch } = get();
       const workspaceSettings = { ...previous, ...patch };
-      if (recentAiBatch && (workspaceSettings.serverUrl !== previous.serverUrl ||
-          workspaceSettings.authToken !== previous.authToken || workspaceSettings.accountId !== previous.accountId)) {
-        set({ recentAiBatch: null });
+      if (workspaceSettings.serverUrl !== previous.serverUrl || workspaceSettings.authToken !== previous.authToken ||
+          workspaceSettings.accountId !== previous.accountId) {
+        delete workspaceSettings.accountProfile;
+        if (recentAiBatch) set({ recentAiBatch: null });
       }
       savePreferences({ workspaceSettings });
     },
@@ -2890,7 +2900,7 @@ export const useInkStore = create<InkStore>()((set, get, api) => {
       scratchpadPinnedPageId: activePdfDocId === get().activePdfDocId ? get().scratchpadPinnedPageId : null,
       pdfPageCount: normalizePageCount(pageCount),
       pdfCurrentPage: 1,
-      pdfJumpRequest: null,
+      pdfJumpRequest: get().pdfJumpRequest?.docId === activePdfDocId ? get().pdfJumpRequest : null,
     }),
     updatePdfPages: (docId, next) => {
       if (!canEditWorkspaceContent()) return false;
@@ -2907,11 +2917,12 @@ export const useInkStore = create<InkStore>()((set, get, api) => {
     },
     setPdfPageCount: (pageCount) => {
       const pdfPageCount = normalizePageCount(pageCount);
-      const { pdfCurrentPage, pdfJumpRequest } = get();
+      const { activePdfDocId, pdfCurrentPage, pdfJumpRequest } = get();
+      const foreign = pdfJumpRequest?.docId && pdfJumpRequest.docId !== activePdfDocId;
       set({
         pdfPageCount,
         pdfCurrentPage: normalizePage(pdfCurrentPage, pdfPageCount),
-        pdfJumpRequest: pdfJumpRequest && {
+        pdfJumpRequest: foreign ? pdfJumpRequest : pdfJumpRequest && {
           ...pdfJumpRequest,
           page: normalizePage(pdfJumpRequest.page, pdfPageCount),
         },
@@ -2947,6 +2958,13 @@ export const useInkStore = create<InkStore>()((set, get, api) => {
     setScratchpadScope: () => savePreferences({ scratchpadScope: 'page' }),
     setScratchpadPinnedPageId: (scratchpadPinnedPageId) => set({ scratchpadPinnedPageId }),
     setSelectionLockStrokeWidth: (selectionLockStrokeWidth) => savePreferences({ selectionLockStrokeWidth }),
+    setSelectionColors: (colors) => {
+      const selectionColors = parseSelectionColors(colors);
+      if (!selectionColors) return;
+      const id = 'selectionColors';
+      pendingOps.set(`preferences:${id}`, createSyncOperation('preferences', id, id, { id, selectionColors }));
+      savePreferences({ selectionColors });
+    },
     toggleAuthorVisibility: (authorKey) => set((state) => {
       if (state.hiddenAuthorIds.includes(authorKey)) {
         return { hiddenAuthorIds: state.hiddenAuthorIds.filter((key) => key !== authorKey) };
@@ -3303,6 +3321,8 @@ export const useInkStore = create<InkStore>()((set, get, api) => {
       const selected = new Set(strokeIds);
       const properties = Object.keys(patch) as (keyof BrushPreset)[];
       if (!selected.size || !properties.length) return;
+      if (properties.length === 1 && 'kind' in patch && (!patch.kind || !isSolidPen(patch.kind) || get().strokesByTarget[targetId]?.some(
+        (stroke) => selected.has(stroke.id) && !stroke.shape && !isSolidPen(stroke.brush.kind)))) return;
 
       const updatedAt = Date.now();
       const removed: Positioned<Stroke>[] = [];

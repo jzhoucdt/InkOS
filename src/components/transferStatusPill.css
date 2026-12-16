@@ -51,7 +51,6 @@
   background: var(--ink-subtle);
 }
 
-.transfer-pill[data-transfer-tone="p2p"],
 .transfer-pill[data-transfer-state="synced"] {
   --transfer-pill-tint: var(--transfer-green);
 }
@@ -60,7 +59,6 @@
   --transfer-pill-tint: var(--transfer-amber);
 }
 
-.transfer-pill[data-transfer-tone="p2p"],
 .transfer-pill[data-transfer-state="synced"],
 .transfer-pill[data-transfer-state="error"] {
   border-color: color-mix(in srgb, var(--transfer-pill-tint) 25%, var(--ink-border));
@@ -116,7 +114,6 @@ html.is-kbd-nav .transfer-pill-anchor > button[data-transfer-pill].dynamic-statu
   opacity: 0.72;
 }
 
-.dynamic-status-pill[data-transfer-tone="p2p"],
 .dynamic-status-pill[data-transfer-state="synced"] {
   --transfer-ring-color: var(--transfer-green);
 }
@@ -130,8 +127,7 @@ html.is-kbd-nav .transfer-pill-anchor > button[data-transfer-pill].dynamic-statu
 }
 
 .dynamic-status-pill[data-transfer-state="synced"] .transfer-pill-icon,
-.dynamic-status-pill[data-transfer-state="error"] .transfer-pill-icon,
-.dynamic-status-pill[data-transfer-tone="p2p"] .transfer-pill-icon {
+.dynamic-status-pill[data-transfer-state="error"] .transfer-pill-icon {
   color: var(--transfer-ring-color);
 }
 
@@ -208,7 +204,6 @@ html.is-kbd-nav .transfer-pill-anchor > button[data-transfer-pill].dynamic-statu
 .transfer-queue-header,
 .transfer-queue-actions,
 .transfer-queue-details,
-.transfer-queue-peers,
 .transfer-queue-row-heading,
 .transfer-queue-channel,
 .transfer-queue-telemetry,
@@ -275,11 +270,6 @@ html.is-kbd-nav .transfer-pill-anchor > button[data-transfer-pill].dynamic-statu
   border-top: 0.5px solid var(--ink-hairline);
   color: var(--ink-text-secondary);
   font-size: 11px;
-}
-
-.transfer-queue-peers {
-  gap: 3px;
-  color: var(--transfer-green);
 }
 
 .transfer-queue-sync-progress,
@@ -354,11 +344,6 @@ html.is-kbd-nav .transfer-pill-anchor > button[data-transfer-pill].dynamic-statu
   border-radius: inherit;
   background: var(--transfer-blue, var(--info, #007AFF));
   transition: width 220ms ease;
-}
-
-.transfer-queue-row[data-transfer-channel="p2p"] .transfer-queue-fill,
-.transfer-queue-row[data-transfer-channel="room-p2p"] .transfer-queue-fill {
-  background: var(--transfer-green);
 }
 
 .transfer-queue-row[data-transfer-channel="range"] .transfer-queue-fill {

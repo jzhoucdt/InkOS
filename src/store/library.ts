@@ -1221,9 +1221,8 @@ export async function documentSourceForExport(doc: InkDocument, onPdfDownload?: 
   const pdf = doc.kind === 'pdf';
   if (local) {
     if (pdf && /^[a-f0-9]{64}$/.test(hash)) {
-      const { sha256Matches } = await import('../sync/p2pTransfer');
-      if (!await sha256Matches(new Uint8Array(await local.blob.arrayBuffer()), hash)) {
-        throw new Error('PDF 文件的 SHA-256 校验失败');
+      if (await sha256Bytes(await local.blob.arrayBuffer()) !== hash) {
+        throw new Error('PDF 文件校验失败，请重新下载');
       }
     }
     return local.blob;

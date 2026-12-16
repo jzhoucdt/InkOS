@@ -147,36 +147,6 @@ export type BlobUploadSession = { status: 'exists'; sha256: string } | {
   status: 'uploading'; uploadId: string; chunkSize: number; uploadedChunks: number[];
 };
 
-export interface P2PPeer {
-  deviceId: string;
-  label: string | null;
-  capabilities: string[];
-  blobCount: number;
-  lastSeenAt: number;
-}
-
-export interface P2PPresenceRequest {
-  deviceId: string;
-  label?: string;
-  capabilities: string[];
-  availableBlobs: string[];
-  queryBlob?: string;
-}
-
-export type P2PSignalType = 'blob-query' | 'blob-have' | 'offer' | 'answer' | 'ice';
-
-export interface P2PSignalRequest {
-  fromDeviceId: string;
-  toDeviceId?: string;
-  type: P2PSignalType;
-  payload: unknown;
-}
-
-export interface P2PSignalMessage extends P2PSignalRequest {
-  toDeviceId: string;
-  messageId: string;
-}
-
 export interface AuthSession {
   access_token?: string;
   accessToken?: string;
@@ -234,6 +204,7 @@ export interface MetadataBootstrapResponse {
   folders: Folder[];
   documents: InkDocument[];
   toolPresets: ToolSet[];
+  selectionColorsOp?: SyncOperation;
   sessionState: RemoteSessionState | null;
   versions?: Partial<Record<'folders' | 'documents' | 'toolPresets', Record<string, SyncEntityVersionMeta>>>;
 }
@@ -857,18 +828,6 @@ export function createSyncClient(config: SyncConfig) {
       json<{ sha256: string; stored: boolean; size: number }>(`/api/blobs/uploads/${encodeURIComponent(uploadId)}/complete`, 'POST', undefined, signal, null),
     putBlobWithProgress: (sha256: string, blob: Blob, onProgress?: (loaded: number, total: number) => void, signal?: AbortSignal) =>
       putBlobBytes(`/api/blobs/${encodeURIComponent(sha256)}`, blob, onProgress, signal),
-    p2pPresence: (body: P2PPresenceRequest, signal?: AbortSignal) =>
-      json<{ deviceId: string; ttlSeconds: number; peers: P2PPeer[]; matchingPeers?: string[] }>('/api/p2p/presence', 'POST', body, signal),
-    p2pPeers: (deviceId: string, hasBlob?: string, signal?: AbortSignal) => {
-      const params = new URLSearchParams({ deviceId });
-      if (hasBlob !== undefined) params.set('hasBlob', hasBlob);
-      return json<{ peers: P2PPeer[] }>(`/api/p2p/peers?${params}`, 'GET', undefined, signal);
-    },
-    p2pSignal: (body: P2PSignalRequest, signal?: AbortSignal) =>
-      json<{ delivered: number; recipients: string[]; messageId: string }>('/api/p2p/signal', 'POST', body, signal),
-    p2pPoll: (deviceId: string, timeout = 15, signal?: AbortSignal) =>
-      json<{ messages: P2PSignalMessage[] }>(`/api/p2p/signal/poll?${new URLSearchParams({ deviceId, timeout: String(timeout) })}`,
-        'GET', undefined, signal, REQUEST_TIMEOUT_MS + Math.min(30, Math.max(0, timeout)) * 1000),
     pushKeepalive: (body: string) => request('/api/sync/ops', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body, keepalive: true,
     }),

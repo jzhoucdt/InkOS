@@ -1,8 +1,8 @@
 import {
   Check, ChevronDown, ChevronRight, Columns2, FilePlus2, FileText, Film, FolderClosed, FolderOpen, Globe, Image,
-  FolderPlus, Link2, NotebookPen, Pencil, Presentation, Share2, Square, SquarePlus, Trash2, X,
+  FolderInput, FolderPlus, Link2, NotebookPen, Pencil, Plus, Presentation, Share2, Square, Trash2, X,
 } from 'lucide-react';
-import { memo, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type PointerEvent, type ReactNode } from 'react';
+import { memo, useId, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type PointerEvent, type ReactNode } from 'react';
 import { createAndOpenBlockDocument } from '../store/blockDocuments';
 import { resolvePaperBackground } from '../canvas/paperRenderer';
 import { getDockLayoutPreset, listAllGroups, type DockLayoutPreset } from '../store/dockLayout';
@@ -26,7 +26,7 @@ import { captureFolderDrop, extractFolderDrop } from '../utils/folderDropImport'
 import { randomUuid } from '../utils/randomUuid';
 import { parseWebPaneUrl } from '../web/webPaneUrl';
 import { DocumentBacklinksDialog } from './DocumentBacklinksDialog';
-import { FolderImportPicker, type ImportFolders } from './FolderImportPicker';
+import { FolderImportInput, type ImportFolders } from './FolderImportPicker';
 import { ShareWorkspaceModal } from './ShareWorkspaceModal';
 import './workspaceExplorer.css';
 
@@ -95,6 +95,76 @@ interface WorkspaceExplorerProps {
   onAttachFiles?(files: File[], groupId: string | null): unknown;
   onImportFolders?: ImportFolders;
   onError?(message: string): void;
+}
+
+const createButtonStyle = { padding: '0 clamp(4px, 8cqi - 10px, 9px)' };
+
+function ExplorerCreateMenu({ onAttach, onImportFolders, onEdit }: Pick<WorkspaceExplorerProps, 'onAttach' | 'onImportFolders'> & {
+  onEdit(target: EditTarget): void;
+}) {
+  const [open, setOpen] = useState(false);
+  const menuId = useId();
+  const anchor = useRef<HTMLDivElement>(null);
+  const focusTrigger = () => anchor.current?.querySelector<HTMLButtonElement>('[aria-haspopup="menu"]')?.focus();
+  const folderInput = useRef<HTMLInputElement>(null);
+  const actions = [
+    { label: '浏览器', icon: Globe, select: () => onEdit({ kind: 'web', value: '' }) },
+    { label: '分组', icon: FolderPlus, select: () => onEdit({ kind: 'new-group', value: '' }) },
+    { label: '导入资料', icon: FilePlus2, select: onAttach },
+    { label: '导入文件夹', icon: FolderInput, select: onImportFolders && (() => folderInput.current?.click()) },
+  ];
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    anchor.current?.querySelector<HTMLButtonElement>('[role="menuitem"]:enabled')?.focus();
+    function dismiss(event: Event) {
+      if (event.target instanceof Node && !anchor.current?.contains(event.target)) setOpen(false);
+    }
+    function escape(event: KeyboardEvent) {
+      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      event.preventDefault();
+      setOpen(false);
+      focusTrigger();
+    }
+    document.addEventListener('pointerdown', dismiss);
+    document.addEventListener('focusin', dismiss);
+    document.addEventListener('keydown', escape);
+    return () => {
+      document.removeEventListener('pointerdown', dismiss);
+      document.removeEventListener('focusin', dismiss);
+      document.removeEventListener('keydown', escape);
+    };
+  }, [open]);
+
+  return <div className="workspace-explorer-create" ref={anchor}>
+    <LiquidPillButton size="sm" iconOnly style={{ padding: 0 }} bucket="lg-refract-pill-sm" aria-label="更多资料操作" title="更多资料操作"
+      aria-haspopup="menu" aria-expanded={open} aria-controls={open ? menuId : undefined}
+      onClick={() => setOpen(!open)} onKeyDown={(event) => {
+        if (event.key === 'ArrowDown') { event.preventDefault(); setOpen(true); }
+      }}>
+      <Plus aria-hidden="true" />
+    </LiquidPillButton>
+    {open && <LiquidSurface tier="modal" bucket="lg-refract-card" id={menuId} className="workspace-explorer-menu"
+      role="menu" aria-label="更多资料操作" onKeyDown={(event) => {
+        if (event.key === 'Tab') { setOpen(false); return; }
+        const items = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:enabled'));
+        const index = items.indexOf(document.activeElement as HTMLButtonElement);
+        if (event.key === 'ArrowDown') items[(index + 1) % items.length].focus();
+        else if (event.key === 'ArrowUp') items.at(index - 1)?.focus();
+        else if (event.key === 'Home') items[0].focus();
+        else if (event.key === 'End') items.at(-1)?.focus();
+        else return;
+        event.preventDefault();
+      }}>
+      {actions.map(({ label, icon: Icon, select }) => <button key={label} type="button" role="menuitem" tabIndex={-1}
+        title={label} aria-label={label} disabled={!select} onClick={() => {
+          setOpen(false);
+          focusTrigger();
+          select?.();
+        }}><Icon aria-hidden="true" />{label}</button>)}
+    </LiquidSurface>}
+    {onImportFolders && <FolderImportInput input={folderInput} onImport={onImportFolders} />}
+  </div>;
 }
 
 function ExplorerAction({ label, onClick, children, danger = false }: {
@@ -407,22 +477,14 @@ export const WorkspaceExplorer = memo(function WorkspaceExplorer({
     {...dropHandlers(null)}>
     <header className="workspace-explorer-header">
       <h2>工作区资料</h2>
-      {!readOnly && <div className="workspace-explorer-create">
-        {onAttach && <LiquidPillButton size="sm" variant="subtle" bucket="lg-refract-pill-sm" className="workspace-explorer-action-btn"
-          title="添加资料" onClick={() => run(onAttach)}><FilePlus2 />资料</LiquidPillButton>}
-        <LiquidPillButton size="sm" variant="subtle" bucket="lg-refract-pill-sm" className="workspace-explorer-action-btn"
-          title="添加网页" onClick={() => setEdit({ kind: 'web', value: '' })}><Globe />网页</LiquidPillButton>
-        {onImportFolders && <FolderImportPicker onImport={onImportFolders}
-          className="lg-control lg-pill-button is-subtle is-sm workspace-explorer-action-btn" />}
-        <LiquidPillButton size="sm" variant="subtle" bucket="lg-refract-pill-sm" className="workspace-explorer-action-btn"
-          title="新建画布" aria-label="新建画布"
-          onClick={() => setEdit({ kind: 'new-canvas', value: DEFAULT_GLOBAL_CANVAS_TITLE })}><SquarePlus />画布</LiquidPillButton>
-        <LiquidPillButton size="sm" variant="subtle" bucket="lg-refract-pill-sm" className="workspace-explorer-action-btn"
-          title="新建块文档" aria-label="新建块文档"
-          onClick={() => setEdit({ kind: 'new-blockdoc', value: '块文档' })}><FileText />块文档</LiquidPillButton>
-        <LiquidPillButton size="sm" variant="subtle" bucket="lg-refract-pill-sm" className="workspace-explorer-action-btn"
-          title="新建分组" onClick={() => setEdit({ kind: 'new-group', value: '' })}><FolderPlus />分组</LiquidPillButton>
-      </div>}
+      {open && !readOnly && <>
+        <LiquidPillButton size="sm" bucket="lg-refract-pill-sm" style={createButtonStyle} title="新建画布" aria-label="新建画布"
+          onClick={() => setEdit({ kind: 'new-canvas', value: DEFAULT_GLOBAL_CANVAS_TITLE })}>画布</LiquidPillButton>
+        <LiquidPillButton size="sm" bucket="lg-refract-pill-sm" style={createButtonStyle} title="新建块文档" aria-label="新建块文档"
+          onClick={() => setEdit({ kind: 'new-blockdoc', value: '块文档' })}>块文档</LiquidPillButton>
+        <ExplorerCreateMenu key={workspaceId} onEdit={setEdit}
+          onAttach={onAttach && (() => run(onAttach))} onImportFolders={onImportFolders} />
+      </>}
     </header>
     <div ref={treeRef} className="workspace-explorer-tree">
       <span className="lg-sel-lens lg-sel-lens-nav workspace-explorer-sel-lens" aria-hidden="true">

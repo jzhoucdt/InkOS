@@ -1,4 +1,4 @@
-import type { ReadingState } from '../types/ink';
+import type { BBox, ReadingState } from '../types/ink';
 
 export interface ReadingPositionWriter {
   schedule(patch: Partial<ReadingState>): void;
@@ -43,8 +43,18 @@ export function readingOffsetRatio(scrollTop: number, frame: ReadingFrame): numb
 
 export function restoreReadingScrollTop(position: Pick<ReadingState, 'scrollY' | 'cameraY' | 'offsetRatio'>,
   frame: ReadingFrame): number {
-  if (position.offsetRatio === undefined || !Number.isFinite(position.offsetRatio)) {
+  if (position.offsetRatio === undefined || !Number.isFinite(position.offsetRatio) ||
+    (position.offsetRatio === 0 && position.cameraY < 0)) {
     return position.scrollY === 0 ? 0 : Math.max(0, frame.top + position.cameraY);
   }
   return Math.max(0, frame.top + Math.max(0, Math.min(1, position.offsetRatio)) * frame.height);
+}
+
+export function readingFocusPosition(bbox: BBox, frame: { top: number; width: number },
+  viewport: Pick<HTMLElement, 'clientWidth' | 'clientHeight'>, contentWidth: number, margin: number, zoom: number) {
+  const pageLeft = (Math.max(contentWidth, viewport.clientWidth) - frame.width) / 2 + margin;
+  return {
+    left: Math.max(0, pageLeft + (bbox.minX + bbox.maxX) * zoom / 2 - viewport.clientWidth / 2),
+    top: Math.max(0, frame.top + (bbox.minY + bbox.maxY) * zoom / 2 - viewport.clientHeight / 2),
+  };
 }

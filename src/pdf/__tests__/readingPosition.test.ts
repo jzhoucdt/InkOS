@@ -1,8 +1,22 @@
 import { describe, expect, it, vi } from 'vitest';
 import { pageRenderWindow } from '../pageRenderWindow';
-import { createReadingPositionWriter, readingOffsetRatio, restoreReadingScrollTop } from '../readingPosition';
+import { createReadingPositionWriter, readingFocusPosition, readingOffsetRatio, restoreReadingScrollTop } from '../readingPosition';
 
 describe('normalized reading position', () => {
+  it('retains the part of the preceding page visible above the active frame', () => {
+    const frame = { top: 900, height: 700 };
+    const saved = { scrollY: 705, cameraY: -195, offsetRatio: readingOffsetRatio(705, frame) };
+    expect(restoreReadingScrollTop(saved, frame)).toBe(705);
+    expect(restoreReadingScrollTop({ ...saved, scrollY: 0 }, frame)).toBe(0);
+  });
+
+  it('centers explicit region jumps in both axes with page margins and zoom', () => {
+    const viewport = { clientWidth: 600, clientHeight: 400 };
+    const region = { minX: 500, maxX: 600, minY: 200, maxY: 240 };
+    expect(readingFocusPosition(region, { top: 1100, width: 1400 }, viewport, 1500, 24, 2))
+      .toEqual({ left: 874, top: 1340 });
+  });
+
   it('clamps ratios to the active frame and restores the same scroll position', () => {
     const frame = { top: 400, height: 800 };
     expect(readingOffsetRatio(200, frame)).toBe(0);

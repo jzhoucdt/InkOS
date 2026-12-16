@@ -19,7 +19,7 @@ const stroke = (id: string, kind: BrushKind = 'gel', layerId = 'main'): Stroke =
 
 describe('Wave 2 preferences', () => {
   it('migrates legacy default smoothing while preserving custom values and existing settings', () => {
-    const legacy = { gel: .35, fountain: .45, pencil: .25, highlighter: .5, engineering: .4, eraser: 0, neon: .1 };
+    const legacy = { gel: .35, fountain: .45, ballpoint: .1, pencil: .25, highlighter: .5, engineering: .4, eraser: 0, neon: .1 };
     const { activeBrushPreset, brushSlots, stylusSettings } = useInkStore.getInitialState();
     const customBrush = { ...activeBrushPreset, id: 'custom', smoothing: .73 };
     const migrated = migrateStoredPreferences({ settingsVersion: 6,

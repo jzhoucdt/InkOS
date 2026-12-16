@@ -29,7 +29,7 @@ export const defaultReadingState: ReadingState = {
 export const defaultWorkspaceSettings: WorkspaceSettings = {
   handedness: 'right', thumbnailConcurrency: 3, syncEnabled: false,
   wheelZoomSensitivity: 'normal', copyWithPaperBackground: true,
-  p2pEnabled: true, minimizeToTray: true,
+  minimizeToTray: true,
   serverUrl: '', authToken: '', snapshotInterval: 30, ocrProvider: 'disabled', mathAutoEval: true,
   mathAutoMode: 'silent-suggest', mathResultFormat: 'exact', autoLearnHandwriting: true,
 };

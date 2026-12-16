@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 
 export type TransferDirection = 'upload' | 'download';
-export type TransferChannel = 'p2p' | 'room-p2p' | 'edge' | 'range' | 'direct';
+export type TransferChannel = 'edge' | 'range' | 'direct';
 export type TransferStatus = 'queued' | 'active' | 'done' | 'error';
 
 export interface TransferItem {
@@ -36,8 +36,6 @@ export interface PdfOpenError {
 interface TransferState {
   items: TransferItems;
   pdfOpenError: PdfOpenError | null;
-  onlinePeers: number;
-  onlinePeerLabels: string[];
   lastSyncedAt: number | null;
   justSyncedUntil: number | null;
   startTransfer(input: TransferInput): string;
@@ -46,14 +44,13 @@ interface TransferState {
   failTransfer(id: string, error: string, retry?: TransferItem['retry']): void;
   removeTransfer(id: string): void;
   clearFinishedTransfers(): void;
-  setOnlinePeers(count: number, labels?: string[]): void;
   markSynced(timestamp?: number): void;
   clearJustSynced(): void;
   resetTransferStore(): void;
 }
 
 const initialState = () => ({
-  items: {}, pdfOpenError: null, onlinePeers: 0, onlinePeerLabels: [], lastSyncedAt: null, justSyncedUntil: null,
+  items: {}, pdfOpenError: null, lastSyncedAt: null, justSyncedUntil: null,
 });
 
 const finishedTransferLimit = 40;
@@ -153,7 +150,6 @@ export const useTransferStore = create<TransferState>()((set) => {
         return { items };
       });
     },
-    setOnlinePeers: (onlinePeers, onlinePeerLabels = []) => set({ onlinePeers, onlinePeerLabels }),
     markSynced: (lastSyncedAt = Date.now()) => set({ lastSyncedAt, justSyncedUntil: lastSyncedAt + 2500 }),
     clearJustSynced: () => set({ justSyncedUntil: null }),
     resetTransferStore() {

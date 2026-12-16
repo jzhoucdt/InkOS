@@ -132,7 +132,9 @@ function svgImage(object: CanvasImage | PdfClipCard): string {
   const image = crop
     ? `<svg width="${width}" height="${height}" viewBox="${crop.x} ${crop.y} ${crop.width} ${crop.height}" preserveAspectRatio="none"><image href="${href}" width="1" height="1" preserveAspectRatio="none"/></svg>`
     : `<image href="${href}" width="${width}" height="${height}" preserveAspectRatio="none"/>`;
-  const page = 'sourcePage' in object ? `<rect x="5" y="5" width="44" height="21" rx="4" fill="white"/><text x="11" y="20" font-size="11" font-family="monospace">P.${object.sourcePage}</text>` : '';
+  const label = 'sourcePage' in object ? `P.${object.sourcePage}` : '';
+  const badgeWidth = Math.max(5, label.length) * 7 + 16;
+  const page = label ? `<rect x="5" y="5" width="${badgeWidth}" height="21" rx="4" fill="white"/><text x="${5 + badgeWidth / 2}" y="20" text-anchor="middle" font-size="11" font-family="monospace" style="font-variant-numeric:tabular-nums">${escapeHtml(label)}</text>` : '';
   return `<g transform="${objectTransform(object)}">${image}${page}</g>`;
 }
 

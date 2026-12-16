@@ -76,7 +76,8 @@ it('opens attachment tabs through the explorer and follows a canvas timestamp ba
 
 it('creates a web resource from the explorer and opens its official player in the active group', async () => {
   const { container } = render(<Editor />);
-  fireEvent.click(screen.getByTitle('添加网页'));
+  fireEvent.click(screen.getByRole('button', { name: '更多资料操作' }));
+  fireEvent.click(screen.getByRole('menuitem', { name: '浏览器' }));
   const url = screen.getByLabelText('网页地址');
   fireEvent.change(url, { target: { value: 'https://youtu.be/dQw4w9WgXcQ' } });
   fireEvent.keyDown(url, { key: 'Enter' });

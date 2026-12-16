@@ -4,9 +4,8 @@ import { inkDb, InkOSDB } from '../../db/inkDb';
 import { useCollabStore } from '../../store/collabStore';
 import { useTransferStore } from '../../store/transferStore';
 import { CollabRoomClient, type CollabEvents } from '../collabClient';
-import { p2pTransferManager } from '../p2pTransfer';
 import { InkPdfRangeTransport, openPdfSourceWithWaterfall } from '../pdfBlobSource';
-import * as roomTransfer from '../roomP2pTransfer';
+import { bindRoomBlobCache, getRoomBlobCache } from '../roomBlobCache';
 import { createSyncClient, SyncHttpError } from '../syncClient';
 import { RANGE_STREAM_THRESHOLD } from '../transferConstants';
 
@@ -141,32 +140,16 @@ describe('PDF source waterfall', () => {
     await inkDb.delete();
   });
 
-  it('returns local bytes without discovering peers or calling the server', async () => {
+  it('returns local bytes without calling the server', async () => {
     const { bytes, sha256, options } = await makePdf(12);
     await inkDb.blobs.put({ sha256, blob: new Blob([bytes]) });
     const fetchMock = pdfServer(bytes);
-    const peer = vi.spyOn(p2pTransferManager, 'fetchBlobFromPeer');
     expect(await openPdfSourceWithWaterfall(config, options)).toEqual({ mode: 'bytes', channel: 'local', bytes });
-    expect(peer).not.toHaveBeenCalled();
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it('uses bytes supplied and cached by the peer manager before issuing HEAD', async () => {
-    const { bytes, sha256, options } = await makePdf(17);
-    const fetchMock = pdfServer(bytes);
-    const peer = vi.spyOn(p2pTransferManager, 'fetchBlobFromPeer').mockImplementation(async () => {
-      await inkDb.blobs.put({ sha256, blob: new Blob([bytes]) });
-      return bytes;
-    });
-    expect(await openPdfSourceWithWaterfall(config, options)).toEqual({ mode: 'bytes', channel: 'p2p', bytes });
-    expect(peer).toHaveBeenCalledExactlyOnceWith(config, expect.objectContaining({ sha256, documentId: 'paper' }));
-    expect(await inkDb.blobs.get(sha256)).toBeDefined();
-    expect(fetchMock).not.toHaveBeenCalled();
-  });
-
-  it('opens two viewers after peer failure without starting any whole-file downloads', async () => {
+  it('opens two viewers without starting any whole-file downloads', async () => {
     const { bytes, sha256, options } = await makePdf(RANGE_STREAM_THRESHOLD + 1);
-    vi.spyOn(p2pTransferManager, 'fetchBlobFromPeer').mockRejectedValue(new Error('Peer unavailable'));
     const fetchMock = pdfServer(bytes);
     const first = await openPdfSourceWithWaterfall(config, options);
     const second = await openPdfSourceWithWaterfall(config, { ...options, docId: 'second-paper' });
@@ -199,7 +182,7 @@ describe('PDF source waterfall', () => {
       return new Response(bytes.slice(start, end + 1), { status: 206,
         headers: { 'Content-Range': 'bytes ' + start + '-' + end + '/' + bytes.length } });
     }));
-    const source = await openPdfSourceWithWaterfall(config, { ...options, p2pEnabled: false });
+    const source = await openPdfSourceWithWaterfall(config, options);
     if (source.mode !== 'range') throw new Error('Expected range source');
     async function read(transport: InkPdfRangeTransport, offset: number) {
       const event = deferred<unknown>();
@@ -223,17 +206,15 @@ describe('PDF source waterfall', () => {
     async ({ length, acceptRanges, headStatus }) => {
       const { bytes, options } = await makePdf(length);
       const fetchMock = pdfServer(bytes, { acceptRanges, headStatus });
-      const peer = vi.spyOn(p2pTransferManager, 'fetchBlobFromPeer');
-      const source = await openPdfSourceWithWaterfall(config, { ...options, p2pEnabled: false });
+      const source = await openPdfSourceWithWaterfall(config, options);
       expect(source).toEqual({ mode: 'bytes', channel: 'direct', bytes });
       expect(fetchMock.mock.calls.filter(([url]) => !url.includes('/url?'))).toHaveLength(2);
-      expect(peer).not.toHaveBeenCalled();
     });
 
   it('propagates a HEAD 401 for the existing reauthentication flow', async () => {
     const { bytes, options } = await makePdf(8);
     const fetchMock = pdfServer(bytes, { headStatus: 401 });
-    await expect(openPdfSourceWithWaterfall(config, { ...options, p2pEnabled: false })).rejects.toMatchObject({
+    await expect(openPdfSourceWithWaterfall(config, options)).rejects.toMatchObject({
       name: SyncHttpError.name, status: 401,
     });
     expect(fetchMock).toHaveBeenCalledOnce();
@@ -243,9 +224,9 @@ describe('PDF source waterfall', () => {
     const { bytes, sha256, options } = await makePdf(RANGE_STREAM_THRESHOLD + 1);
     bytes[0] = 255;
     pdfServer(bytes);
-    const source = await openPdfSourceWithWaterfall(config, { ...options, p2pEnabled: false });
+    const source = await openPdfSourceWithWaterfall(config, options);
     if (source.mode !== 'range') throw new Error('Expected PDF range source');
-    await expect(source.fallbackDownload()).rejects.toThrow('SHA-256');
+    await expect(source.fallbackDownload()).rejects.toThrow('文件校验失败');
     expect(await inkDb.blobs.get(sha256)).toBeUndefined();
   });
 });
@@ -277,7 +258,7 @@ describe('PDF source in a share room', () => {
       shareToken: shareHeaders['X-InkOS-Share-Token'], shareSessionToken: shareHeaders['X-InkOS-Share-Session'] });
     client = new CollabRoomClient({ mode: 'guest', serverUrl: shared.serverUrl, nickname: 'Guest',
       token: shareHeaders['X-InkOS-Share-Token'], sessionToken: shareHeaders['X-InkOS-Share-Session'] });
-    stop = roomTransfer.bindRoomP2PTransfer(client, { db, workspaceId, listAllowedBlobHashes: async () => [sha256] });
+    stop = bindRoomBlobCache(client, { db, workspaceId, listAllowedBlobHashes: async () => new Set([sha256]) });
     client.connect();
     RoomSocket.current.receive({
       type: 'welcome', workspaceId, shareId: 'share', clientId: 'guest', nickname: 'Guest', role: 'guest',
@@ -295,27 +276,38 @@ describe('PDF source in a share room', () => {
     useTransferStore.getState().resetTransferStore();
   });
 
-  it('uses the scoped guest cache, then room P2P, before issuing any HTTP requests', async () => {
+  it('uses the scoped guest cache without issuing any HTTP requests', async () => {
     const { bytes, sha256, options } = await makePdf(12);
     await bind(sha256);
     await db.blobs.put({ sha256, blob: new Blob([bytes]) });
     const fetchMock = pdfServer(bytes);
-    const roomPeer = vi.spyOn(roomTransfer, 'fetchBlobFromRoom').mockResolvedValue(bytes);
     const request = { ...options, workspaceId };
     await expect(openPdfSourceWithWaterfall(shared, request)).resolves.toEqual({ mode: 'bytes', channel: 'local', bytes });
-    expect(roomPeer).not.toHaveBeenCalled();
     expect(useCollabStore.getState().lastBlobSource).toMatchObject({ channel: 'local', sha256 });
-    await db.blobs.delete(sha256);
-    await expect(openPdfSourceWithWaterfall(shared, request)).resolves.toEqual({ mode: 'bytes', channel: 'room-p2p', bytes });
-    expect(roomPeer).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ sha256, workspaceId, documentId: options.docId }));
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it('streams through the edge range route and advertises only after a verified explicit download', async () => {
+  it('isolates the guest cache by workspace and hash and stops using it on room exit', async () => {
+    const { bytes, sha256, options } = await makePdf(12);
+    await bind(sha256);
+    const blob = new Blob([bytes]);
+    expect(await getRoomBlobCache(sha256, options.docId, 'other-workspace')).toBeUndefined();
+    const otherHash = 'b'.repeat(64);
+    const unrelated = await getRoomBlobCache(otherHash, options.docId, workspaceId);
+    await unrelated!.write(blob);
+    expect(await db.blobs.get(otherHash)).toBeUndefined();
+    const cache = await getRoomBlobCache(sha256, options.docId, workspaceId);
+    await cache!.write(blob);
+    expect(await cache!.read()).toBeDefined();
+    stop!();
+    expect(cache!.signal.aborted).toBe(true);
+    expect(await cache!.read()).toBeUndefined();
+    expect(await getRoomBlobCache(sha256, options.docId, workspaceId)).toBeUndefined();
+  });
+
+  it('streams through the edge range route and caches only after a verified explicit download', async () => {
     const { bytes, sha256, options } = await makePdf(10);
     await bind(sha256);
-    const roomPeer = vi.spyOn(roomTransfer, 'fetchBlobFromRoom').mockResolvedValue(null);
-    const have = vi.spyOn(client, 'sendP2PHave');
     const headers = { 'Content-Length': String(bytes.length), 'Content-Type': 'application/pdf', 'Accept-Ranges': 'bytes' };
     const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
       if (init?.method === 'HEAD') return new Response(null, { headers });
@@ -329,7 +321,7 @@ describe('PDF source in a share room', () => {
 
     const source = await openPdfSourceWithWaterfall(shared, { ...options, workspaceId });
     if (source.mode !== 'range') throw new Error('Expected a range source');
-    expect(roomPeer).toHaveBeenCalledBefore(fetchMock);
+    expect(fetchMock.mock.calls.map(([, init]) => init?.method)).toEqual(['HEAD']);
     expect(useCollabStore.getState().lastBlobSource).toMatchObject({ channel: 'range', sha256 });
     const listener = vi.fn();
     source.rangeTransport.transportReady(listener);
@@ -338,13 +330,11 @@ describe('PDF source in a share room', () => {
     expect(fetchMock).toHaveBeenLastCalledWith(`${config.serverUrl}/api/blobs/${sha256}`, expect.objectContaining({
       headers: new Headers({ ...shareHeaders, Range: 'bytes=0-9' }),
     }));
-    expect(have).not.toHaveBeenCalledWith([sha256]);
     expect(await db.blobs.get(sha256)).toBeUndefined();
 
     expect(await db.blob_chunks.count()).toBe(1);
     expect(fetchMock).toHaveBeenCalledTimes(3);
     await source.fallbackDownload();
-    expect(have).toHaveBeenCalledWith([sha256]);
     expect(new Uint8Array(await (await db.blobs.get(sha256))!.blob.arrayBuffer())).toEqual(bytes);
     await inkDb.open();
     expect(await inkDb.blobs.get(sha256)).toBeUndefined();

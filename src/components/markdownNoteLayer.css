@@ -410,16 +410,18 @@ html[data-optical-tier='satin'] .ink-note > :is(.ink-note-toolbar, .ink-note-liv
   display: grid;
   place-items: center;
   pointer-events: auto;
+  width: max-content;
+  min-width: calc(5ch + 16px);
   white-space: nowrap;
   min-height: 18px;
-  height: 18px;
-  padding: 0 6px;
+  padding: 0 8px;
   color: var(--text-primary);
   border: 1px solid var(--border-hairline);
   border-radius: 999px;
   background: var(--surface);
   box-shadow: var(--ink-shadow-sm);
   font: 10px / 1 'JetBrains Mono', monospace;
+  font-variant-numeric: tabular-nums;
 }
 .ink-clip-page:not(:disabled):hover { color: var(--accent-strong); background: var(--surface-hover); cursor: pointer; }
 .ink-pdf-clip[data-interactive='false'] > .ink-clip-page:not(:disabled) { visibility: visible; pointer-events: auto; }
