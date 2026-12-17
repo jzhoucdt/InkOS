@@ -109,6 +109,25 @@ describe('workspace OCR math notes', () => {
     expect(useInkStore.getState().strokesByTarget[targetId]?.every(({ transcription }) => !transcription)).toBe(true);
   });
 
+  it('short-circuits disabled OCR without traversing the stroke collection', async () => {
+    const strokes = new Proxy([stroke('disabled', [[0, 0], [15, 24]])], {
+      get(target, property, receiver) {
+        if (property === 'map' || property === 'filter' || property === 'join' || property === 'some') {
+          throw new Error(`disabled OCR traversed strokes with ${String(property)}`);
+        }
+        return Reflect.get(target, property, receiver);
+      },
+    });
+    const initial = useInkStore.getInitialState();
+    useInkStore.setState({ ...initial, documents: [board], strokesByTarget: { [targetId]: strokes },
+      workspaceSettings: { ...initial.workspaceSettings, ocrProvider: 'disabled' },
+    }, true);
+
+    await act(() => root.render(<Workspace />));
+    await act(() => vi.advanceTimersByTimeAsync(950));
+    expect(useInkStore.getState().strokesByTarget[targetId]).toBe(strokes);
+  });
+
   it('processes only dirty clusters and keeps remaining same-generation tasks alive after writeback', async () => {
     const first = stroke('first', [[0, 0], [10, 10]]);
     const second = stroke('second', [[200, 0], [210, 10]]);

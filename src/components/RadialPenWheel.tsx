@@ -1,5 +1,5 @@
 import type * as React from 'react';
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Check, ChevronDown, Feather, LayoutGrid, LocateFixed, PanelBottom, Pencil, Plus, Redo2, RotateCcw, Trash2, Undo2,
@@ -482,7 +482,7 @@ export interface RadialPenWheelProps {
   clipAvailable?: boolean;
 }
 
-export function RadialPenWheel({ historyTarget, clipAvailable = false }: RadialPenWheelProps) {
+export const RadialPenWheel = memo(function RadialPenWheel({ historyTarget, clipAvailable = false }: RadialPenWheelProps) {
   const controller = usePenBoxController();
   const { writing, getCanvasCamera, activeTarget } = useCanvasInteraction();
   const tool = useInkStore((s) => s.activeTool);
@@ -635,10 +635,21 @@ export function RadialPenWheel({ historyTarget, clipAvailable = false }: RadialP
     const element = root.current;
     const parent = element?.offsetParent ?? element?.closest('.ink-workspace');
     if (!(parent instanceof HTMLElement)) return;
+    let mediaPanes: HTMLElement[] = [];
+    let measureFrame: number | null = null;
+    const scheduleMeasure = () => {
+      if (measureFrame !== null) return;
+      const callback = () => {
+        measureFrame = null;
+        measureMedia();
+      };
+      measureFrame = typeof window.requestAnimationFrame === 'function'
+        ? window.requestAnimationFrame(callback)
+        : window.setTimeout(callback, 0);
+    };
     const measureMedia = () => {
       const parentRect = parent.getBoundingClientRect();
       if (!parentRect.width) return;
-      const mediaPanes = Array.from(parent.querySelectorAll<HTMLElement>('.video-workspace, .video-controls'));
       if (!mediaPanes.length) { setMediaAvoidLeft(0); return; }
       const baseLeft = (trackSidebar && visibleSidebarWidth > 0
         ? Math.max(workspaceSidebarWidth, visibleSidebarWidth) + SIDEBAR_DOCK_OFFSET
@@ -659,16 +670,26 @@ export function RadialPenWheel({ historyTarget, clipAvailable = false }: RadialP
       }
       setMediaAvoidLeft((cur) => cur === nextLeft ? cur : nextLeft);
     };
-    measureMedia();
-    const resizeObserver = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measureMedia);
-    resizeObserver?.observe(parent);
-    const mountObserver = new MutationObserver(measureMedia);
-    mountObserver.observe(parent, { childList: true, subtree: true, attributes: true, attributeFilter: ['style', 'class'] });
-    window.addEventListener('resize', measureMedia);
+    const resizeObserver = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(scheduleMeasure);
+    const refreshMediaPanes = () => {
+      mediaPanes = Array.from(parent.querySelectorAll<HTMLElement>('.video-workspace, .video-controls'));
+      resizeObserver?.disconnect();
+      resizeObserver?.observe(parent);
+      mediaPanes.forEach((pane) => resizeObserver?.observe(pane));
+      scheduleMeasure();
+    };
+    refreshMediaPanes();
+    const mountObserver = new MutationObserver(refreshMediaPanes);
+    mountObserver.observe(parent, { childList: true, subtree: true });
+    window.addEventListener('resize', scheduleMeasure);
     return () => {
       mountObserver.disconnect();
       resizeObserver?.disconnect();
-      window.removeEventListener('resize', measureMedia);
+      window.removeEventListener('resize', scheduleMeasure);
+      if (measureFrame !== null) {
+        if (typeof window.cancelAnimationFrame === 'function') window.cancelAnimationFrame(measureFrame);
+        else window.clearTimeout(measureFrame);
+      }
     };
   }, [defaultSidebarDock, trackSidebar, visibleSidebarWidth, workspaceSidebarWidth, visualDiameter, visualHeight]);
 
@@ -1255,7 +1276,7 @@ export function RadialPenWheel({ historyTarget, clipAvailable = false }: RadialP
       onClose={() => openColor(false)} />, document.body)}
     </>}
   </LiquidSurface>;
-}
+});
 
 const toolSetIcons: Record<ToolSet['icon'], LucideIcon> = { math: LayoutGrid, paper: PanelBottom, chalkboard: Pencil, custom: Feather };
 

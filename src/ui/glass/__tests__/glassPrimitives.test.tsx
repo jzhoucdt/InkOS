@@ -10,10 +10,14 @@ import {
   exitWritingLock,
   installKeyboardFocusGuard,
   mountRefractionFilters,
+  pulseGlassMotion,
+  recordInkFrame,
   stepSpring,
   stepUnitSpring,
   updateProximity,
 } from '../glassEngine';
+import opticsSource from '../glassOptics.css?raw';
+import transferPillSource from '../../../components/transferStatusPill.css?raw';
 import { LiquidModal } from '../LiquidModal';
 import { LiquidNavRail } from '../LiquidNavRail';
 import { LiquidPillButton } from '../LiquidPillButton';
@@ -171,13 +175,90 @@ describe('Liquid Glass optical primitives', () => {
     expect(document.documentElement.getAttribute('data-ink-lock')).toBe('writing');
     expect(control.style.opacity).toBe('0.72');
     updateProximity(21, 21);
+    act(() => vi.advanceTimersByTime(16));
     expect(target.classList.contains('is-proximity-faded')).toBe(true);
     updateProximity(200, 200);
+    act(() => vi.advanceTimersByTime(16));
     expect(target.classList.contains('is-proximity-faded')).toBe(false);
     act(() => exitWritingLock());
     act(() => vi.advanceTimersByTime(200));
     expect(document.documentElement.hasAttribute('data-ink-lock')).toBe(false);
     expect(control.style.opacity).toBe('0.72');
+  });
+
+  it('locks glass motion and releases it after the settling window', () => {
+    vi.useFakeTimers();
+    const request = vi.spyOn(window, 'requestAnimationFrame');
+    enterWritingLock(10, 10);
+    recordInkFrame(16, 11, 12);
+    expect(request).not.toHaveBeenCalled();
+    expect(document.documentElement.dataset.glassMotion).toBe('active');
+    act(() => exitWritingLock());
+    expect(document.documentElement.dataset.glassMotion).toBe('active');
+    act(() => vi.advanceTimersByTime(210));
+    expect(document.documentElement.dataset.glassMotion).toBeUndefined();
+  });
+
+  it('shares a single on-demand frame and cancels pending work before visual unlock', () => {
+    vi.useFakeTimers();
+    const target = document.createElement('div');
+    target.dataset.lgProximityTarget = '';
+    target.getBoundingClientRect = () => new DOMRect(0, 0, 20, 20);
+    document.body.append(target);
+    const request = vi.spyOn(window, 'requestAnimationFrame');
+    const cancel = vi.spyOn(window, 'cancelAnimationFrame');
+    enterWritingLock(10, 10);
+    pulseGlassMotion();
+    recordInkFrame(12, 200, 200);
+    vi.advanceTimersByTime(250);
+    expect(request).toHaveBeenCalledOnce();
+    expect(target.classList.contains('is-proximity-faded')).toBe(false);
+    updateProximity(10, 10);
+    expect(request).toHaveBeenCalledTimes(2);
+    exitWritingLock();
+    expect(cancel).toHaveBeenCalledWith(request.mock.results[1].value);
+    updateProximity(10, 10);
+    vi.advanceTimersToNextFrame();
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(target.classList.contains('is-proximity-faded')).toBe(false);
+    expect(document.documentElement.dataset.inkLock).toBe('writing');
+    vi.advanceTimersByTime(210);
+  });
+
+  it('disables full-tier refraction during writing and glass motion', () => {
+    expect(opticsSource).toContain('data-glass-motion="active"');
+    expect(opticsSource).toMatch(/data-ink-lock="writing"[^}]*backdrop-filter: none !important/s);
+    expect(opticsSource).toMatch(/data-glass-motion="active"[^}]*-webkit-backdrop-filter: none !important/s);
+  });
+
+  it('isolates the syncing status animation from the SVG refraction layer', () => {
+    expect(transferPillSource).toMatch(/data-transfer-state="syncing"[^}]*backdrop-filter: none !important/s);
+    expect(transferPillSource).toMatch(/data-transfer-state="syncing"[^}]*lg-refract-backdrop[^}]*backdrop-filter: none !important/s);
+  });
+
+  it('measures proximity targets once per writing lock and reuses their rects', () => {
+    vi.useFakeTimers();
+    const target = document.createElement('div');
+    target.dataset.lgProximityTarget = '';
+    const measure = vi.fn(() => ({ left: 0, top: 0, right: 20, bottom: 20, width: 20, height: 20 } as DOMRect));
+    target.getBoundingClientRect = measure;
+    document.body.append(target);
+
+    enterWritingLock();
+    expect(measure).toHaveBeenCalledOnce();
+    updateProximity(21, 21);
+    updateProximity(22, 22);
+    act(() => vi.advanceTimersByTime(16));
+    expect(measure).toHaveBeenCalledOnce();
+    expect(target.classList.contains('is-proximity-faded')).toBe(true);
+    measure.mockReturnValue(new DOMRect(100, 100, 20, 20));
+    window.dispatchEvent(new Event('resize'));
+    updateProximity(22, 22);
+    vi.advanceTimersToNextFrame();
+    expect(measure).toHaveBeenCalledTimes(2);
+    expect(target.classList.contains('is-proximity-faded')).toBe(false);
+    exitWritingLock();
+    vi.advanceTimersByTime(210);
   });
 
   it('adds keyboard navigation focus state on Tab and removes it on pointer input', () => {

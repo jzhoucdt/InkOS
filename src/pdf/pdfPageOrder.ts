@@ -8,7 +8,9 @@ export interface OrderedPdfPage {
   paperConfig?: PaperConfig;
 }
 
-export function resolveActivePdfPage(frames: readonly { top: number; height: number }[], scrollTop: number, viewportHeight: number): number {
+export function resolveActivePdfPage(frames: readonly { top: number; height: number }[], scrollTop: number, viewportHeight: number, scrollHeight = 0): number {
+  if (frames.length && viewportHeight > 0 && scrollHeight > viewportHeight && scrollTop > 0 &&
+    scrollTop + viewportHeight >= scrollHeight - 1) return frames.length;
   const centerY = scrollTop + viewportHeight * 0.5;
   let closestPage = 1;
   let closestDistance = Infinity;

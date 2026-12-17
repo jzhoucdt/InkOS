@@ -42,11 +42,14 @@ export function parseSuiteProfile(value: unknown, base?: string): SuiteProfile |
   const string = (entry: unknown) => typeof entry === 'string' ? entry.trim() || undefined : undefined;
   const color = (entry: unknown) => typeof entry === 'string' && /^#[0-9a-f]{6}$/i.test(entry) ? entry : undefined;
   const themeMode = record.themeMode;
+  const avatar = [record.avatarUrl, record.avatar_url, record.avatar].find((value) => value !== undefined);
+  const avatarUrl = safeAvatar(string(avatar), base);
+  const removeAvatar = avatar === null || (typeof avatar === 'string' && !avatar.trim());
   return {
     accountId: string(record.accountId) ?? string(record.account_id),
     name: string(record.nickname) ?? string(record.display_name) ?? string(record.displayName) ?? string(record.name),
     username: string(record.username), phone: string(record.phone),
-    avatarUrl: safeAvatar(string(record.avatarUrl) ?? string(record.avatar_url), base), accentColor: color(record.accentColor),
+    ...(avatarUrl || removeAvatar ? { avatarUrl } : {}), accentColor: color(record.accentColor),
     lightAccentColor: color(record.lightAccentColor), darkAccentColor: color(record.darkAccentColor),
     themeMode: themeMode === 'light' || themeMode === 'dark' || themeMode === 'system' ? themeMode : undefined,
   };
@@ -91,13 +94,26 @@ export function isAccountAvatar(url: string, config: SuiteExtensionConfig, serve
 
 let activeProfile: SuiteProfile | undefined;
 let remoteProfile: SuiteProfile | undefined;
-let activeToken: string | undefined;
-let anonymousProfileSuppressed = false;
+interface ProfileSession { token?: string; serverUrl: string; accountId?: string }
+let activeSession: ProfileSession | undefined;
 let appliedTheme: string | undefined;
-interface ProfileRequest { config: SuiteExtensionConfig; token?: string; serverUrl: string }
-let fetchedProfile: ProfileRequest | undefined;
-let currentRequest: (ProfileRequest & { controller: AbortController; promise: Promise<void> }) | undefined;
+const profileCooldownMs = 60_000;
+let lastAttempt: { source: string; startedAt: number } | undefined;
+let currentRequest: { controller: AbortController; promise: Promise<void> } | undefined;
 const listeners = new Set<() => void>();
+
+function sameSession(token: string | undefined, serverUrl: string, accountId?: string): boolean {
+  return activeSession !== undefined && activeSession.token === token && activeSession.serverUrl === serverUrl &&
+    activeSession.accountId === accountId;
+}
+
+function resetRefresh(): void {
+  currentRequest?.controller.abort();
+  currentRequest = undefined;
+  lastAttempt = undefined;
+  remoteProfile = undefined;
+  appliedTheme = undefined;
+}
 
 function subscribe(listener: () => void): () => void {
   listeners.add(listener);
@@ -105,9 +121,9 @@ function subscribe(listener: () => void): () => void {
 }
 
 export function useActiveSuiteProfile(): SuiteProfile | undefined {
-  const { authToken, accountId } = useInkStore((state) => state.workspaceSettings);
+  const { authToken, serverUrl, accountId } = useInkStore((state) => state.workspaceSettings);
   return useSyncExternalStore(subscribe, () => {
-    if ((authToken || undefined) !== activeToken || (accountId && activeProfile?.accountId && accountId !== activeProfile.accountId)) return;
+    if (!sameSession(authToken || undefined, serverUrl, accountId)) return;
     return activeProfile;
   }, () => undefined);
 }
@@ -115,7 +131,8 @@ export function useActiveSuiteProfile(): SuiteProfile | undefined {
 function publish(profile: SuiteProfile | undefined): void {
   const state = useInkStore.getState();
   const settings = state.workspaceSettings;
-  if (profile && activeToken && activeToken === settings.authToken && settings.accountId && settings.accountId === profile.accountId) {
+  if (profile && settings.authToken && settings.accountId && settings.accountId === profile.accountId &&
+      sameSession(settings.authToken, settings.serverUrl, settings.accountId)) {
     const { name, username, avatarUrl } = profile;
     const accountProfile = { name, username, avatarUrl: avatarUrl?.includes('?') ? undefined : avatarUrl };
     const previous = settings.accountProfile;
@@ -141,80 +158,88 @@ function applyProfileTheme(config: SuiteExtensionConfig, profile: SuiteProfile):
 }
 
 function mergeProfiles(...profiles: (SuiteProfile | undefined)[]): SuiteProfile {
-  return Object.fromEntries(profiles.flatMap((profile) => Object.entries(profile ?? {}).filter(([, value]) => value !== undefined)));
+  return Object.fromEntries(profiles.flatMap((profile) => Object.entries(profile ?? {})
+    .filter(([key, value]) => value !== undefined || key === 'avatarUrl')));
 }
 
-function setActiveSuiteProfile(profile: SuiteProfile | undefined, token?: string): void {
-  if (activeToken !== token) {
-    currentRequest?.controller.abort();
-    currentRequest = undefined;
-    fetchedProfile = undefined;
-    remoteProfile = undefined;
-    if (activeProfile?.accountId !== profile?.accountId) appliedTheme = undefined;
-  }
-  activeToken = token;
-  if (token) anonymousProfileSuppressed = false;
+function setActiveSuiteProfile(profile: SuiteProfile | undefined, session: ProfileSession): void {
+  if (!sameSession(session.token, session.serverUrl, session.accountId)) resetRefresh();
+  activeSession = session;
   publish(profile);
 }
 
 export function applyVerifiedAccount(account: { accountId: string }, token: string, login?: unknown): void {
-  const { serverUrl } = useInkStore.getState().workspaceSettings;
-  const previous = activeToken === token && (!activeProfile?.accountId || activeProfile.accountId === account.accountId) ? activeProfile : undefined;
+  const { serverUrl, authToken, accountId } = useInkStore.getState().workspaceSettings;
+  if (authToken !== token || (accountId && accountId !== account.accountId)) return;
+  const previous = sameSession(token, serverUrl, accountId) && (!activeProfile?.accountId || activeProfile.accountId === account.accountId) ? activeProfile : undefined;
   const remote = previous && (!remoteProfile?.accountId || remoteProfile.accountId === account.accountId) ? remoteProfile : undefined;
   setActiveSuiteProfile(mergeProfiles(previous, parseSuiteProfile(login, serverUrl), parseSuiteProfile(account, serverUrl),
-    remote, { accountId: account.accountId }), token);
+    remote, { accountId: account.accountId }), { token, serverUrl, accountId });
 }
 
 export function clearActiveSuiteProfile(): void {
-  currentRequest?.controller.abort();
-  currentRequest = undefined;
-  fetchedProfile = undefined;
-  remoteProfile = undefined;
-  activeToken = undefined;
-  anonymousProfileSuppressed = true;
-  appliedTheme = undefined;
+  resetRefresh();
+  activeSession = undefined;
   publish(undefined);
 }
 
 export function refreshActiveSuiteProfile(config: SuiteExtensionConfig, token?: string): Promise<void> {
-  const { serverUrl, accountId, accountProfile } = useInkStore.getState().workspaceSettings;
-  if (activeToken !== token) {
+  const { serverUrl, accountId, accountProfile, authToken } = useInkStore.getState().workspaceSettings;
+  if ((authToken || undefined) !== token) return Promise.resolve();
+  if (!sameSession(token, serverUrl, accountId)) {
     const cached = token && accountId && accountProfile ? { ...parseSuiteProfile(accountProfile, serverUrl), accountId } : undefined;
-    setActiveSuiteProfile(cached, token);
+    setActiveSuiteProfile(cached, { token, serverUrl, accountId });
   }
-  if (activeProfile) applyProfileTheme(config, activeProfile);
-  if (!config.enabled || !config.sso || (!token && (config.cloud?.enabled || anonymousProfileSuppressed))) {
+  if (!config.enabled || !config.sso || !token) {
+    resetRefresh();
     return Promise.resolve();
   }
-  if (currentRequest?.config === config && currentRequest.token === token && currentRequest.serverUrl === serverUrl) return currentRequest.promise;
-  currentRequest?.controller.abort();
+  const source = JSON.stringify([config.sso.endpoint, config.sso.profilePath, config.cloud?.defaultServerUrl]);
+  if (lastAttempt && lastAttempt.source !== source) resetRefresh();
+  if (activeProfile) applyProfileTheme(config, activeProfile);
+  if (currentRequest) return currentRequest.promise;
+  const startedAt = Date.now();
+  if (lastAttempt && startedAt - lastAttempt.startedAt < profileCooldownMs) return Promise.resolve();
+  lastAttempt = { source, startedAt };
   const controller = new AbortController();
   const promise = fetchSuiteProfile(config, { token, serverUrl, signal: controller.signal }).then((profile) => {
     if (controller.signal.aborted || !profile) return;
     const current = useInkStore.getState().workspaceSettings;
-    if ((current.authToken || undefined) !== token || current.serverUrl !== serverUrl) return;
+    if ((current.authToken || undefined) !== token || current.serverUrl !== serverUrl || current.accountId !== accountId) return;
     const verifiedId = current.accountId;
     if (verifiedId && profile.accountId && profile.accountId !== verifiedId) return;
-    remoteProfile = profile;
+    const { avatarUrl, ...details } = profile;
+    remoteProfile = details;
     publish(mergeProfiles(activeProfile, profile, { accountId: verifiedId }));
     if (activeProfile) applyProfileTheme(config, activeProfile);
   }).catch(() => undefined).finally(() => {
     if (currentRequest?.controller !== controller) return;
-    fetchedProfile = { config, token, serverUrl };
     currentRequest = undefined;
   });
-  currentRequest = { config, token, serverUrl, controller, promise };
+  currentRequest = { controller, promise };
   return promise;
 }
 
 export function useSuiteProfile(config: SuiteExtensionConfig, token?: string): SuiteProfile | undefined {
   const hydrated = useInkStore((state) => state.hydrated);
   const serverUrl = useInkStore((state) => state.workspaceSettings.serverUrl);
+  const accountId = useInkStore((state) => state.workspaceSettings.accountId);
   const profile = useActiveSuiteProfile();
   useEffect(() => {
-    if (hydrated && (fetchedProfile?.config !== config || fetchedProfile.token !== token || fetchedProfile.serverUrl !== serverUrl)) {
-      void refreshActiveSuiteProfile(config, token);
-    }
-  }, [config, hydrated, token, serverUrl]);
+    if (!hydrated || !token) return;
+    void refreshActiveSuiteProfile(config, token);
+    if (!config.enabled || !config.sso) return;
+    const refresh = () => {
+      if (document.visibilityState === 'visible' && sameSession(token, serverUrl, accountId)) {
+        void refreshActiveSuiteProfile(config, token);
+      }
+    };
+    window.addEventListener('focus', refresh);
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      window.removeEventListener('focus', refresh);
+      document.removeEventListener('visibilitychange', refresh);
+    };
+  }, [config, hydrated, token, serverUrl, accountId]);
   return profile;
 }

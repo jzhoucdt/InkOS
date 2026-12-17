@@ -118,6 +118,7 @@ html.dark .study-pane .pdf-workspace {
   overflow-anchor: none;
   overscroll-behavior: contain;
   scrollbar-gutter: stable;
+  container-type: size;
 }
 
 .pdf-clip-mode-banner.pdf-link-mode-toggle {
@@ -168,7 +169,12 @@ html.dark .study-pane .pdf-workspace {
 .pdf-scroll[data-panning], .pdf-scroll[data-panning] .ink-canvas { cursor: grabbing; }
 .pdf-scroll[data-pan-ready], .pdf-scroll[data-panning] { touch-action: none; }
 
-.pdf-pages { position: relative; min-width: 100%; }
+.pdf-pages {
+  position: relative;
+  min-width: 100%;
+  box-sizing: content-box;
+  padding-bottom: min(50cqh, max(45vh, calc(var(--pen-dock-clearance, 0px) + 48px)));
+}
 
 .pdf-center-cursor {
   position: absolute;
@@ -188,10 +194,23 @@ html.dark .study-pane .pdf-workspace {
   right: 18px;
 }
 
-.pdf-center-cursor[data-scrolling] {
+.pdf-center-cursor[data-scrolling], .pdf-center-cursor:has(button) {
   opacity: 1;
   transform: translateY(-50%) translateX(0);
 }
+
+.pdf-center-cursor:has(button) {
+  top: max(16px, min(50%, calc(100% - var(--pen-dock-clearance, 0px) - 60px)));
+  z-index: 9;
+}
+
+button.pdf-center-cursor-pill {
+  pointer-events: auto;
+  cursor: pointer;
+  min-height: 28px;
+}
+
+button.pdf-center-cursor-pill:is(:hover, :focus-visible) { color: var(--accent); }
 
 .pdf-center-cursor-pill {
   display: inline-flex;

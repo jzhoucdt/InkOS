@@ -1,6 +1,8 @@
-import type { InkRasterMessage, InkRasterRequest, InkRasterResponse } from './inkRaster';
+import { packRasterStrokes, trimRasterCache } from './inkRaster';
+import type { InkRasterMessage, InkRasterRequest, InkRasterResponse, InkRasterTileRequest } from './inkRaster';
+import type { Stroke } from '../types/ink';
 
-export type { InkRasterRequest } from './inkRaster';
+export type { InkRasterRequest, InkRasterTileRequest } from './inkRaster';
 
 export type InkRasterDegradeReason = 'worker-unavailable' | 'offscreen-canvas-unavailable' | 'offscreen-2d-unavailable' |
   'worker-start-failed' | 'worker-error' | 'worker-message-error' | 'worker-post-failed' | 'rasterization-failed';
@@ -12,7 +14,14 @@ export interface InkRasterWorkerStats {
 }
 
 type ResolveBitmap = (bitmap: ImageBitmap | undefined) => void;
-const pending = new Map<number, ResolveBitmap>();
+interface PendingIncremental {
+  request: InkRasterTileRequest;
+  resolve: ResolveBitmap;
+  attempts: number;
+}
+
+const pending = new Map<number, PendingIncremental | ResolveBitmap>();
+const syncedStrokes = new Map<string, Stroke>();
 let worker: Worker | null | undefined;
 let reasons: InkRasterDegradeReason[] = [];
 let nextId = 0;
@@ -21,8 +30,12 @@ function disableWorker(...errors: InkRasterDegradeReason[]): void {
   worker?.terminate();
   worker = null;
   reasons = errors;
+  syncedStrokes.clear();
   // 解开所有待处理瓦片，画布可以立刻使用同步栅格化路径。
-  for (const resolve of pending.values()) resolve(undefined);
+  for (const operation of pending.values()) {
+    if (typeof operation === 'function') operation(undefined);
+    else operation.resolve(undefined);
+  }
   pending.clear();
 }
 
@@ -50,6 +63,21 @@ function getWorker(): Worker | null {
   try {
     worker = new Worker(new URL('./inkRaster.worker.ts', import.meta.url), { type: 'module' });
     worker.onmessage = ({ data }: MessageEvent<InkRasterResponse>) => {
+      if (data?.kind === 'missing') {
+        const operation = pending.get(data.id);
+        if (!operation || typeof operation === 'function') return;
+        pending.delete(data.id);
+        if (operation.request.strokes.some((stroke) => syncedStrokes.get(stroke.id) !== stroke)) {
+          operation.resolve(undefined);
+        } else if (operation.attempts >= 2 || !data.strokeIds?.length) {
+          operation.resolve(undefined);
+          disableWorker('rasterization-failed');
+        } else {
+          operation.attempts++;
+          sendIncremental(operation, new Set(data.strokeIds));
+        }
+        return;
+      }
       if (data?.kind === 'error') {
         disableWorker('rasterization-failed');
         return;
@@ -58,9 +86,17 @@ function getWorker(): Worker | null {
         disableWorker('worker-message-error');
         return;
       }
-      const resolve = pending.get(data.id);
+      const operation = pending.get(data.id);
       pending.delete(data.id);
-      if (resolve) resolve(data.bitmap);
+      if (operation) {
+        if (typeof operation === 'function') operation(data.bitmap);
+        else if (operation.request.strokes.every((stroke) => syncedStrokes.get(stroke.id) === stroke)) {
+          operation.resolve(data.bitmap);
+        } else {
+          data.bitmap.close();
+          operation.resolve(undefined);
+        }
+      }
       else data.bitmap.close();
     };
     worker.onerror = (event) => {
@@ -88,9 +124,55 @@ export function rasterizeInkTileInWorker(request: InkRasterRequest): Promise<Ima
     try {
       background.postMessage({ id, request } satisfies InkRasterMessage);
     } catch {
+      pending.delete(id);
+      resolve(undefined);
       disableWorker('worker-post-failed');
     }
   });
+}
+
+export function releaseRasterStrokes(removed: readonly Stroke[]): void {
+  if (!worker || !syncedStrokes.size || !removed.length) return;
+  const strokeIds: string[] = [];
+  for (const stroke of removed) {
+    if (syncedStrokes.get(stroke.id) !== stroke) continue;
+    syncedStrokes.delete(stroke.id);
+    strokeIds.push(stroke.id);
+  }
+  if (!strokeIds.length) return;
+  try {
+    worker.postMessage({ kind: 'delete', strokeIds } satisfies InkRasterMessage);
+  } catch {
+    disableWorker('worker-post-failed');
+  }
+}
+
+function sendIncremental(operation: PendingIncremental, missing?: ReadonlySet<string>): void {
+  if (!worker) return operation.resolve(undefined);
+  const id = nextId++;
+  pending.set(id, operation);
+  const { tile, strokes } = operation.request;
+  const changed: Stroke[] = [];
+  const strokeIds: string[] = [];
+  for (const stroke of strokes) {
+    strokeIds.push(stroke.id);
+    if (missing?.has(stroke.id) || syncedStrokes.get(stroke.id) !== stroke) changed.push(stroke);
+    syncedStrokes.delete(stroke.id);
+    syncedStrokes.set(stroke.id, stroke);
+  }
+  trimRasterCache(syncedStrokes);
+  try {
+    const delta = changed.length ? packRasterStrokes(changed) : undefined;
+    worker.postMessage({ kind: 'render', id, tile, strokeIds, delta } satisfies InkRasterMessage,
+      delta ? [delta.points.buffer] : []);
+  } catch {
+    disableWorker('worker-post-failed');
+  }
+}
+
+export function rasterizeInkTileIncrementally(request: InkRasterTileRequest): Promise<ImageBitmap | undefined> | undefined {
+  if (!getWorker()) return undefined;
+  return new Promise((resolve) => sendIncremental({ request, resolve, attempts: 0 }));
 }
 
 export function getInkRasterWorkerStats(): InkRasterWorkerStats {

@@ -3,6 +3,7 @@ import { Check, Cpu, Database, Info, LogIn, Moon, PenLine, RotateCcw, ScanText, 
 import { useEffect, useId, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react';
 import { PAPER_TONE_PRESETS, paperColors, paperLineColors, resolvePaperBackground, resolvePaperLineColor } from '../canvas/paperRenderer';
 import { clearTileCaches, getTileCacheStats } from '../canvas/tileCache';
+import { useSyncDisplay } from '../sync/syncDisplay';
 import { DEFAULT_ACCENT, effectiveAccent, suiteConfig } from '../config/suiteConfig';
 import { inkDb } from '../db/inkDb';
 import { clearPdfTextFtsCache } from '../db/pdfTextIndex';
@@ -465,6 +466,8 @@ function SnapshotSettings({ config }: { config: SyncConfig }) {
 }
 
 function SyncSettings({ onSync, syncStatus, onCloudAuth }: Pick<SettingsModalProps, 'onSync' | 'syncStatus' | 'onCloudAuth'>) {
+  const display = useSyncDisplay();
+  syncStatus ??= display.status;
   const settings = useInkStore((state) => state.workspaceSettings);
   const change = useInkStore((state) => state.setWorkspaceSettings);
   const [draft, setDraft] = useState<{ serverUrl: string; authToken: string }>();

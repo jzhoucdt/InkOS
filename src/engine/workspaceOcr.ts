@@ -1,14 +1,16 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { evaluateMathNote } from './mathNotes';
 import { assignDirtyClusters } from './cluster';
 import { collectLeftExpressionStrokes, detectTrailingEquals } from './handwrittenMath';
 import { createLocalOcrProvider, getWorkspaceOcrBackend, isGuestMathAvailable } from './localOcr';
 import { useCollabStore } from '../store/collabStore';
-import { useInkStore } from '../store/useInkStore';
+import { getIncrementalStrokeChanges, useInkStore } from '../store/useInkStore';
 import type { BBox, CanvasTargetId, Stroke } from '../types/ink';
 import { hashStrokeIds } from './transcriptionFingerprint';
 
 export const MAX_AUTO_OCR_CLUSTER_STROKES = 120;
+
+const EMPTY_STROKES: readonly Stroke[] = [];
 
 const trailingEquals = /[=\uff1d]\s*(?:\$\$?|\\[\])])?$/;
 const symbolicCommand = /^(?:solve|diff|integrate)\s*\(/i;
@@ -25,25 +27,56 @@ function endsWithHandwrittenEquals(group: Stroke[], bbox: BBox): boolean {
     && collectLeftExpressionStrokes(group.filter(({ layerId }) => layerId === last.layerId), equals).length);
 }
 
+function sameStrokeGeometry(left: Stroke, right: Stroke): boolean {
+  return left.id === right.id && left.targetId === right.targetId && left.layerId === right.layerId
+    && left.updatedAt === right.updatedAt && left.createdAt === right.createdAt && left.dirty === right.dirty
+    && left.pointerType === right.pointerType && left.pressureGamma === right.pressureGamma
+    && left.points === right.points && left.bbox === right.bbox && left.brush === right.brush
+    && left.shape === right.shape && left.rulerSnap === right.rulerSnap;
+}
+
+function isTranscriptionWriteback(
+  removed: readonly Stroke[], inserted: readonly Stroke[],
+): boolean {
+  if (removed.length !== inserted.length || removed.length === 0) return false;
+  const insertedById = new Map(inserted.map((stroke) => [stroke.id, stroke]));
+  return removed.every((stroke) => {
+    const replacement = insertedById.get(stroke.id);
+    return replacement !== undefined && sameStrokeGeometry(stroke, replacement);
+  });
+}
+
 export function useWorkspaceOcr(targetId: CanvasTargetId, writing: boolean, ready: boolean): void {
   // Subscribe to geometry/content generations only. OCR write-back replaces the
   // stroke array and transcription fields, but must not cancel the remaining
   // clusters from the same generation.
-  const geometryGeneration = useInkStore((state) => (state.strokesByTarget[targetId] ?? [])
-    .map(({ id, updatedAt, dirty, bbox }) => `${id}:${updatedAt}:${dirty ? 1 : 0}:${bbox.minX},${bbox.minY},${bbox.maxX},${bbox.maxY}`)
-    .join('|'));
   const settings = useInkStore((state) => state.workspaceSettings);
   const guest = useCollabStore((state) => state.mode === 'guest');
   const guestCanRecognize = useCollabStore((state) => state.permission === 'edit' && state.allowMathOcr && state.connectionStatus !== 'closed');
   const { mathAutoEval } = settings;
   const engine = guest && !guestCanRecognize ? 'disabled' : settings.ocrProvider;
+  // Array identity is the store's cheap monotonic content token. It changes
+  // when strokes change, while transcription write-back keeps the active OCR
+  // run alive because the work itself is never cancelled by this selector.
+  const strokes = useInkStore((state) => engine === 'disabled'
+    ? EMPTY_STROKES
+    : (state.strokesByTarget[targetId] ?? EMPTY_STROKES));
+  const latestStrokes = useRef<readonly Stroke[]>(strokes);
+  latestStrokes.current = strokes;
+  const strokesRevision = useRef<{ strokes: readonly Stroke[] | undefined; value: number }>({ strokes: undefined, value: 0 });
+  if (engine !== 'disabled' && strokesRevision.current.strokes !== strokes) {
+    const delta = getIncrementalStrokeChanges(strokesRevision.current.strokes, strokes);
+    if (delta.changed && !isTranscriptionWriteback(delta.removed, delta.inserted)) strokesRevision.current.value += 1;
+    strokesRevision.current.strokes = strokes;
+  }
+  const strokesGeneration = strokesRevision.current.value;
   const { backendUrl, authToken, shareHeaders } = getWorkspaceOcrBackend(settings);
   const shareToken = shareHeaders?.['X-InkOS-Share-Token'];
   const shareSession = shareHeaders?.['X-InkOS-Share-Session'];
   useEffect(() => {
     if (!ready || writing || engine === 'disabled') return;
-    const strokes = useInkStore.getState().strokesByTarget[targetId];
-    if (!strokes?.some(({ dirty, transcription, updatedAt }) =>
+    const currentStrokes = latestStrokes.current;
+    if (!currentStrokes?.some(({ dirty, transcription, updatedAt }) =>
       dirty && (!transcription || updatedAt > transcription.updatedAt))) return;
     const controller = new AbortController();
     const timer = setTimeout(() => {
@@ -51,7 +84,7 @@ export function useWorkspaceOcr(targetId: CanvasTargetId, writing: boolean, read
         const roomHeaders = shareToken ? { 'X-InkOS-Share-Token': shareToken, 'X-InkOS-Share-Session': shareSession } : undefined;
         const provider = createLocalOcrProvider({ engine, backendUrl, authToken, shareHeaders: roomHeaders,
           ...(guest ? { mode: 'formula' } : {}) });
-        const eligible = strokes.filter(({ layerId, brush }) => layerId !== 'ai-notes' && !['highlighter', 'eraser'].includes(brush.kind));
+        const eligible = currentStrokes.filter(({ layerId, brush }) => layerId !== 'ai-notes' && !['highlighter', 'eraser'].includes(brush.kind));
         const groups = new Map<string, Stroke[]>();
         assignDirtyClusters(eligible).forEach(({ cluster_id }, index) => {
           if (!cluster_id) return;
@@ -95,7 +128,7 @@ export function useWorkspaceOcr(targetId: CanvasTargetId, writing: boolean, read
       })().catch(console.error);
     }, 950);
     return () => { clearTimeout(timer); controller.abort(); };
-  }, [authToken, backendUrl, engine, geometryGeneration, guest, mathAutoEval, ready, shareToken, shareSession, targetId, writing]);
+  }, [authToken, backendUrl, engine, guest, mathAutoEval, ready, shareToken, shareSession, strokesGeneration, targetId, writing]);
 }
 
 export function WorkspaceOcrSubscription({ targetId, writing, ready }: {

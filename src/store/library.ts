@@ -114,7 +114,7 @@ function mergeReadingState<T extends Partial<ReadingState>>(base: T, patch: Part
   return next;
 }
 
-function sameValue(left: unknown, right: unknown): boolean {
+export function sameValue(left: unknown, right: unknown): boolean {
   if (Object.is(left, right)) return true;
   if (!left || !right || typeof left !== 'object' || typeof right !== 'object') return false;
   if (Array.isArray(left) || Array.isArray(right)) {
@@ -224,20 +224,29 @@ async function reloadLibrary(upgradeWheel: boolean, canApply: () => boolean): Pr
     const recentIds = state.recentIds.filter((id) => active.has(id));
     const activeTabId = state.activeTabId && !openTabIds.includes(state.activeTabId) ? openTabIds.at(-1) ?? null : state.activeTabId;
     const previousDocuments = new Map(state.documents.map((doc) => [doc.id, doc]));
+    const nextDocuments = documents.map((doc) => {
+      const patch = readingPatches.get(doc.id);
+      const next = patch ? { ...doc, readingState: mergeReadingState(doc.readingState, patch) } : doc;
+      const before = previousDocuments.get(doc.id);
+      return before && sameValue(before, next) ? before : next;
+    });
+    const unchanged = nextDocuments.length === state.documents.length
+      && nextDocuments.every((doc, index) => doc === state.documents[index]);
+    const sameFolders = sameValue(state.folders, folders);
+    if (unchanged && sameFolders && sameValue(openTabIds, state.openTabIds)
+      && sameValue(recentIds, state.recentIds) && activeTabId === state.activeTabId) return state;
     return {
-      documents: documents.map((doc) => {
-        const patch = readingPatches.get(doc.id);
-        const next = patch ? { ...doc, readingState: mergeReadingState(doc.readingState, patch) } : doc;
-        const before = previousDocuments.get(doc.id);
-        return !upgradeWheel && before && JSON.stringify(before) === JSON.stringify(next) ? before : next;
-      }),
-      folders, openTabIds, activeTabId, recentIds,
+      documents: unchanged ? state.documents : nextDocuments,
+      folders: sameFolders ? state.folders : folders,
+      openTabIds: sameValue(openTabIds, state.openTabIds) ? state.openTabIds : openTabIds,
+      recentIds: sameValue(recentIds, state.recentIds) ? state.recentIds : recentIds,
+      activeTabId,
     };
   });
   const activeId = store.getState().activeTabId;
   const before = previous.documents.find(({ id }) => id === previous.activeTabId)?.toolWheel;
   const after = documents.find(({ id }) => id === activeId)?.toolWheel;
-  if (activeId && (activeId !== previous.activeTabId || JSON.stringify(before) !== JSON.stringify(after))) {
+  if (activeId && (activeId !== previous.activeTabId || !sameValue(before, after))) {
     loadTabWheel(activeId, upgradeWheel);
   }
   return true;

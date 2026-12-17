@@ -4,7 +4,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { inkDb } from '../../db/inkDb';
-import { getCachedPersonalGlyphBank, loadPersonalGlyphBank } from '../../engine/personalGlyphBank';
+import { clearPersonalGlyphBank, getCachedPersonalGlyphBank, loadPersonalGlyphBank } from '../../engine/personalGlyphBank';
 import { computePointsBBox } from '../../engine/spatialIndex';
 import { newDocument } from '../../store/library';
 import { useInkStore } from '../../store/useInkStore';
@@ -38,6 +38,7 @@ describe('learning from a mounted Math Notes answer', () => {
     vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
     await inkDb.open();
     await loadPersonalGlyphBank();
+    await clearPersonalGlyphBank();
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const input = [
       leftStroke('first-one', [[12, 1], [10, 24]]),
@@ -58,6 +59,7 @@ describe('learning from a mounted Math Notes answer', () => {
     await act(() => root.unmount());
     vi.useRealTimers();
     await useInkStore.getState().flushPersistence();
+    await clearPersonalGlyphBank();
     await inkDb.delete();
     mount.remove();
     vi.restoreAllMocks();
@@ -72,6 +74,8 @@ describe('learning from a mounted Math Notes answer', () => {
     await act(() => root.render(<CanvasInteractionProvider onOpenPdf={noop}>
       <InkCanvas targetId={targetId} zoom={1} />
     </CanvasInteractionProvider>));
+    await act(() => useInkStore.getState().setWorkspaceSettings({ autoLearnHandwriting: enabled }));
+    expect(useInkStore.getState().workspaceSettings.autoLearnHandwriting).toBe(enabled);
     const canvas = mount.querySelector<HTMLElement>('.ink-canvas')!;
     Object.assign(canvas, { setPointerCapture: noop, hasPointerCapture: () => true, releasePointerCapture: noop });
     let timestamp = 0;

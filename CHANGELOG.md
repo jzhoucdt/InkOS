@@ -1,5 +1,11 @@
 # Changelog
 
+## [v0.5.3] - 2026-12-14
+
+Reduce writing and page-turn stutter, correct landscape PDF page detection and refresh account avatars on window focus.
+
+减少书写与翻页卡顿，修正横向 PDF 页码识别，并在窗口聚焦时刷新账户头像。
+
 ## [v0.5.2] - 2026-12-14
 
 Refine workspace creation, scoped blob caching, editable PDF clips, reading positions and native web-pane navigation.

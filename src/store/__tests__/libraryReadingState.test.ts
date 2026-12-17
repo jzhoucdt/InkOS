@@ -176,4 +176,21 @@ describe('saved reading state', () => {
       pageScratchpadCameras: { 1: updatedFirstPage, 2: secondPage }, docScratchpadCamera: wholeDocument,
     });
   });
+
+  it('reuses document and array references after an unchanged library reload', async () => {
+    const workspace = newDocument('board', 'Workspace', 'stable-workspace');
+    workspace.workspace = resolveStudyWorkspace(workspace, [workspace]);
+    await inkDb.documents.put(workspace);
+    useInkStore.setState({ documents: [workspace] });
+
+    await refreshLibrary();
+    const first = useInkStore.getState().documents;
+    await refreshLibrary();
+    const second = useInkStore.getState().documents;
+
+    expect(second).toBe(first);
+    expect(second[0]).toBe(first[0]);
+    expect(second[0].workspace).toBe(first[0].workspace);
+    expect(second[0].readingState).toBe(first[0].readingState);
+  });
 });

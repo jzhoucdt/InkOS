@@ -9,6 +9,8 @@ import { stripSyncOperationLegacyPayload } from './legacySyncPayload';
 import { createSyncClient, type SyncConfig, type SyncOperation } from './syncClient';
 
 export const pendingExitKey = 'pending-sync-on-exit';
+const EXIT_KEEPALIVE_DEBOUNCE_MS = 250;
+const KEEPALIVE_OPERATION_LIMIT = 75;
 
 function localWritesPending() {
   return useInkStore.getState().hasPendingPersistence() || hasPendingLibraryWrites();
@@ -71,22 +73,53 @@ export function keepaliveBody(ops: SyncOperation[]): string | undefined {
 export function installWebExitGuard(getConfig: () => SyncConfig | undefined, sync: () => Promise<unknown>) {
   let pending = 0;
   let body: string | undefined;
+  let refreshTimer: ReturnType<typeof setTimeout> | undefined;
+  let refreshGeneration = 0;
+  let disposed = false;
   const settings = useInkStore.getState().workspaceSettings;
-  // pagehide cannot reliably await IDB, so prepare a small retryable batch while the page is alive.
-  const queue = liveQuery(async () => {
-    const count = await inkDb.syncOps.count();
-    if (!count || !settings.syncEnabled || !settings.serverUrl.trim()) return { count };
-    const operations = await inkDb.syncOps.limit(75).toArray();
-    return { count, operations };
-  }).subscribe({
-    next({ count, operations }) {
+  const enabled = settings.syncEnabled && !!settings.serverUrl.trim();
+
+  function cancelRefresh() {
+    clearTimeout(refreshTimer);
+    refreshTimer = undefined;
+    ++refreshGeneration;
+  }
+
+  async function refreshBody() {
+    cancelRefresh();
+    const generation = refreshGeneration;
+    try {
+      const operations = await inkDb.syncOps.limit(KEEPALIVE_OPERATION_LIMIT).toArray();
+      if (!disposed && generation === refreshGeneration) body = keepaliveBody(operations);
+    } catch {
+      if (!disposed && generation === refreshGeneration) body = undefined;
+    }
+  }
+
+  const queue = liveQuery(() => inkDb.syncOps.count()).subscribe({
+    next(count) {
+      const previous = pending;
       pending = count;
-      body = operations && keepaliveBody(operations);
+      if (!enabled) return;
+      if (count <= previous) {
+        cancelRefresh();
+        body = undefined;
+      }
+      if (!count) return;
+      if (!previous) void refreshBody();
+      else {
+        ++refreshGeneration;
+        clearTimeout(refreshTimer);
+        refreshTimer = setTimeout(refreshBody, EXIT_KEEPALIVE_DEBOUNCE_MS);
+      }
     },
-    error() { body = undefined; },
+    error() {
+      cancelRefresh();
+      body = undefined;
+    },
   });
   let bound = false;
-  if (settings.syncEnabled && settings.serverUrl.trim()) {
+  if (enabled) {
     void import('./workspaceSync').then(({ assertWorkspaceSyncAccount }) => assertWorkspaceSyncAccount(settings))
       .then(() => { bound = true; }).catch(() => undefined);
   }
@@ -109,7 +142,9 @@ export function installWebExitGuard(getConfig: () => SyncConfig | undefined, syn
   function persistHidden() {
     if (document.visibilityState !== 'hidden') return;
     void flushLocal().then(() => {
-      if (settings.syncEnabled) return sync();
+      if (disposed || !enabled) return;
+      void refreshBody();
+      return sync();
     }).catch(() => undefined);
   }
 
@@ -117,6 +152,9 @@ export function installWebExitGuard(getConfig: () => SyncConfig | undefined, syn
   window.addEventListener('pagehide', pageHide);
   document.addEventListener('visibilitychange', persistHidden);
   return () => {
+    disposed = true;
+    cancelRefresh();
+    body = undefined;
     queue.unsubscribe();
     window.removeEventListener('beforeunload', beforeUnload);
     window.removeEventListener('pagehide', pageHide);

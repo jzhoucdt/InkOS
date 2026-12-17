@@ -22,42 +22,74 @@ export function mountNativePane(bridge: NonNullable<RuntimeAdapter['webPane']>, 
   let bounds = hidden;
   let frame = 0;
   let moving = false;
+  let measurePending = false;
   let opened = false;
   let cancelPendingOpen: (() => void) | undefined;
+  let tryOpen: (() => void) | undefined;
   const ready = new Promise<void>((resolve, reject) => {
     cancelPendingOpen = resolve;
-    function open() {
-      bounds = paneBounds(host);
-      if (bounds === hidden) {
-        frame = requestAnimationFrame(open);
-        return;
-      }
+    tryOpen = () => {
+      if (closed || frozen) return;
+      const next = paneBounds(host);
+      if (next === hidden) return;
+      tryOpen = undefined;
       cancelPendingOpen = undefined;
+      bounds = next;
       bridge.open(id, url, bounds, (state) => {
         if (!closed) onNavigation(state);
       }).then(() => {
         opened = true;
         resolve();
       }, reject);
-    }
-    open();
+    };
+    tryOpen();
   });
 
-  // Dock splits can translate a pane without resizing it. Coalesce in-flight
-  // moves and measure the latest position after the native call completes.
   function followDock() {
     if (closed) return;
-    frame = requestAnimationFrame(followDock);
-    if (moving) return;
+    if (!opened) {
+      tryOpen?.();
+      return;
+    }
     const next = frozen ? hidden : paneBounds(host);
     if (bounds.x === next.x && bounds.y === next.y && bounds.width === next.width && bounds.height === next.height) return;
     bounds = next;
     moving = true;
     void bridge.setBounds(id, bounds).catch(() => {
       if (!closed) onError();
-    }).finally(() => { moving = false; });
+    }).finally(() => {
+      moving = false;
+      if (measurePending) {
+        measurePending = false;
+        scheduleMeasure();
+      }
+    });
   }
-  void ready.then(followDock, () => { if (!closed) onError(); });
+
+  function scheduleMeasure() {
+    if (closed || frame) return;
+    if (moving) {
+      measurePending = true;
+      return;
+    }
+    frame = requestAnimationFrame(() => {
+      frame = 0;
+      followDock();
+    });
+  }
+
+  const resizeObserver = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(scheduleMeasure);
+  resizeObserver?.observe(host);
+  function onScroll(event: Event) {
+    if (!(event.target instanceof Node) || event.target.contains(host)) scheduleMeasure();
+  }
+  window.addEventListener('resize', scheduleMeasure);
+  window.addEventListener('scroll', onScroll, true);
+  const layoutObserver = typeof MutationObserver === 'undefined' ? undefined : new MutationObserver(scheduleMeasure);
+  for (let node: HTMLElement | null = host; node && node !== document.body; node = node.parentElement) {
+    layoutObserver?.observe(node, { childList: true, attributeFilter: ['class', 'style', 'hidden'] });
+  }
+  void ready.then(scheduleMeasure, () => { if (!closed) onError(); });
 
   async function run<T>(work: () => Promise<T>): Promise<T> {
     await ready;
@@ -72,10 +104,18 @@ export function mountNativePane(bridge: NonNullable<RuntimeAdapter['webPane']>, 
     seek: (anchor: WebPaneAnchor) => run(() => bridge.seekAnchor(id, anchor)),
     getAnchor: () => run(() => bridge.getAnchor(id)),
     capture: () => run(() => bridge.captureRegion(id)),
-    freeze(value: boolean) { frozen = value; },
+    freeze(value: boolean) {
+      frozen = value;
+      scheduleMeasure();
+    },
     dispose() {
+      if (closed) return;
       closed = true;
       cancelAnimationFrame(frame);
+      resizeObserver?.disconnect();
+      layoutObserver?.disconnect();
+      window.removeEventListener('resize', scheduleMeasure);
+      window.removeEventListener('scroll', onScroll, true);
       cancelPendingOpen?.();
       void ready.then(() => opened ? bridge.close(id) : undefined).catch(() => undefined);
     },

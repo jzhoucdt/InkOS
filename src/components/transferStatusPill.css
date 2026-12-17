@@ -146,7 +146,21 @@ html.is-kbd-nav .transfer-pill-anchor > button[data-transfer-pill].dynamic-statu
 
 .dynamic-status-pill[data-transfer-state="syncing"] .transfer-pill-ring {
   opacity: 0.84;
+  isolation: isolate;
+  will-change: transform;
   animation: transfer-ring-spin 1.5s linear infinite;
+}
+
+html[data-optical-tier="full"] .dynamic-status-pill[data-transfer-state="syncing"] {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+  background: var(--lg-control-bg);
+}
+
+html[data-optical-tier="full"] .dynamic-status-pill[data-transfer-state="syncing"] > .lg-refract-backdrop {
+  opacity: 0 !important;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
 }
 
 .dynamic-status-pill[data-transfer-state="error"] .transfer-pill-ring {

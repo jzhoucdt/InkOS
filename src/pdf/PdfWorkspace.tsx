@@ -70,6 +70,7 @@ interface PdfWorkspaceProps extends PdfDocumentOptions {
 }
 
 interface PdfDocumentOptions {
+  onOpenPageNotes?: () => void;
   readOnly?: boolean;
   paneId?: string;
   onClipSource?: (docId: string, page: number) => void;
@@ -138,9 +139,14 @@ const emptyHiddenPages: number[] = [];
 const pageGap = 42;
 const sideInset = 20;
 const scrollIdleMs = 150;
+const pageLockMs = 650;
 const minimumZoom = 0.1;
 const maximumZoom = 5;
 const clampZoom = (zoom: number) => Math.max(minimumZoom, Math.min(maximumZoom, zoom));
+
+function pageScrollTop(frame: PageFrame, height: number): number {
+  return Math.max(0, frame.top - Math.max(pageGap / 2, (height - frame.height) / 2));
+}
 
 function pageAt(layout: Layout, y: number): number {
   let low = 0;
@@ -289,7 +295,7 @@ function PdfDocumentViewport({ source, loaded, zoom, setZoom, registerFit, onCli
   onPageCount, onCover, virtualPages: suppliedVirtualPages, hiddenPages: suppliedHiddenPages, onPdfPagesChange,
   onVirtualPagesChange, onExportPages, onImportPageFrames, onShowImportCanvas,
   thumbnailConcurrency = 3, readOnly = false, paneId,
-  embeddedInMultiPane = false, isFocusedPane = true, docLabel, onFocusPane, onPageChange, organizerOpen: externalOrganizerOpen,
+  embeddedInMultiPane = false, isFocusedPane = true, docLabel, onFocusPane, onPageChange, onOpenPageNotes, organizerOpen: externalOrganizerOpen,
   onOrganizerChange, resolveClipTarget, onSpatialLinkJump: _onSpatialLinkJump, onPdfLinkRegion: _onPdfLinkRegion }:
   Pick<PdfWorkspaceProps, 'zoom' | 'setZoom' | 'registerFit'> & PdfDocumentOptions & { source: PdfSource; loaded: LoadedPdf } & {
     docLabel?: string; onFocusPane?: () => void;
@@ -408,6 +414,8 @@ function PdfDocumentViewport({ source, loaded, zoom, setZoom, registerFit, onCli
   const scrollIdleTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const jumpTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const deferredJump = useRef<number | null>(null);
+  const pageLock = useRef<{ page: number; until: number } | null>(null);
+  const reportedPage = useRef<number | null>(null);
   const inserted = useRef<number | null>(null);
   const lastVirtualPageId = useRef(loaded.pdf.numPages);
   const anchor = useRef<ScrollAnchor | null>(null);
@@ -478,15 +486,26 @@ function PdfDocumentViewport({ source, loaded, zoom, setZoom, registerFit, onCli
     };
   }, []);
 
+  const interruptNavigation = useCallback(() => {
+    pageLock.current = null;
+    if (deferredJump.current === null) return;
+    clearTimeout(jumpTimer.current);
+    deferredJump.current = null;
+    const element = pane.current;
+    if (element) element.scrollTo({ top: element.scrollTop, left: element.scrollLeft, behavior: 'instant' });
+  }, []);
+
   const updateScroll = useCallback((activatedPage?: number) => {
     const element = pane.current;
     if (!element) return;
     const next = { top: element.scrollTop, left: element.scrollLeft, width: element.clientWidth, height: element.clientHeight };
     setScroll((previous) => previous.top === next.top && previous.left === next.left && previous.width === next.width && previous.height === next.height ? previous : next);
     if (liveMarginRef.current !== null) return;
-    if (!isPanning.current && deferredJump.current === null) {
+    if (!isPanning.current && (deferredJump.current === null || activatedPage !== undefined)) {
       const current = currentView.current;
-      const page = activatedPage ?? resolveActivePdfPage(current.layout.frames, next.top, next.height);
+      const lock = pageLock.current;
+      const lockedPage = lock && lock.until > performance.now() ? lock.page : undefined;
+      const page = activatedPage ?? lockedPage ?? resolveActivePdfPage(current.layout.frames, next.top, next.height, element.scrollHeight);
       const frame = current.layout.frames[page - 1];
       if (!frame) return;
       const state = useInkStore.getState();
@@ -497,6 +516,11 @@ function PdfDocumentViewport({ source, loaded, zoom, setZoom, registerFit, onCli
           setActiveTarget(`pdf-page:${source.id}:${current.pages[page - 1].id}`);
         }
       }
+      if (reportedPage.current !== page) {
+        reportedPage.current = page;
+        callbacks.current.onPageChange?.(page, current.pages[page - 1].id);
+      }
+      if (deferredJump.current !== null) return;
       const position = {
         page,
         offsetRatio: readingOffsetRatio(next.top, frame),
@@ -510,7 +534,6 @@ function PdfDocumentViewport({ source, loaded, zoom, setZoom, registerFit, onCli
         return;
       }
       const previous = publishedScroll.current;
-      if (previous?.page !== page) callbacks.current.onPageChange?.(page, current.pages[page - 1]?.id ?? page);
       if (previous?.page === position.page && previous.scrollY === position.scrollY &&
         previous.cameraX === position.cameraX && previous.cameraY === position.cameraY &&
         previous.offsetRatio === position.offsetRatio) return;
@@ -520,6 +543,18 @@ function PdfDocumentViewport({ source, loaded, zoom, setZoom, registerFit, onCli
       }
     }
   }, [embeddedInMultiPane, getActiveTarget, setActiveTarget, source.id]);
+
+  const activatePage = useCallback((page: number) => {
+    interruptNavigation();
+    pageLock.current = { page, until: performance.now() + pageLockMs };
+    updateScroll(page);
+  }, [interruptNavigation, updateScroll]);
+
+  const selectPage = useCallback((page: number) => {
+    const changed = reportedPage.current !== page;
+    activatePage(page);
+    if (changed) readingWriter.current?.flush();
+  }, [activatePage]);
 
   const scheduleScrollUpdate = useCallback(() => {
     if (animationFrame.current) return;
@@ -555,8 +590,7 @@ function PdfDocumentViewport({ source, loaded, zoom, setZoom, registerFit, onCli
     documentId: source.id,
     onStart: () => {
       pauseFollowingViewport();
-      clearTimeout(jumpTimer.current);
-      deferredJump.current = null;
+      interruptNavigation();
       anchor.current = null;
       inserted.current = null;
       publishedScroll.current = undefined;
@@ -573,6 +607,10 @@ function PdfDocumentViewport({ source, loaded, zoom, setZoom, registerFit, onCli
     const element = pane.current;
     if (!element) return;
     const previousView = currentView.current;
+    if (previousView.pages !== pages) {
+      pageLock.current = null;
+      reportedPage.current = null;
+    }
     if ((currentView.current.zoom !== zoom || currentView.current.margin !== margin) && !anchor.current) saveAnchor();
     currentView.current = { layout, margin, zoom, pages };
     pendingZoom.current = zoom;
@@ -638,7 +676,7 @@ function PdfDocumentViewport({ source, loaded, zoom, setZoom, registerFit, onCli
   useEffect(() => {
     const element = pane.current;
     if (!element || !roomConnected || !isFocusedPane || liveMarginRef.current !== null) return;
-    const index = pageAt(layout, element.scrollTop + element.clientHeight / 2);
+    const index = currentPage - 1;
     const page = pages[index];
     const frame = layout.frames[index];
     if (!page || !frame) return;
@@ -646,7 +684,7 @@ function PdfDocumentViewport({ source, loaded, zoom, setZoom, registerFit, onCli
       x: element.scrollLeft, y: element.scrollTop - frame.top, zoom, scrollY: element.scrollTop, paneId,
       pageOffsetRatio: pageOffsetRatio(element.scrollTop, element.clientHeight, frame),
     }, index + 1);
-  }, [isFocusedPane, layout, pages, paneId, roomConnected, scroll, source.id, workspaceId, zoom]);
+  }, [currentPage, isFocusedPane, layout, pages, paneId, roomConnected, scroll, source.id, workspaceId, zoom]);
 
   useLayoutEffect(() => {
     const element = pane.current;
@@ -688,6 +726,7 @@ function PdfDocumentViewport({ source, loaded, zoom, setZoom, registerFit, onCli
     };
     const wheel = (event: WheelEvent) => {
       if (event.defaultPrevented) return;
+      interruptNavigation();
       pauseFollowingViewport();
       if (!(event.ctrlKey || event.metaKey)) return;
       event.preventDefault();
@@ -696,6 +735,7 @@ function PdfDocumentViewport({ source, loaded, zoom, setZoom, registerFit, onCli
     const routedWheel = (event: Event) => {
       const { detail } = event as CustomEvent<WheelInput>;
       if (!detail || event.defaultPrevented) return;
+      interruptNavigation();
       pauseFollowingViewport();
       event.preventDefault();
       event.stopPropagation();
@@ -712,7 +752,7 @@ function PdfDocumentViewport({ source, loaded, zoom, setZoom, registerFit, onCli
       element.removeEventListener('wheel', wheel);
       element.removeEventListener(ROUTED_WHEEL_EVENT, routedWheel);
     };
-  }, [saveAnchor, setZoom, wheelZoomSensitivity]);
+  }, [interruptNavigation, saveAnchor, setZoom, wheelZoomSensitivity]);
 
   useEffect(() => {
     registerFit(() => {
@@ -720,7 +760,7 @@ function PdfDocumentViewport({ source, loaded, zoom, setZoom, registerFit, onCli
       const element = pane.current;
       if (!element) return;
       const current = currentView.current;
-      const index = resolveActivePdfPage(current.layout.frames, element.scrollTop, element.clientHeight) - 1;
+      const index = requestedPage.current - 1;
       const frame = current.layout.frames[index];
       if (!frame) return;
       saveAnchor(undefined, element.clientHeight * 0.5, index);
@@ -740,10 +780,11 @@ function PdfDocumentViewport({ source, loaded, zoom, setZoom, registerFit, onCli
 
   const pan = useCallback((dx: number, dy: number) => {
     if (!pane.current) return;
+    interruptNavigation();
     pauseFollowingViewport();
     pane.current.scrollLeft -= dx;
     pane.current.scrollTop -= dy;
-  }, []);
+  }, [interruptNavigation]);
 
   const handleClipSource = useCallback((docId: string, page: number) => {
     const index = currentView.current.pages.findIndex((entry) => entry.id === page);
@@ -905,11 +946,10 @@ function PdfDocumentViewport({ source, loaded, zoom, setZoom, registerFit, onCli
     const frame = currentView.current.layout.frames[page - 1];
     if (!element || !frame) return;
     pauseFollowingViewport();
-    clearTimeout(jumpTimer.current);
-    deferredJump.current = null;
-    element.scrollTop = Math.max(0, frame.top - pageGap / 2);
-    updateScroll(page);
-  }, [updateScroll]);
+    interruptNavigation();
+    element.scrollTop = pageScrollTop(frame, element.clientHeight);
+    activatePage(page);
+  }, [activatePage, interruptNavigation]);
 
   useEffect(() => {
     if (!toast) return;
@@ -932,7 +972,7 @@ function PdfDocumentViewport({ source, loaded, zoom, setZoom, registerFit, onCli
     const positionFor = (current: PageFrame) => {
       const view = currentView.current;
       return jump.bbox ? readingFocusPosition(jump.bbox, current, element, view.layout.width, view.margin, view.zoom)
-        : { top: Math.max(0, current.top - pageGap / 2), left: element.scrollLeft };
+        : { top: pageScrollTop(current, element.clientHeight), left: element.scrollLeft };
     };
     deferredJump.current = page;
     const moveToPage = () => {
@@ -943,20 +983,20 @@ function PdfDocumentViewport({ source, loaded, zoom, setZoom, registerFit, onCli
         element.scrollTop = position.top;
       }
       deferredJump.current = null;
-      updateScroll(page);
+      activatePage(page);
       setPulse({ page, nonce: jump.nonce, bbox: jump.bbox });
     };
-    const state = useInkStore.getState();
-    if (!embeddedInMultiPane || (focused.current && state.activePdfDocId === source.id)) state.setPdfCurrentPage(page);
     useInkStore.getState().clearPdfJumpRequest(jump.nonce);
     clearTimeout(jumpTimer.current);
     setPulse(null);
     if (reduceMotion) moveToPage();
     else {
+      readingWriter.current?.cancel();
+      updateScroll(page);
       element.scrollTo({ ...positionFor(frame), behavior: 'smooth' });
       jumpTimer.current = setTimeout(moveToPage, 550);
     }
-  }, [embeddedInMultiPane, jump, source.id, updateScroll]);
+  }, [activatePage, jump, source.id, updateScroll]);
 
   const linkRegion = useCallback((pageId: number, pageNumber: number, rect: BBox) => {
     if (!linkContext) return;
@@ -1002,6 +1042,10 @@ function PdfDocumentViewport({ source, loaded, zoom, setZoom, registerFit, onCli
   const renderWindow = pageRenderWindow(pageAt(layout, scroll.top), pageAt(layout, scroll.top + scroll.height),
     layout.frames.length, embeddedInMultiPane ? 1 : 2);
   const { first, last } = renderWindow;
+  const openPageNotes = embeddedInMultiPane ? onOpenPageNotes : scratchpadOpen ? undefined : () => {
+    useInkStore.getState().setScratchpadOpen(true);
+    onReadingStateChange?.({ scratchpadOpen: true });
+  };
   return <div className="pdf-workspace" ref={workspaceRef} data-scratchpad-open={scratchpadOpen || undefined}
     data-organizer-open={organizerOpen || undefined} onPointerDownCapture={onFocusPane}
     onFocusCapture={!isFocusedPane ? onFocusPane : undefined} onWheelCapture={!isFocusedPane ? onFocusPane : undefined}>
@@ -1013,7 +1057,10 @@ function PdfDocumentViewport({ source, loaded, zoom, setZoom, registerFit, onCli
     <div className="pdf-scroll-stage" inert={organizerOpen}>
       <div className="pdf-scroll pdf-viewport" ref={pane} onScroll={() => { checkManualScroll(); handleScroll(); }} {...scrollPan} aria-label="PDF 阅读区" tabIndex={0}
         onKeyDown={(event) => {
-          if (event.target === event.currentTarget && ['ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight', 'PageDown', 'PageUp', 'Home', 'End', ' '].includes(event.key)) pauseFollowingViewport();
+          if (event.target === event.currentTarget && ['ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight', 'PageDown', 'PageUp', 'Home', 'End', ' '].includes(event.key)) {
+            interruptNavigation();
+            pauseFollowingViewport();
+          }
         }}>
         <div className="pdf-pages" style={{ width: layout.width, height: layout.height }}>
           {layout.frames.slice(first, last + 1).map((frame, index) => {
@@ -1028,7 +1075,7 @@ function PdfDocumentViewport({ source, loaded, zoom, setZoom, registerFit, onCli
             return <PdfPageFrame key={orderedPage.id} pdf={loaded.pdf} docId={source.id} sourceSha={source.sha256} pageNumber={pageNumber} orderedPage={orderedPage} frame={frame}
               readOnly={readOnly} onReadingStateChange={changePageReadingState} rasterPriority={rasterPriority}
               onMeasure={measure} onPan={pan} onZoomChange={setZoom} onClip={clip} onClipSource={handleClipSource} onPulseEnd={clearPulse}
-              onActivate={updateScroll} anchors={anchorsByPage.get(orderedPage.id)} onAnchor={openAnchor} pulseRect={pulse?.page === pageNumber ? pulse.bbox : undefined}
+              onActivate={selectPage} anchors={anchorsByPage.get(orderedPage.id)} onAnchor={openAnchor} pulseRect={pulse?.page === pageNumber ? pulse.bbox : undefined}
               onUpdateVirtualPagePaper={canEditPages ? updateVirtualPagePaper : undefined}
               onDeleteVirtualPage={canEditPages ? deletePage : undefined}
               linkMode={linkMode} onLinkRegion={linkContext ? linkRegion : undefined}
@@ -1042,35 +1089,36 @@ function PdfDocumentViewport({ source, loaded, zoom, setZoom, registerFit, onCli
         {toast.canUndo && <button type="button" onClick={undoPages}>撤销</button>}
       </LiquidSurface>}
       {!organizerOpen && pages.length > 0 && <>
-        <div className="pdf-center-cursor" data-scrolling={isScrolling || undefined} aria-hidden="true">
-          <LiquidSurface tier="control" bucket="lg-refract-pill-sm" className="pdf-center-cursor-pill">↔ P.{currentPage}</LiquidSurface>
+        <div className="pdf-center-cursor" data-scrolling={isScrolling || undefined} aria-hidden={openPageNotes ? undefined : true}>
+          {openPageNotes ? <button type="button" className="lg-control pdf-center-cursor-pill" title="打开随页笔记"
+            aria-label={`打开第 ${currentPage} 页随页笔记`} onClick={openPageNotes}>↔ P.{currentPage}</button>
+            : <LiquidSurface tier="control" bucket="lg-refract-pill-sm" className="pdf-center-cursor-pill">↔ P.{currentPage}</LiquidSurface>}
           <span className="pdf-center-cursor-tick" />
         </div>
         <LiquidSurface tier="control" bucket="lg-refract-pill-sm" className="pdf-quick-jump">
           <form onSubmit={(event) => {
             event.preventDefault();
-            const next = Number(jumpInput ?? currentPage);
+            const match = /^(\d+)(?:\s*\/\s*(\d+))?$/.exec((jumpInput ?? String(currentPage)).trim());
+            if (!match || (match[2] && Number(match[2]) !== pages.length)) return;
+            const next = Number(match[1]);
             if (!Number.isInteger(next) || next < 1 || next > pages.length) return;
             setJumpInput(null);
-            useInkStore.getState().requestPdfJump(next, undefined, source.id);
+            useInkStore.getState().requestPdfJump(next, undefined, source.id, paneId);
           }}>
-            <input type="number" min={1} max={pages.length} required aria-label="跳转页码"
-              style={{ width: `${String(pages.length).length + 1}ch` }} value={jumpInput ?? currentPage}
+            <input type="text" inputMode="numeric" required aria-label="跳转页码"
+              style={{ width: `${Math.max(String(pages.length).length, Math.min(12, jumpInput?.length ?? 0)) + 1}ch` }} value={jumpInput ?? currentPage}
               onChange={(event) => setJumpInput(event.currentTarget.value)} onFocus={(event) => event.currentTarget.select()}
               onBlur={(event) => {
                 if (!event.currentTarget.form?.contains(event.relatedTarget)) setJumpInput(null);
               }} />
-            <span aria-label={`共 ${pages.length} 页`}>/ {pages.length}</span>
+            {!jumpInput?.includes('/') && <span aria-label={`共 ${pages.length} 页`}>/ {pages.length}</span>}
             <button type="submit" aria-label="跳转到指定页" title="跳转到指定页"><ArrowRight size={14} strokeWidth={1.5} aria-hidden="true" /></button>
           </form>
           <span className="pdf-reader-zoom" aria-label={`缩放 ${Math.round(zoom * 100)}%`}>{Math.round(zoom * 100)}%</span>
         </LiquidSurface>
       </>}
     </div>
-    {!organizerOpen && !embeddedInMultiPane && !scratchpadOpen && pages.length > 0 && <ScratchpadExpandTab onOpen={() => {
-      useInkStore.getState().setScratchpadOpen(true);
-      onReadingStateChange?.({ scratchpadOpen: true });
-    }} />}
+    {!organizerOpen && !embeddedInMultiPane && openPageNotes && pages.length > 0 && <ScratchpadExpandTab onOpen={openPageNotes} />}
     {!embeddedInMultiPane && scratchpadOpen && <CompanionScratchpad docId={source.id} pageId={pages[currentPage - 1]?.id} workspaceRef={workspaceRef} onClipSource={handleClipSource} readOnly={readOnly}
       documentTitle={source.name}
       pinnedPageId={pinnedPageNumber === null ? null : pinnedPageId} pinnedPageNumber={pinnedPageNumber}

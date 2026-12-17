@@ -4,6 +4,7 @@ import type { BlobDownloadProgress } from './syncClient';
 import { sha256Bytes } from '../utils/folderDropImport';
 
 export const PDF_CACHE_LIMIT = 500 * 1024 * 1024;
+export const PDF_CACHE_BYTES_KEY = 'pdf-chunk-cache-bytes';
 const EXPORT_BLOCK = 4 * 1024 * 1024;
 type ReadRange = (begin: number, end: number, signal?: AbortSignal, priority?: RequestPriority) => Promise<Uint8Array>;
 
@@ -11,19 +12,38 @@ function chunksFor(db: InkOSDB, hash: string) {
   return db.blob_chunks.where('[sha256+chunkIndex]').between([hash, 0], [hash, Infinity]);
 }
 
-async function evictOldChunks(db: InkOSDB) {
+async function cacheBytes(db: InkOSDB) {
+  const value = (await db.kv.get(PDF_CACHE_BYTES_KEY))?.value;
+  if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) return value;
+  let bytes = 0;
+  await db.blob_chunks.each(({ data }) => { bytes += data.size; });
+  return bytes;
+}
+
+async function removeChunks(db: InkOSDB, hash: string) {
+  await db.transaction('rw', db.blob_chunks, db.kv, async () => {
+    let bytes = await cacheBytes(db);
+    const chunks = chunksFor(db, hash);
+    let removed = 0;
+    await chunks.each(({ data }) => { removed += data.size; });
+    await chunks.delete();
+    bytes = Math.max(0, bytes - removed);
+    await db.kv.put({ key: PDF_CACHE_BYTES_KEY, value: bytes });
+  });
+}
+
+async function evictOldChunks(db: InkOSDB, bytes: number) {
+  if (bytes <= PDF_CACHE_LIMIT) return bytes;
   const table = db.blob_chunks;
   let count = await table.count();
-  if (count * CHUNK <= PDF_CACHE_LIMIT) return;
-  // A PDF's final chunk may be short. Only inspect sizes near the limit.
-  let bytes = 0;
-  await table.toCollection().each(({ data }) => { bytes += data.size; });
   while (bytes > PDF_CACHE_LIMIT) {
     const oldest = await table.orderBy('lastAccessedAt').limit(Math.ceil(count / 10)).toArray();
+    if (!oldest.length) return 0;
     await table.bulkDelete(oldest.map(({ sha256, chunkIndex }) => [sha256, chunkIndex]));
     for (const row of oldest) bytes -= row.data.size;
     count -= oldest.length;
   }
+  return bytes;
 }
 
 async function storeChunks(db: InkOSDB, sha256: string, totalLength: number, begin: number, bytes: Uint8Array) {
@@ -33,9 +53,13 @@ async function storeChunks(db: InkOSDB, sha256: string, totalLength: number, beg
     rows.push({ sha256, chunkIndex: (begin + offset) / CHUNK, totalLength,
       data: new Blob([bytes.slice(offset, offset + CHUNK)]), cachedAt: now, lastAccessedAt: now });
   }
-  await db.transaction('rw', db.blob_chunks, async () => {
+  await db.transaction('rw', db.blob_chunks, db.kv, async () => {
+    const total = await cacheBytes(db);
+    const previous = await db.blob_chunks.bulkGet(rows.map(row => [row.sha256, row.chunkIndex]));
+    const replaced = previous.reduce((sum, row) => sum + (row?.data.size ?? 0), 0);
     await db.blob_chunks.bulkPut(rows);
-    await evictOldChunks(db);
+    const remaining = await evictOldChunks(db, total + bytes.length - replaced);
+    await db.kv.put({ key: PDF_CACHE_BYTES_KEY, value: remaining });
   });
 }
 
@@ -127,7 +151,7 @@ export async function assemblePdf(db: InkOSDB, hash: string, length: number, fet
   }
   signal?.throwIfAborted();
   if (await sha256Bytes(result.buffer) !== hash) {
-    await chunksFor(db, hash).delete();
+    await removeChunks(db, hash);
     throw new Error('PDF 文件校验失败，请重新下载');
   }
   return new Blob([result], { type: 'application/pdf' });

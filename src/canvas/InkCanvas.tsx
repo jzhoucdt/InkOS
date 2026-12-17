@@ -36,6 +36,7 @@ import { prepareStrokeGeometry } from '../workers/inkGeometry';
 import type { ArtboardConfig, BBox, BrushPreset, CanvasImage, CanvasPageFrame, CanvasTargetId, DocRefCard, InkDocument, InkSelection, InkTool, LayerId, LayerMeta,
   PaperConfig, ShapeStrokeData, ShapeToolConfig, SnappedShape, Stroke, StrokePoint, WorkspaceSettings } from '../types/ink';
 import { LiquidSurface } from '../ui/glass/LiquidSurface';
+import { pulseGlassMotion } from '../ui/glass/glassEngine';
 import { useInkWritingLock } from '../ui/glass/useInkWritingLock';
 import { acquireActiveLasso, getActiveLassoOwner, isOtherLassoActive, releaseActiveLasso } from './activeLassoLock';
 import { CanvasStrokeIndex } from './canvasStrokeIndex';
@@ -1221,6 +1222,7 @@ function InkCanvasTarget({ targetId, paper, artboard, initialOrigin, onOriginCha
       if (event.target.closest(selectionWheelExclusions)) return;
       const dy = normalizeWheelDelta(input.deltaY, input.deltaMode);
       if (hasSelection && box) {
+        pulseGlassMotion();
         event.preventDefault();
         event.stopPropagation();
         if (!Number.isFinite(dy) || !dy || gesture.current || touches.size) return;
@@ -1248,6 +1250,7 @@ function InkCanvasTarget({ targetId, paper, artboard, initialOrigin, onOriginCha
         wheelTransform.current = burst;
         setTransform(burst.preview);
       } else if (!finite) {
+        pulseGlassMotion();
         event.preventDefault();
         zoomAt(local(input), liveCamera.current.zoom * computeWheelZoomScale(dy, wheelZoomSensitivity));
       }
@@ -2024,8 +2027,10 @@ function InkCanvasTarget({ targetId, paper, artboard, initialOrigin, onOriginCha
       if (!delta) return;
       const pointer = lastCanvasPointer.current;
       if (delta.kind === 'pan') {
+        pulseGlassMotion();
         if (!(pointer?.maskId && !pointer.moved)) pan(delta.dx, delta.dy);
       } else {
+        pulseGlassMotion();
         zoomAt(local(delta.anchor), liveCamera.current.zoom * delta.scale, delta.dx, delta.dy);
         if (finite) onPan?.(delta.dx, delta.dy);
       }
@@ -2064,6 +2069,7 @@ function InkCanvasTarget({ targetId, paper, artboard, initialOrigin, onOriginCha
     if (!samples.length) return;
     for (const item of samples) trackCanvasPointerMovement(item);
     if (current?.kind === 'pan') {
+      pulseGlassMotion();
       const pointer = lastCanvasPointer.current;
       if (pointer?.maskId && !pointer.moved) return;
       const client = { x: event.clientX, y: event.clientY };

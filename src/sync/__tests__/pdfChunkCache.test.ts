@@ -5,12 +5,13 @@ import { documentSourceForExport } from '../../store/library';
 import { useInkStore } from '../../store/useInkStore';
 import type { InkDocument } from '../../types/ink';
 import { sha256Bytes } from '../../utils/folderDropImport';
-import { assemblePdf, cachedPdfReader, PDF_CACHE_LIMIT } from '../pdfChunkCache';
+import { assemblePdf, cachedPdfReader, PDF_CACHE_BYTES_KEY, PDF_CACHE_LIMIT } from '../pdfChunkCache';
 import { RANGE_CHUNK_SIZE as chunk } from '../transferConstants';
 import modal from '../../components/ExportModal.tsx?raw';
 import status from '../../components/TransferStatusPill.tsx?raw';
 
 describe('PDF chunk cache', () => {
+  const cachedBytes = async () => (await inkDb.kv.get(PDF_CACHE_BYTES_KEY))?.value;
   beforeEach(async () => { await inkDb.open(); });
   afterEach(async () => {
     vi.unstubAllGlobals();
@@ -36,6 +37,29 @@ describe('PDF chunk cache', () => {
     expect(fetchBytes).toHaveBeenCalledTimes(2);
   });
 
+  it('counts concurrent writes once per key and replaces short tails by their actual size', async () => {
+    const fetchBytes = vi.fn(async (start: number, end: number) => new Uint8Array(end - start));
+    const read = cachedPdfReader(inkDb, 'first', 17, fetchBytes);
+    const other = cachedPdfReader(inkDb, 'second', 11, fetchBytes);
+    const rebuild = vi.spyOn(inkDb.blob_chunks, 'each');
+    await Promise.all([read(0, 1), read(0, 1), other(0, 1)]);
+    expect(fetchBytes).toHaveBeenCalledTimes(3);
+    expect(await cachedBytes()).toBe(28);
+    await cachedPdfReader(inkDb, 'first', 5, fetchBytes)(0, 1);
+    expect(await cachedBytes()).toBe(16);
+    expect(rebuild).toHaveBeenCalledOnce();
+  });
+
+  it('rolls back both the data and the byte counter if the metadata write fails', async () => {
+    const read = cachedPdfReader(inkDb, 'first', 7, async () => new Uint8Array(7));
+    vi.spyOn(inkDb.kv, 'put').mockRejectedValueOnce(new Error('quota'));
+    expect(await read(0, 1)).toEqual(new Uint8Array(1));
+    expect(await inkDb.blob_chunks.count()).toBe(0);
+    expect(await cachedBytes()).toBeUndefined();
+    await read(0, 1);
+    expect(await cachedBytes()).toBe(7);
+  });
+
   it('evicts the least recently used ten percent only after crossing 500 MiB', async () => {
     expect(PDF_CACHE_LIMIT).toBe(500 * 1024 * 1024);
     const data = new Blob([new Uint8Array(chunk)]);
@@ -44,9 +68,13 @@ describe('PDF chunk cache', () => {
       sha256: 'older', chunkIndex, totalLength: PDF_CACHE_LIMIT, data, cachedAt: chunkIndex, lastAccessedAt: count - chunkIndex,
     })));
     const read = cachedPdfReader(inkDb, 'newer', 2 * chunk, async () => new Uint8Array(chunk));
+    const rebuild = vi.spyOn(inkDb.blob_chunks, 'each');
     await read(0, 1);
+    expect(await cachedBytes()).toBe(PDF_CACHE_LIMIT);
     expect(await inkDb.blob_chunks.count()).toBe(count);
     await read(chunk, chunk + 1);
+    expect(rebuild).toHaveBeenCalledOnce();
+    expect(await cachedBytes()).toBe((count + 1 - Math.ceil((count + 1) / 10)) * chunk);
     expect(await inkDb.blob_chunks.count()).toBe(count + 1 - Math.ceil((count + 1) / 10));
     expect(await inkDb.blob_chunks.get(['older', count - 2])).toBeUndefined();
     expect(await inkDb.blob_chunks.get(['older', 0])).toBeDefined();
@@ -68,6 +96,7 @@ describe('PDF chunk cache', () => {
       return source.slice(start, end);
     });
     const blob = await assemblePdf(inkDb, hash, source.length, read);
+    expect(await cachedBytes()).toBe(source.length);
     expect(maximum).toBe(3);
     expect(read.mock.calls.map(([a, b]) => [a, b])).toEqual([
       [0, chunk], [2 * chunk, 10 * chunk], [10 * chunk, 18 * chunk], [18 * chunk, 26 * chunk], [26 * chunk, source.length],
@@ -111,8 +140,11 @@ describe('PDF chunk cache', () => {
 
   it('rejects corrupt data and clears poisoned chunks before retry', async () => {
     const hash = 'b'.repeat(64);
+    await cachedPdfReader(inkDb, 'unrelated', 7, async () => new Uint8Array(7))(0, 1);
     await expect(assemblePdf(inkDb, hash, 10, async () => new Uint8Array(10))).rejects.toThrow('文件校验失败');
-    expect(await inkDb.blob_chunks.count()).toBe(0);
+    expect(await inkDb.blob_chunks.count()).toBe(1);
+    expect(await inkDb.blob_chunks.get([hash, 0])).toBeUndefined();
+    expect(await cachedBytes()).toBe(7);
     expect(await inkDb.blobs.get(hash)).toBeUndefined();
     await inkDb.blobs.put({ sha256: hash, blob: new Blob(['invalid']) });
     await expect(documentSourceForExport({ kind: 'pdf', sourceSha256: hash } as InkDocument)).rejects.toThrow('文件校验失败');

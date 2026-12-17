@@ -138,7 +138,20 @@ export function detectDefaultTier(): 'full' | 'specular' {
   return typeof navigator !== 'undefined' && /Safari/.test(navigator.userAgent) && !chromium ? 'specular' : 'full';
 }
 export type OpticalTier = 'full' | 'specular' | 'satin';
-export function setOpticalTier(tier: OpticalTier): void { document.documentElement.dataset.opticalTier = tier; telemetry.tier = tier; emitTelemetry(); }
+let requestedOpticalTier: OpticalTier = 'full';
+let opticalTierPinned = false;
+let watchdogDowngraded = false;
+function applyOpticalTier(tier: OpticalTier): void {
+  document.documentElement.dataset.opticalTier = tier;
+  telemetry.tier = tier;
+  emitTelemetry();
+}
+export function setOpticalTier(tier: OpticalTier, options: { source?: 'default' | 'user' } = {}): void {
+  requestedOpticalTier = tier;
+  if (options.source !== 'default') opticalTierPinned = true;
+  watchdogDowngraded = false;
+  applyOpticalTier(tier);
+}
 export function getOpticalTier(): OpticalTier { return (document.documentElement.dataset.opticalTier as OpticalTier) || 'full'; }
 
 export interface GlassTelemetry { lockState: string; tier: OpticalTier; fps: number; frameMs: number; activeRafs: number; blurAreaPct: number; writing: boolean; proximityActive: boolean }
@@ -155,11 +168,28 @@ export function computeBlurCoveragePct(): number {
   telemetry.blurAreaPct = Math.min(25, Number((area / total * 100).toFixed(1))); return telemetry.blurAreaPct;
 }
 function distToRect(x: number, y: number, rect: DOMRect): number { return Math.hypot(Math.max(rect.left - x, 0, x - rect.right), Math.max(rect.top - y, 0, y - rect.bottom)); }
-export function updateProximity(clientX: number, clientY: number): void {
+interface CachedProximityTarget {
+  element: HTMLElement;
+  rect: DOMRect;
+  circle: boolean;
+}
+let cachedProximityTargets: CachedProximityTarget[] = [];
+let interactionFrame: number | undefined;
+let pendingProximity: { clientX: number; clientY: number } | null = null;
+const scheduleGlassFrame = (callback: FrameRequestCallback): number => typeof requestAnimationFrame === 'function'
+  ? requestAnimationFrame(callback)
+  : window.setTimeout(() => callback(performance.now()), 16);
+const cancelGlassFrame = (frame: number): void => {
+  if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(frame);
+  else window.clearTimeout(frame);
+};
+function cacheProximityRects(): void {
+  cachedProximityTargets = [...document.querySelectorAll<HTMLElement>('[data-lg-proximity-target], .rpw-root, .compass-root, .ws-capsule')]
+    .map((element) => ({ element, rect: element.getBoundingClientRect(), circle: element.matches('.rpw-root, .compass-root') }));
+}
+function applyProximity(clientX: number, clientY: number): void {
   let active = false;
-  document.querySelectorAll('[data-lg-proximity-target], .rpw-root, .compass-root, .ws-capsule').forEach((element) => {
-    const rect = element.getBoundingClientRect();
-    const circle = element.matches('.rpw-root, .compass-root');
+  cachedProximityTargets.forEach(({ element, rect, circle }) => {
     const near = rect.width > 0 && (circle
       ? Math.hypot(clientX - (rect.left + rect.width / 2), clientY - (rect.top + rect.height / 2)) < Math.max(rect.width, rect.height) / 2 + 44
       : distToRect(clientX, clientY, rect) < 44);
@@ -167,10 +197,81 @@ export function updateProximity(clientX: number, clientY: number): void {
   });
   telemetry.proximityActive = active;
 }
-export function clearProximity(): void { document.querySelectorAll('.is-proximity-faded').forEach((el) => el.classList.remove('is-proximity-faded')); telemetry.proximityActive = false; }
+export function updateProximity(clientX: number, clientY: number): void {
+  if (!telemetry.writing || unlockTimer !== undefined || !cachedProximityTargets.length) return;
+  pendingProximity = { clientX, clientY };
+  requestInteractionFrame();
+}
+function cancelInteractionFrame(): void {
+  if (interactionFrame !== undefined) cancelGlassFrame(interactionFrame);
+  interactionFrame = undefined;
+  pendingProximity = null;
+}
+export function clearProximity(): void {
+  cancelInteractionFrame();
+  const targets = cachedProximityTargets.length
+    ? cachedProximityTargets.map(({ element }) => element)
+    : [...document.querySelectorAll<HTMLElement>('.is-proximity-faded')];
+  targets.forEach((element) => element.classList.remove('is-proximity-faded'));
+  telemetry.proximityActive = false;
+}
 let unlockTimer: ReturnType<typeof setTimeout> | undefined;
+let motionUnlockTimer: ReturnType<typeof setTimeout> | undefined;
+let motionActive = false;
+let motionBadFrames = 0;
+const MOTION_RELEASE_MS = 210;
+function restoreWatchdogTier(): void {
+  if (!watchdogDowngraded || opticalTierPinned) return;
+  watchdogDowngraded = false;
+  applyOpticalTier(requestedOpticalTier);
+}
+function requestInteractionFrame(): void {
+  if (interactionFrame !== undefined) return;
+  if (!pendingProximity && (opticalTierPinned || getOpticalTier() !== 'full')) return;
+  const requestedAt = performance.now();
+  interactionFrame = scheduleGlassFrame((now) => {
+    interactionFrame = undefined;
+    const next = pendingProximity;
+    pendingProximity = null;
+    if (next) applyProximity(next.clientX, next.clientY);
+    if (!motionActive || opticalTierPinned || getOpticalTier() !== 'full') return;
+    motionBadFrames = now - requestedAt >= 42 ? motionBadFrames + 1 : 0;
+    if (motionBadFrames >= 4) {
+      watchdogDowngraded = true;
+      applyOpticalTier('satin');
+    }
+  });
+}
+export function enterMotionLock(): void {
+  clearTimeout(motionUnlockTimer);
+  motionUnlockTimer = undefined;
+  if (motionActive) return;
+  motionActive = true;
+  document.documentElement.dataset.glassMotion = 'active';
+}
+export function pulseGlassMotion(): void {
+  enterMotionLock();
+  if (!telemetry.writing || unlockTimer !== undefined) exitMotionLock();
+}
+export function exitMotionLock(): void {
+  clearTimeout(motionUnlockTimer);
+  motionUnlockTimer = setTimeout(() => {
+    motionActive = false;
+    delete document.documentElement.dataset.glassMotion;
+    motionUnlockTimer = undefined;
+    cancelInteractionFrame();
+    motionBadFrames = 0;
+    restoreWatchdogTier();
+  }, MOTION_RELEASE_MS);
+}
 export function enterWritingLock(clientX?: number, clientY?: number): void {
-  if (unlockTimer) clearTimeout(unlockTimer);
+  clearTimeout(unlockTimer);
+  unlockTimer = undefined;
+  enterMotionLock();
+  if (!telemetry.writing || cachedProximityTargets.some(({ element }) => !element.isConnected)) {
+    cacheProximityRects();
+    window.addEventListener('resize', cacheProximityRects);
+  }
   telemetry.writing = true; telemetry.lockState = 'GLASS_INK_LOCK'; document.documentElement.dataset.inkLock = 'writing';
   if (Number.isFinite(clientX) && Number.isFinite(clientY)) updateProximity(clientX as number, clientY as number);
   emitTelemetry();
@@ -182,8 +283,39 @@ export function recordInkFrame(now: number, clientX?: number, clientY?: number):
   lastFrame = now; emitTelemetry();
 }
 export function exitWritingLock(): void {
-  if (unlockTimer) clearTimeout(unlockTimer);
-  unlockTimer = setTimeout(() => { telemetry.writing = false; telemetry.lockState = 'GLASS_LIVE'; telemetry.activeRafs = 0; telemetry.frameMs = 0; lastFrame = 0; frameSamples.length = 0; delete document.documentElement.dataset.inkLock; clearProximity(); computeBlurCoveragePct(); emitTelemetry(); }, 200);
+  if (!telemetry.writing || unlockTimer !== undefined) return;
+  cancelInteractionFrame();
+  exitMotionLock();
+  unlockTimer = setTimeout(() => {
+    unlockTimer = undefined;
+    telemetry.writing = false;
+    telemetry.lockState = 'GLASS_LIVE';
+    telemetry.activeRafs = 0;
+    telemetry.frameMs = 0;
+    lastFrame = 0;
+    frameSamples.length = 0;
+    delete document.documentElement.dataset.inkLock;
+    window.removeEventListener('resize', cacheProximityRects);
+    clearProximity();
+    cachedProximityTargets = [];
+    computeBlurCoveragePct();
+    emitTelemetry();
+  }, 200);
+}
+export function installGlassMotionListeners(): () => void {
+  const onScroll = (event: Event) => {
+    const target = event.target;
+    if (target instanceof Element && target.closest('.pdf-scroll')) pulseGlassMotion();
+  };
+  const onWheel = (event: WheelEvent) => {
+    if (event.target instanceof Element && event.target.closest('.pdf-scroll, .ink-canvas')) pulseGlassMotion();
+  };
+  window.addEventListener('scroll', onScroll, true);
+  window.addEventListener('wheel', onWheel, { capture: true, passive: true });
+  return () => {
+    window.removeEventListener('scroll', onScroll, true);
+    window.removeEventListener('wheel', onWheel, true);
+  };
 }
 export function installKeyboardFocusGuard(): () => void {
   const key = (event: KeyboardEvent) => { if (event.key === 'Tab' || event.key.startsWith('Arrow')) document.documentElement.classList.add('is-kbd-nav'); };

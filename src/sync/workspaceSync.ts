@@ -1480,6 +1480,7 @@ async function pageRemoteChanges(
       return rowsChanged || starterRemoved || sessionChanged;
     });
     changed ||= didApply;
+    preview.hasCommittedChanges ||= didApply;
     hasMore = delta.hasMore && delta.cursor > cursor && (!workspace || delta.cursor < workspace.until);
     cursor = delta.cursor;
   }
@@ -1694,7 +1695,10 @@ export async function syncWorkspace(
       }
     }
     const result = bootstrapped ?? await pullRemoteChanges(client, scope, preview, accountScope, true, signal, onProgress);
-    if (bootstrapped || result.changed) await onShelfPulled?.();
+    if (bootstrapped || result.changed) {
+      preview.hasCommittedChanges = false;
+      await onShelfPulled?.();
+    }
     preview.finish();
     await processRemoteSessionHandoff();
     const pushed = await pushLocalChanges(config, client, scope, undefined, onProgress, signal);
@@ -1702,7 +1706,10 @@ export async function syncWorkspace(
       const afterPush = await pullRemoteChanges(client, scope, preview, accountScope, false, signal, onProgress);
       result.cursor = afterPush.cursor;
       result.changed ||= afterPush.changed;
-      if (afterPush.changed) await onShelfPulled?.();
+      if (afterPush.changed) {
+        preview.hasCommittedChanges = false;
+        await onShelfPulled?.();
+      }
       preview.finish();
       await processRemoteSessionHandoff();
     }
@@ -1722,6 +1729,7 @@ export async function syncWorkspace(
   const lockWork = lock ? (signal ? lock.request('inkos-workspace-sync', { signal }, work) : lock.request('inkos-workspace-sync', work)) : work();
   const promise = Promise.resolve(lockWork)
     .catch(async (error: unknown) => {
+      if (preview.hasCommittedChanges) await onShelfPulled?.();
       onProgress?.({ stage: signal?.aborted ? 'aborted' : 'failed' });
       await recordLocalSyncOutcome(scope, { ok: false, error });
       throw error;

@@ -125,6 +125,33 @@ describe('web exit integration', () => {
     expect(fetch).toHaveBeenCalledOnce();
   });
 
+  it('debounces keepalive materialization instead of reading 75 operations per write', async () => {
+    const limit = vi.spyOn(inkDb.syncOps, 'limit');
+    await inkDb.syncOps.put(note);
+    dispose = installWebExitGuard(() => settings, sync);
+    await vi.waitFor(() => expect(limit).toHaveBeenCalledWith(75));
+    for (let index = 0; index < 5; index++) {
+      await inkDb.syncOps.put({ ...note, opId: `more-${index}` });
+    }
+    expect(limit).toHaveBeenCalledOnce();
+    await vi.waitFor(() => expect(limit).toHaveBeenCalledTimes(2));
+  });
+
+  it('flushes a pending batch on hide and does not send an operation that became blocked', async () => {
+    await inkDb.syncOps.put(note);
+    const limit = vi.spyOn(inkDb.syncOps, 'limit');
+    dispose = installWebExitGuard(() => settings, sync);
+    await vi.waitFor(() => expect(unload()).toBe(true));
+    await inkDb.syncOps.put({ ...note, lastConflict: { code: 'blocked', at: 1 } });
+    vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+    document.dispatchEvent(new Event('visibilitychange'));
+    await vi.waitFor(() => expect(sync).toHaveBeenCalledOnce());
+    expect(limit.mock.calls.length).toBeGreaterThanOrEqual(2);
+    window.dispatchEvent(new Event('pagehide'));
+    expect(fetch).not.toHaveBeenCalled();
+    expect(await inkDb.syncOps.count()).toBe(1);
+  });
+
   it('excludes oversized, blocked and blob-dependent operations and counts envelope and separator bytes', () => {
     const empty = { ...note, value: '' };
     const size = new TextEncoder().encode(JSON.stringify({ operations: [note, empty] })).length;

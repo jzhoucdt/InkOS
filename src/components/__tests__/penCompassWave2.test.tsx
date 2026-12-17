@@ -86,6 +86,13 @@ describe('pen compass Wave 2', () => {
     expect(Math.hypot(Number(label.getAttribute('x')) - 132, Number(label.getAttribute('y')) - 132)).toBeCloseTo(112, 1);
   });
 
+  it('does not observe style or class mutations across the workspace subtree', async () => {
+    const observe = vi.spyOn(MutationObserver.prototype, 'observe');
+    await render();
+
+    expect(observe.mock.calls.some(([, options]) => options?.attributes)).toBe(false);
+  });
+
   it.each([100, 110, 120] as const)('keeps circular glass satellites outside the rim and within the wheel at %i%% scale', async (scalePercent) => {
     useInkStore.getState().setThemeSettings({ uiScale: scalePercent });
     await render();
@@ -190,30 +197,29 @@ describe('pen compass Wave 2', () => {
   });
 
   it('keeps the wheel fully visible while writing far away and fades only within 44px', async () => {
-    await render(true);
-
+    vi.useFakeTimers();
+    await render();
     const wheel = mount.querySelector<HTMLElement>('[data-wheel-zone="pen-wheel"]')!;
     wheel.getBoundingClientRect = () => new DOMRect(100, 100, 264, 264);
-    await act(async () => {
-      window.dispatchEvent(new PointerEvent('pointermove', { clientX: 0, clientY: 0 }));
+    await render(true);
+    const move = (clientX: number, clientY: number) => act(() => {
+      window.dispatchEvent(new PointerEvent('pointermove', { clientX, clientY }));
+      vi.advanceTimersToNextFrame();
     });
+    move(0, 0);
     expect(wheel.classList.contains('is-writing')).toBe(true);
     expect(wheel.classList.contains('is-proximity-faded')).toBe(false);
     expect(getComputedStyle(wheel).opacity).not.toBe('0.14');
     expect(radialStyles).toMatch(/\.rpw-root\.is-writing\s*\{[^}]*pointer-events:\s*none;/);
 
-    await act(async () => {
-      window.dispatchEvent(new PointerEvent('pointermove', { clientX: 55, clientY: 232 }));
-    });
+    move(55, 232);
     expect(wheel.classList.contains('is-proximity-faded')).toBe(false);
-    await act(async () => {
-      window.dispatchEvent(new PointerEvent('pointermove', { clientX: 56, clientY: 232 }));
-    });
+    move(56, 232);
     expect(wheel.classList.contains('is-proximity-faded')).toBe(false);
-    await act(async () => {
-      window.dispatchEvent(new PointerEvent('pointermove', { clientX: 57, clientY: 232 }));
-    });
+    move(57, 232);
     expect(wheel.classList.contains('is-proximity-faded')).toBe(true);
+    move(56, 232);
+    expect(wheel.classList.contains('is-proximity-faded')).toBe(false);
   });
 
   it('summons with Q and selects a slot only when the held flick meets both speed gates', async () => {

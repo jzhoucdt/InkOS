@@ -4,6 +4,7 @@ import { suiteConfig } from '../config/suiteConfig';
 import { useInkStore } from '../store/useInkStore';
 import { clearActiveSuiteProfile, isAccountAvatar, useActiveSuiteProfile } from '../sync/ssoClient';
 import { createSyncClient, SyncHttpError } from '../sync/syncClient';
+import { useSyncDisplay } from '../sync/syncDisplay';
 import { Popover } from './Popover';
 
 const triggerClass = 'inline-flex h-7 min-w-7 shrink-0 items-center justify-center gap-1.5 rounded-full px-1.5 text-[12px] font-medium whitespace-nowrap text-[var(--ink-text-secondary)] transition-colors hover:bg-[var(--lg-well-hover)] hover:text-[var(--ink-text-primary)] aria-expanded:bg-[var(--lg-well-hover)] aria-expanded:text-[var(--ink-text-primary)]';
@@ -58,6 +59,8 @@ export function AccountBadge({ onCloudAuth, onSettings, onSync, syncStatus }: {
 }) {
   const { authToken, syncEnabled, serverUrl, accountId } = useInkStore((state) => state.workspaceSettings);
   const profile = useActiveSuiteProfile();
+  const display = useSyncDisplay();
+  syncStatus ??= display.status;
   const [logoutMessage, setLogoutMessage] = useState('');
   const cloud = suiteConfig.cloud;
   if (!cloud?.enabled && !syncEnabled) return null;

@@ -4,6 +4,7 @@ import { useCollabStore } from '../store/collabStore';
 import { formatTransferBytes, formatTransferSpeed, transferDisplayName, useTransferStore, type PdfOpenError, type TransferItem } from '../store/transferStore';
 import { useInkStore } from '../store/useInkStore';
 import { formatSyncStage, type SyncProgressState } from '../sync/syncProgress';
+import { useSyncDisplay } from '../sync/syncDisplay';
 import { LiquidPillButton } from '../ui/glass/LiquidPillButton';
 import { LiquidSurface } from '../ui/glass/LiquidSurface';
 import { SyncPanel } from './SyncPanel';
@@ -131,6 +132,10 @@ function TransferRow({ item, pdfOpenError }: { item: TransferItem; pdfOpenError?
 }
 
 export function TransferStatusPill({ pdfOpenError, syncStatus, syncDiagnostic, syncProgress, onSync, onCancelSync }: TransferStatusPillProps) {
+  const display = useSyncDisplay();
+  syncStatus ??= display.status;
+  syncDiagnostic ??= display.diagnostic;
+  syncProgress ??= display.progress;
   const syncEnabled = useInkStore((state) => state.workspaceSettings.syncEnabled);
   const offline = useSyncExternalStore(subscribeToNetwork, isOffline, () => false);
   const syncingDocument = useInkStore((state) => state.documents.some((doc) => doc.syncState === 'syncing'));

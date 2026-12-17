@@ -12,7 +12,7 @@ import type { InkDocument } from '../types/ink';
 import { captureBoardCover, getTargetContent } from './exportEngine';
 import { loadPageFramePreviews } from './pageFramePreviews';
 import { area, computeContentBounds } from './vectorExport';
-import { selectionPng } from '../canvas/clipboard';
+import { dataUrl, selectionPng } from '../canvas/clipboard';
 import { resolveBoardPaper } from '../store/useInkStore';
 import { DOCX_CONTENT_STYLES, DOCX_PAGE_HEIGHT, DOCX_PAGE_WIDTH } from '../engine/docxConverter';
 
@@ -27,25 +27,63 @@ export function workspaceCoverDimensions(options: WorkspaceCoverOptions = {}) {
   return options.size === 'large' ? WORKSPACE_COVER_LARGE_SIZE : WORKSPACE_COVER_SIZE;
 }
 
-export function createWorkspaceCoverTriggers(schedule: () => void, delayMs = 10_000) {
+async function canvasDataUrl(canvas: HTMLCanvasElement, type: string, quality: number): Promise<string | null> {
+  if (typeof canvas.toBlob !== 'function') return null;
+  const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, type, quality));
+  return blob ? dataUrl(blob) : null;
+}
+
+export function createWorkspaceCoverTriggers(schedule: () => void | Promise<void>, delayMs = 10_000) {
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let running = false;
+  let pending = false;
   const clear = () => {
     if (timer !== undefined) clearTimeout(timer);
     timer = undefined;
+  };
+  const run = () => {
+    if (running) {
+      pending = true;
+      return;
+    }
+    running = true;
+    try {
+      const result = schedule();
+      if (result && typeof result.then === 'function') {
+        void result.finally(() => {
+          running = false;
+          if (pending) {
+            pending = false;
+            run();
+          }
+        });
+        return;
+      }
+    } catch {
+      // A cover failure must not strand the scheduler in its running state.
+    }
+    running = false;
+    if (pending) {
+      pending = false;
+      run();
+    }
   };
   return {
     idle() {
       clear();
       timer = setTimeout(() => {
         timer = undefined;
-        schedule();
+        run();
       }, delayMs);
     },
     immediate() {
       clear();
-      schedule();
+      run();
     },
-    dispose: clear,
+    dispose() {
+      clear();
+      pending = false;
+    },
   };
 }
 
@@ -219,8 +257,9 @@ export async function composeWorkspaceCover(doc: InkDocument, options: Workspace
       }
     };
     await Promise.all(drawTree(ctx, config.dockRoot, { x: 0, y: 0, width: size.width, height: size.height }, paint));
-    const webp = canvas.toDataURL('image/webp', 0.82);
-    return webp.startsWith('data:image/webp') ? webp : canvas.toDataURL('image/jpeg', 0.82);
+    const webp = await canvasDataUrl(canvas, 'image/webp', 0.82);
+    if (webp?.startsWith('data:image/webp')) return webp;
+    return canvasDataUrl(canvas, 'image/jpeg', 0.82);
   } catch {
     return null;
   }

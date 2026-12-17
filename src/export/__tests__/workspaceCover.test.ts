@@ -27,10 +27,10 @@ function laidOutDocument(): InkDocument {
 function mockCanvas() {
   const context = { fillStyle: '', fillRect: () => undefined, drawImage: () => undefined };
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(() => context as unknown as CanvasRenderingContext2D);
-  vi.spyOn(HTMLCanvasElement.prototype, 'toDataURL').mockImplementation(function (this: HTMLCanvasElement, type) {
+  vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation(function (this: HTMLCanvasElement, callback, type) {
     expect(this.width).toBe(1600);
     expect(this.height).toBe(900);
-    return type === 'image/webp' ? 'data:image/webp;base64,AA==' : 'data:image/jpeg;base64,AA==';
+    callback(new Blob([new Uint8Array([0])], { type }));
   });
 }
 
@@ -70,7 +70,11 @@ describe('workspace cover output sizes', () => {
 
   it('creates a 1600 by 900 canvas and returns a WebP cover when supported', async () => {
     mockCanvas();
+    const toDataUrl = vi.spyOn(HTMLCanvasElement.prototype, 'toDataURL').mockImplementation(() => {
+      throw new Error('synchronous encoding is not allowed');
+    });
     await expect(composeWorkspaceCover(laidOutDocument())).resolves.toBe('data:image/webp;base64,AA==');
+    expect(toDataUrl).not.toHaveBeenCalled();
     vi.restoreAllMocks();
   });
 
@@ -93,7 +97,9 @@ describe('workspace cover output sizes', () => {
     const drawImage = vi.fn();
     const context = { fillStyle: '', fillRect: vi.fn(), drawImage };
     vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(() => context as unknown as CanvasRenderingContext2D);
-    vi.spyOn(HTMLCanvasElement.prototype, 'toDataURL').mockReturnValue('data:image/webp;base64,AA==');
+    vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation((callback, type) => {
+      callback(new Blob([new Uint8Array([0])], { type }));
+    });
     const docxBlob = { arrayBuffer: async () => new Uint8Array([1]).buffer } as Blob;
     vi.spyOn(inkDb.blobs, 'get').mockResolvedValue({ sha256: 'docx-hash', blob: docxBlob });
     vi.mocked(docxConverter.convertDocx).mockResolvedValue({ pages: ['<p>Current page text</p>', '<p>Next page</p>'], warnings: [] });

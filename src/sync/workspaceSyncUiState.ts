@@ -95,6 +95,7 @@ export function registerWorkspacePreview(machine: WorkspaceSyncStateMachine, doc
 /** One lease across all pages, including the final store refresh. */
 export class WorkspacePullPreview {
   private active = new Set<WorkspaceSyncStateMachine>();
+  hasCommittedChanges = false;
 
   needsPreview(documentId: string) {
     for (const [machine, ids] of previews) {
@@ -114,5 +115,6 @@ export class WorkspacePullPreview {
   finish() {
     for (const machine of this.active) machine.finish();
     this.active.clear();
+    this.hasCommittedChanges = false;
   }
 }

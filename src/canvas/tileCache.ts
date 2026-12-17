@@ -5,7 +5,7 @@ import { getIncrementalStrokeChanges } from '../store/useInkStore';
 import type { BBox, LayerId, Stroke } from '../types/ink';
 import { prepareStrokeGeometry, prepareStrokeGeometryBatch } from '../workers/inkGeometryClient';
 import type { PreparedStrokeGeometry } from '../workers/inkGeometryClient';
-import { canRasterizeInWorker, getInkRasterWorkerStats, rasterizeInkTileInWorker } from '../workers/inkRasterClient';
+import { canRasterizeInWorker, getInkRasterWorkerStats, rasterizeInkTileIncrementally, releaseRasterStrokes } from '../workers/inkRasterClient';
 import { boundsTouch, combineBounds, mergeDirtyRects } from './dirtyRects';
 import type { Camera } from './geometry';
 import { strokeBounds } from './geometry';
@@ -417,6 +417,7 @@ export class InkTileCache {
   }
 
   clear(): void {
+    releaseRasterStrokes(this.orderedStrokes);
     for (const tile of this.tiles.values()) releaseTile(tile);
     this.tiles.clear();
     this.geometry = new WeakMap();
@@ -427,6 +428,8 @@ export class InkTileCache {
   setContent(content: Content, strokeChanges?: { removed: readonly Stroke[]; inserted: readonly Stroke[] }): BBox[] {
     const before = this.content;
     this.content = content;
+    const changes = strokeChanges ?? (before && getIncrementalStrokeChanges(before.strokes, content.strokes));
+    if (changes?.removed.length) releaseRasterStrokes(changes.removed);
     if (!before || before.darkPaper !== content.darkPaper || before.layerOrder !== content.layerOrder ||
       before.layerOpacity !== content.layerOpacity || before.layers !== content.layers || before.resolveLayer !== content.resolveLayer) {
       for (const tile of this.tiles.values()) releaseTile(tile);
@@ -439,7 +442,7 @@ export class InkTileCache {
     const changed: BBox[] = [];
     if (before.fade && before.fade !== content.fade) changed.push(...before.fade.bounds);
     if (before.hidden === content.hidden) {
-      const { inserted, removed } = strokeChanges ?? getIncrementalStrokeChanges(before.strokes, content.strokes);
+      const { inserted, removed } = changes!;
       if (inserted.length || removed.length) this.contentRevision++;
       for (const stroke of inserted) if (contentShown(content, stroke)) changed.push(stroke.bbox);
       for (const stroke of removed) if (contentShown(before, stroke)) changed.push(stroke.bbox);
@@ -606,7 +609,7 @@ export class InkTileCache {
     const rasterTiles = partial && !zoomSettledNow && !useWorker ? visible.filter(({ placement }) =>
       regions.some((region) => intersect(placementBounds(placement), region))) : visible;
     const missing = new Set<Stroke>();
-    if (zoomSettled && (canRasterize || zoom !== 1)) {
+    if (!useWorker && zoomSettled && (canRasterize || zoom !== 1)) {
       for (const { tile, placement } of rasterTiles) {
         if (!matchesPlacement(tile.bitmap, placement, screenScale, zoom)) {
           for (const stroke of tile.strokes) {
@@ -637,12 +640,12 @@ export class InkTileCache {
     }
 
     if (canRasterize && !focusedStrokes) for (const { tile, placement } of rasterTiles) {
-      if (matchesPlacement(tile.bitmap, placement, screenScale, zoom) ||
-        !tile.strokes.every((stroke) => this.geometry.has(stroke) || this.segments.supports(stroke, zoom))) continue;
-      if (canRasterizeInWorker()) {
+      if (matchesPlacement(tile.bitmap, placement, screenScale, zoom)) continue;
+      if (useWorker && canRasterizeInWorker()) {
         this.queueRaster(tile, placement, frame, onReady);
         continue;
       }
+      if (!tile.strokes.every((stroke) => this.geometry.has(stroke) || this.segments.supports(stroke, zoom))) continue;
       const previous = tile.bitmap;
       releaseSplit(tile);
       tile.bitmap = rasterize(tile, placement, screenScale, zoom, content, this.tileGeometry(frame, placement),
@@ -697,13 +700,15 @@ export class InkTileCache {
     const { screenScale: scale, zoom } = frame;
     const { gutter, phaseX, phaseY } = placement;
     const content = this.content!;
-    const geometry = this.tileGeometry(frame, placement);
-    const request = rasterizeInkTileInWorker({
-      width: placement.width + 2 * gutter, height: placement.height + 2 * gutter, scale,
-      translateX: gutter + phaseX - tile.x * scale, translateY: gutter + phaseY - tile.y * scale,
-      darkPaper: content.darkPaper,
-      strokes: tile.strokes.map((stroke) => ({ stroke, geometry: geometry(stroke),
-        opacity: content.layerOpacity?.get(layerId(content, stroke)) })),
+    const { layerOpacity } = content;
+    const request = rasterizeInkTileIncrementally({
+      tile: {
+        width: placement.width + 2 * gutter, height: placement.height + 2 * gutter, scale,
+        translateX: gutter + phaseX - tile.x * scale, translateY: gutter + phaseY - tile.y * scale,
+        darkPaper: content.darkPaper, zoom, bounds: worldBounds(frame, placementBounds(placement), gutter),
+        opacities: layerOpacity && tile.strokes.map((stroke) => layerOpacity.get(layerId(content, stroke)) ?? 1),
+      },
+      strokes: tile.strokes,
     });
     if (!request) return;
     tile.rasterPending = true;
