@@ -3,6 +3,7 @@ import 'fake-indexeddb/auto';
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { inkDb } from '../../db/inkDb';
+import { enterWritingFreeze, exitWritingFreeze, resetWritingFreezeForTest } from '../../runtime/writingFreeze';
 import { useInkStore } from '../../store/useInkStore';
 import { applyVerifiedAccount, clearActiveSuiteProfile, refreshActiveSuiteProfile, useSuiteProfile } from '../ssoClient';
 
@@ -24,6 +25,8 @@ beforeEach(async () => {
 
 afterEach(async () => {
   cleanup();
+  resetWritingFreezeForTest();
+  vi.useRealTimers();
   clearActiveSuiteProfile();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -34,6 +37,32 @@ afterEach(async () => {
 });
 
 describe('suite avatar refresh', () => {
+  it('defers focus and visibility refreshes together and drops pending work on unmount', async () => {
+    vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+    request.mockResolvedValueOnce(Response.json({ avatarUrl: '/old' }))
+      .mockResolvedValueOnce(Response.json({ avatarUrl: '/new' }));
+    const view = mount();
+    await act(refresh);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    vi.mocked(Date.now).mockReturnValue(61000);
+    enterWritingFreeze();
+    window.dispatchEvent(new Event('focus'));
+    exitWritingFreeze();
+    document.dispatchEvent(new Event('visibilitychange'));
+    await vi.advanceTimersByTimeAsync(499);
+    expect(request).toHaveBeenCalledOnce();
+    await act(async () => { await vi.advanceTimersByTimeAsync(2); });
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(view.result.current?.avatarUrl).toBe(session.serverUrl + '/new');
+    vi.mocked(Date.now).mockReturnValue(121000);
+    enterWritingFreeze();
+    window.dispatchEvent(new Event('focus'));
+    view.unmount();
+    exitWritingFreeze();
+    await vi.advanceTimersByTimeAsync(501);
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+
   it('shares in-flight work and a 60 second cooldown across mounts, focus and visible events', async () => {
     const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
     request.mockResolvedValueOnce(Response.json({ avatar_url: '/one' })).mockRejectedValueOnce(new Error('offline'))

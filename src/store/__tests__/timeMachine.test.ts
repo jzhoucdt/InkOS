@@ -1,6 +1,7 @@
 import 'fake-indexeddb/auto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { inkDb } from '../../db/inkDb';
+import { enterWritingFreeze, exitWritingFreeze, resetWritingFreezeForTest } from '../../runtime/writingFreeze';
 import { createSyncOperation } from '../../sync/syncClient';
 import type { CanvasImage, CanvasPageFrame, CanvasTargetId, DocRefCard, MarkdownNote, PdfClipCard, SpatialLink, Stroke } from '../../types/ink';
 import { flushLibrary, newDocument, refreshLibrary } from '../library';
@@ -60,6 +61,8 @@ describe('workspace Time Machine', () => {
   });
 
   afterEach(async () => {
+    resetWritingFreezeForTest();
+    vi.useRealTimers();
     vi.restoreAllMocks();
     await flushLibrary();
     await state().flushPersistence();
@@ -364,6 +367,34 @@ describe('workspace Time Machine', () => {
     expect(diff).toEqual({ addedIds: new Set(['added', 'edited']), removedStrokes: [before, removed], unchangedIds: new Set(['same']) });
     expect(formatSnapshotSummary({ strokesDelta: 18, notesDelta: -3, clipsDelta: 2, linksDelta: 1,
       totalStrokes: 18, totalNotes: 2, totalClips: 2, totalLinks: 1 })).toBe('+18 笔迹 · -3 笔记 · +2 摘录 · +1 关联');
+  });
+
+  it('defers automatic captures per workspace and includes edits made during the freeze', async () => {
+    const first = newDocument('board', 'First', 'freeze-first');
+    const second = newDocument('board', 'Second', 'freeze-second');
+    await inkDb.documents.bulkPut([first, second]);
+    enterWritingFreeze();
+    for (const workspace of [first, second]) {
+      for (let edit = 0; edit < AUTO_SNAPSHOT_MIN_EDITS; edit++) recordWorkspaceEditForAutoSnapshot(workspace.id);
+    }
+    await Promise.resolve();
+    await inkDb.notes.put(note('late', 'board:freeze-first', 'latest edit'));
+    recordWorkspaceEditForAutoSnapshot(first.id);
+    expect(await inkDb.workspaceSnapshots.count()).toBe(0);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    exitWritingFreeze();
+    vi.advanceTimersByTime(499);
+    expect(await inkDb.workspaceSnapshots.count()).toBe(0);
+    vi.advanceTimersByTime(3);
+    vi.useRealTimers();
+    await vi.waitFor(async () => {
+      const snapshots = await inkDb.workspaceSnapshots.toArray();
+      expect(snapshots).toHaveLength(2);
+      expect(snapshots).toEqual(expect.arrayContaining([
+        expect.objectContaining({ workspaceId: first.id, kind: 'auto', summary: expect.objectContaining({ totalNotes: 1 }) }),
+        expect.objectContaining({ workspaceId: second.id, kind: 'auto' }),
+      ]));
+    });
   });
 
   it('applies both the minimum edit count and the minimum capture interval', async () => {

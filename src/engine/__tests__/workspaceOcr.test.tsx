@@ -3,13 +3,15 @@ import 'fake-indexeddb/auto';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { CanvasInteractionProvider, useCanvasInteraction } from '../../canvas/canvasInteraction';
+import { enterWritingFreeze, exitWritingFreeze, resetWritingFreezeForTest } from '../../runtime/writingFreeze';
 import { newDocument } from '../../store/library';
 import { useInkStore } from '../../store/useInkStore';
 import type { MarkdownNote, Stroke } from '../../types/ink';
 import * as localOcr from '../localOcr';
 import { evaluateMathNote } from '../mathNotes';
 import { computePointsBBox } from '../spatialIndex';
-import { useWorkspaceOcr } from '../workspaceOcr';
+import { useWorkspaceOcr, WorkspaceOcrSubscription } from '../workspaceOcr';
 import { hashStrokeIds } from '../transcriptionFingerprint';
 
 const board = newDocument('board', 'Workspace OCR', 'workspace-ocr');
@@ -35,6 +37,7 @@ describe('workspace OCR math notes', () => {
 
   afterEach(async () => {
     await act(() => root.unmount());
+    resetWritingFreezeForTest();
     vi.useRealTimers();
     await useInkStore.getState().flushPersistence();
     vi.restoreAllMocks();
@@ -45,6 +48,69 @@ describe('workspace OCR math notes', () => {
     useWorkspaceOcr(targetId, false, true);
     return null;
   }
+
+  function setupDirtyStroke() {
+    const initial = useInkStore.getInitialState();
+    useInkStore.setState({ ...initial, documents: [board], strokesByTarget: { [targetId]: [stroke('pending', [[0, 0], [15, 24]])] },
+      workspaceSettings: { ...initial.workspaceSettings, ocrProvider: 'pix2text', mathAutoEval: false },
+    }, true);
+    const recognize = vi.fn<localOcr.OcrProvider['recognize']>().mockResolvedValue({
+      clusterId: 'ocr:pending', text: 'fresh', provider: 'web-backend',
+    });
+    vi.spyOn(localOcr, 'createLocalOcrProvider').mockReturnValue({ recognize });
+    return recognize;
+  }
+
+  it('waits for both writing and cooldown, aborts stale recognition, and retries the dirty cluster', async () => {
+    const recognize = setupDirtyStroke();
+    let finish!: (value: localOcr.OcrTranscription) => void;
+    recognize.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    let setWriting!: (active: boolean) => void;
+    function Controls() {
+      setWriting = useCanvasInteraction().setWriting;
+      return null;
+    }
+    await act(() => root.render(<CanvasInteractionProvider onOpenPdf={vi.fn()}>
+      <Controls /><WorkspaceOcrSubscription targetId={targetId} ready />
+    </CanvasInteractionProvider>));
+    setWriting(true);
+    await act(() => vi.advanceTimersByTimeAsync(1500));
+    expect(recognize).not.toHaveBeenCalled();
+    enterWritingFreeze();
+    setWriting(false);
+    await act(() => vi.advanceTimersByTimeAsync(1500));
+    expect(recognize).not.toHaveBeenCalled();
+    exitWritingFreeze();
+    await act(() => vi.advanceTimersByTimeAsync(499));
+    expect(recognize).not.toHaveBeenCalled();
+    await act(() => vi.advanceTimersByTimeAsync(951));
+    expect(recognize).toHaveBeenCalledTimes(1);
+    enterWritingFreeze();
+    expect(recognize.mock.calls[0][1]?.aborted).toBe(true);
+    finish({ clusterId: 'ocr:pending', text: 'stale', provider: 'web-backend' });
+    setWriting(true);
+    exitWritingFreeze();
+    await act(() => vi.advanceTimersByTimeAsync(1500));
+    expect(useInkStore.getState().strokesByTarget[targetId]?.[0].transcription).toBeUndefined();
+    expect(recognize).toHaveBeenCalledTimes(1);
+    setWriting(false);
+    await act(() => vi.advanceTimersByTimeAsync(950));
+    expect(recognize).toHaveBeenCalledTimes(2);
+    expect(useInkStore.getState().strokesByTarget[targetId]?.[0].transcription?.text).toBe('fresh');
+  });
+
+  it('respects explicit writing outside a provider and cancels deferred work on unmount', async () => {
+    const recognize = setupDirtyStroke();
+    await act(() => root.render(<WorkspaceOcrSubscription targetId={targetId} ready writing />));
+    await act(() => vi.advanceTimersByTimeAsync(1000));
+    expect(recognize).not.toHaveBeenCalled();
+    enterWritingFreeze();
+    await act(() => root.render(<WorkspaceOcrSubscription targetId={targetId} ready writing={false} />));
+    await act(() => root.render(null));
+    exitWritingFreeze();
+    await act(() => vi.advanceTimersByTimeAsync(2000));
+    expect(recognize).not.toHaveBeenCalled();
+  });
 
   async function recognize(text: string, { trailingInk = false, previousNote }: {
     trailingInk?: boolean; previousNote?: MarkdownNote;

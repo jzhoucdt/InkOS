@@ -1,36 +1,18 @@
-/**
- * InkOS open color system for the radial color wheel.
- *
- * Every tone is authored in OKLCH (perceptual lightness L, chroma C, hue h) and
- * baked to sRGB hex here, with chroma reduced until the tone fits the sRGB gamut.
- * Codes are InkOS's own scientific nomenclature: a family key plus a tier number.
- *
- * - Grayscale: `W0` / `K10` anchors, warm `W1..W6`, neutral `N0..N9`, cool `C1..C6`.
- * - Hue families: tier 1 is a deep writing ink, tier 5 an airy pastel tint.
- */
+export const PRISM_ANGLE_MIN = 5;
+export const PRISM_ANGLE_MAX = 85;
+export const PRISM_STOPS: readonly { angle: number; hex: string }[] = [
+  { angle: PRISM_ANGLE_MIN, hex: '#885780' }, { angle: 16, hex: '#C2798B' },
+  { angle: 27, hex: '#D98165' }, { angle: 37, hex: '#DFAF62' },
+  { angle: 49, hex: '#52AC99' }, { angle: 60, hex: '#479FC4' },
+  { angle: 73.5, hex: '#2563EB' }, { angle: PRISM_ANGLE_MAX, hex: '#535990' },
+];
+
+export const DEFAULT_QUICK_INKS = ['#1E2430', '#B83B3B', '#2563EB'] as const;
 
 export interface ColorSwatch {
-  /** Scientific code, e.g. `B1`, `N5`, `W0`. */
   code: string;
-  /** Human-readable Chinese name. */
   name: string;
-  /** Normalized `#RRGGBB`. */
   hex: string;
-}
-
-export type GrayscaleGroup = 'anchor' | 'warm' | 'neutral' | 'cool';
-
-export interface GrayscaleSwatch extends ColorSwatch {
-  group: GrayscaleGroup;
-}
-
-export interface ColorFamily {
-  key: string;
-  name: string;
-  /** OKLCH hue angle the family was authored around. */
-  hue: number;
-  /** Tier 1 (inner, deep ink) to tier 5 (outer, pastel tint). */
-  tones: ColorSwatch[];
 }
 
 export interface CuratedInkGroup {
@@ -38,120 +20,6 @@ export interface CuratedInkGroup {
   name: string;
   inks: ColorSwatch[];
 }
-
-const gray = (group: GrayscaleGroup, code: string, name: string, hex: string): GrayscaleSwatch => ({ group, code, name, hex });
-
-/** 26 steps in arc order: anchors, warm, neutral, cool. */
-export const GRAYSCALE_SWATCHES: readonly GrayscaleSwatch[] = [
-  gray('anchor', 'K0', '纯白', '#FFFFFF'),
-  gray('anchor', 'K10', '纯黑', '#111214'),
-  gray('warm', 'W0', '羊皮白', '#FAF8F4'),
-  gray('warm', 'W1', '羊皮纸灰', '#E9E4DE'),
-  gray('warm', 'W2', '暖雾灰', '#C9C3BD'),
-  gray('warm', 'W3', '陶土灰', '#A39D97'),
-  gray('warm', 'W4', '烟褐灰', '#7C766F'),
-  gray('warm', 'W5', '深褐灰', '#58514A'),
-  gray('warm', 'W6', '浓缩炭', '#352F28'),
-  gray('neutral', 'N0', '中性灰 0', '#F4F4F6'),
-  gray('neutral', 'N1', '中性灰 1', '#D9D9DC'),
-  gray('neutral', 'N2', '中性灰 2', '#BEBEC1'),
-  gray('neutral', 'N3', '中性灰 3', '#A4A4A7'),
-  gray('neutral', 'N4', '中性灰 4', '#8B8B8E'),
-  gray('neutral', 'N5', '中性灰 5', '#737375'),
-  gray('neutral', 'N6', '中性灰 6', '#5B5B5E'),
-  gray('neutral', 'N7', '中性灰 7', '#454547'),
-  gray('neutral', 'N8', '中性灰 8', '#2F2F32'),
-  gray('neutral', 'N9', '中性灰 9', '#1B1C20'),
-  gray('cool', 'C0', '冰霜白', '#E8EFF6'),
-  gray('cool', 'C1', '晨雾蓝灰', '#D7DFE9'),
-  gray('cool', 'C2', '石板浅灰', '#B5BFCA'),
-  gray('cool', 'C3', '石板灰', '#8F99A6'),
-  gray('cool', 'C4', '钢青灰', '#6A7683'),
-  gray('cool', 'C5', '深石板', '#485462'),
-  gray('cool', 'C6', '夜航灰', '#273442'),
-];
-
-/** Concentric stepped color fan: 36 columns with staggered radial depths (3–7 chips per column). */
-export interface ColorColumn {
-  key: string;
-  name: string;
-  /** OKLCH hue angle. */
-  hue: number;
-  /** Inner (deep/saturated) to outer (pale/pastel) swatches. */
-  tones: ColorSwatch[];
-}
-
-function column(key: string, name: string, hue: number, hexes: string[]): ColorColumn {
-  return {
-    key, name, hue,
-    tones: hexes.map((hex, index) => ({ code: `${key}${index + 1}`, name: `${name} ${index + 1}`, hex })),
-  };
-}
-
-/** 36-column staggered OKLCH fan with organic 3–7 step depths around 360°. */
-export const COLOR_COLUMNS: readonly ColorColumn[] = [
-  column('R', '绯红', 25, ['#9A2929', '#C44844', '#DD776F', '#F0A9A2', '#FBD8D4', '#FDE9E6', '#FEFAFA']),
-  column('CM', '深红', 18, ['#A82B35', '#D04852', '#E8787F']),
-  column('VR', '朱红', 12, ['#B42E1F', '#D95942', '#E98771', '#F5B5A5', '#FCDDD5']),
-  column('RS', '玫瑰', 2, ['#9C3D5D', '#C15E7D', '#D98AA0', '#EDB6C4', '#FAE0E6', '#FDF2F5']),
-  column('PK', '粉红', 350, ['#A8305A', '#CE527A', '#E0809D', '#F0AEC3']),
-  column('MG', '洋红', 332, ['#85307C', '#AB4DA1', '#C679BC', '#DDABD5', '#F2D8ED', '#F9EDF6', '#FEFAFD']),
-  column('PL', '梅紫', 320, ['#7D2F7E', '#A14FA2', '#BB76BB', '#D4A4D4']),
-  column('V', '紫罗兰', 302, ['#6B2F8C', '#9051AC', '#AD78C5', '#CAA4DC', '#E5D5F1', '#F2E8F8']),
-  column('LV', '淡紫', 292, ['#52339B', '#7358C2', '#9482DB', '#BBB2EA', '#E1DDFA', '#F0ECFD', '#FAF7FE']),
-  column('IN', '靛青', 282, ['#4136A5', '#5D5BC8', '#8083DD']),
-  column('BV', '蓝紫', 272, ['#3A42B2', '#5563D2', '#7B8BE5', '#A8B5F2', '#D3DDF9', '#E8EEFB']),
-  column('B', '钴蓝', 266, ['#3050AA', '#4A70D5', '#7295E9', '#A4BDF5', '#D5E1FD', '#EAEFFD', '#F7F9FE']),
-  column('SB', '天蓝', 250, ['#2458B8', '#4379D8', '#709DEA', '#A1C1F4']),
-  column('CB', '晴空蓝', 238, ['#0E62C2', '#3684DF', '#67A6ED', '#9CC6F6', '#CEEAFD', '#E6F3FE']),
-  column('PB', '海蓝', 232, ['#006C93', '#148FBE', '#5DB0D8', '#9DD0EB', '#D5ECF9', '#E8F5FB', '#F5FBFD']),
-  column('BG', '青绿', 210, ['#016D81', '#148FA4', '#52B1C2']),
-  column('TL', '碧绿', 192, ['#076966', '#0A8C89', '#4AB1AE', '#92D2CF', '#CDECEA']),
-  column('AQ', '翡翠绿', 180, ['#06716F', '#0A9492', '#4CB6B4', '#8FD3D1', '#CFEDED', '#E7F5F5', '#F5FBFB']),
-  column('G', '翠绿', 152, ['#126635', '#26894C', '#59AD73', '#97CDA5']),
-  column('EG', '祖母绿', 162, ['#09694D', '#158C6A', '#50AE91', '#8FCCB8', '#CEEAE1', '#E6F4F0']),
-  column('SG', '春绿', 142, ['#296A26', '#4D8D42', '#76AF69', '#A5CC9A', '#D4E9CE', '#E9F3E6', '#F7FBF5']),
-  column('YG', '黄绿', 128, ['#4A6C1A', '#6B8F33', '#90B25E']),
-  column('OL', '橄榄', 118, ['#566213', '#75832E', '#96A45A', '#BCC894', '#E2E8CE']),
-  column('Y', '金黄', 95, ['#A97205', '#CE9314', '#ECB954', '#F7D792', '#FEEDD0', '#FEF7E8', '#FEFCF6']),
-  column('LM', '柠檬黄', 88, ['#B88104', '#DFA110', '#F2BD55', '#FCD894']),
-  column('AM', '琥珀', 78, ['#B78006', '#DE9D16', '#F2B95A', '#FCD496', '#FEECD0', '#FEF7E8']),
-  column('GD', '金色', 68, ['#B07D09', '#D3A020', '#EBC262', '#F7DC9F', '#FDF0D4', '#FEF9EC', '#FEFDF8']),
-  column('O', '橙色', 55, ['#A95F0E', '#D07F2A', '#E5A462']),
-  column('AP', '杏橙', 48, ['#AB540D', '#D1762D', '#E69D66', '#F3C3A2', '#FCE6D7']),
-  column('CR', '珊瑚', 42, ['#AC430E', '#D26538', '#E78D6A', '#F5B79F', '#FDDDD0', '#FEF0EB', '#FEF9F7']),
-  column('TM', '番茄红', 35, ['#A73915', '#CE5F38', '#E48867']),
-  column('E', '土棕', 55, ['#5D381E', '#815535', '#A4785A', '#C8A690', '#E5D4C8', '#F1E7E3']),
-  column('UM', '赭棕', 45, ['#6D3A1C', '#925230', '#B6734F', '#D3A085', '#EDD2C4', '#F7EAE5', '#FCFAF9']),
-  column('SD', '沙色', 65, ['#847348', '#A89468', '#C7B590']),
-  column('OC', '赭黄', 75, ['#8F7340', '#B49561', '#D1B688', '#E6D3B0', '#F5EDD9']),
-  column('TR', '陶土', 32, ['#754430', '#9A5E48', '#BB8169', '#D7AB95', '#EDD8CC', '#F7EBE5', '#FDF8F7']),
-];
-
-const tierNames = ['浓墨', '沉稳', '标准', '柔和', '浅淡'];
-
-function family(key: string, name: string, hue: number, hexes: [string, string, string, string, string]): ColorFamily {
-  return {
-    key, name, hue,
-    tones: hexes.map((hex, index) => ({ code: `${key}${index + 1}`, name: `${name} · ${tierNames[index]}`, hex })),
-  };
-}
-
-/** Legacy 12-family API (backward compatibility). Derived from COLOR_COLUMNS. */
-export const COLOR_FAMILIES: readonly ColorFamily[] = [
-  family('R', '绯红', 25, ['#9A2929', '#C44844', '#DD766F', '#F0A9A2', '#FBD8D4']),
-  family('CR', '珊瑚橙', 42, ['#AC430E', '#D26538', '#E78D6A', '#F5B79F', '#FDDDD0']),
-  family('A', '琥珀黄', 78, ['#B78006', '#DE9D16', '#F2B95A', '#FCD496', '#FEECD0']),
-  family('OL', '橄榄绿', 118, ['#566213', '#75832E', '#96A45A', '#BCC894', '#E2E8CE']),
-  family('G', '翠绿', 152, ['#126635', '#26894C', '#59AD73', '#97CDA5', '#CFE9D4']),
-  family('T', '青碧', 192, ['#076966', '#0A8C89', '#4AB1AE', '#92D2CF', '#CDECEA']),
-  family('S', '天蓝', 232, ['#006C93', '#148FBE', '#5DB0D8', '#9DD0EB', '#D5ECF9']),
-  family('B', '钴蓝', 266, ['#3050AA', '#4A70D5', '#7295E9', '#A4BDF5', '#D5E1FD']),
-  family('I', '靛紫', 292, ['#52339B', '#7358C2', '#9482DB', '#BBB2EA', '#E1DDFA']),
-  family('M', '洋红', 332, ['#85307C', '#AB4DA1', '#C679BC', '#DDABD5', '#F2D8ED']),
-  family('RS', '玫瑰粉', 2, ['#9C3D5D', '#C15E7D', '#D98AA0', '#EDB6C4', '#FAE0E6']),
-  family('E', '大地棕', 55, ['#5D381E', '#815535', '#A4785A', '#C8A690', '#E5D4C8']),
-];
 
 const ink = (code: string, name: string, hex: string): ColorSwatch => ({ code, name, hex });
 
@@ -183,9 +51,66 @@ export const CURATED_INK_GROUPS: readonly CuratedInkGroup[] = [
   },
 ];
 
-// ---------------------------------------------------------------------------
-// Color math
-// ---------------------------------------------------------------------------
+
+export function resolveQuickInks(recent: readonly string[]): string[] {
+  const colors = new Set<string>();
+  for (const value of [...recent, ...DEFAULT_QUICK_INKS]) {
+    const hex = normalizeHex(value);
+    if (hex) colors.add(hex);
+    if (colors.size === 3) break;
+  }
+  return [...colors];
+}
+
+export function prismColorAtAngle(angle: number): string {
+  const position = Number.isNaN(angle) ? PRISM_ANGLE_MIN : Math.max(PRISM_ANGLE_MIN, Math.min(angle, PRISM_ANGLE_MAX));
+  const index = Math.max(1, PRISM_STOPS.findIndex((stop) => stop.angle >= position));
+  const start = PRISM_STOPS[index - 1];
+  const end = PRISM_STOPS[index];
+  const fraction = (position - start.angle) / (end.angle - start.angle);
+  const from = hexToRgb(start.hex)!;
+  const to = hexToRgb(end.hex)!;
+  const channel = (index: number) => from[index] + (to[index] - from[index]) * fraction;
+  return rgbToHex(channel(0), channel(1), channel(2));
+}
+
+export function prismAngleForColor(hex: string): number {
+  const target = hexToRgb(hex);
+  if (!target || Math.max(...target) - Math.min(...target) < 8) return 73.5;
+  let nearest = PRISM_ANGLE_MIN;
+  let bestDistance = Infinity;
+  for (let index = 1; index < PRISM_STOPS.length; index++) {
+    const start = PRISM_STOPS[index - 1];
+    const end = PRISM_STOPS[index];
+    const from = hexToRgb(start.hex)!;
+    const delta = hexToRgb(end.hex)!.map((value, channel) => value - from[channel]);
+    const projection = delta.reduce((sum, value, channel) => sum + value * (target[channel] - from[channel]), 0);
+    const fraction = Math.max(0, Math.min(1, projection / delta.reduce((sum, value) => sum + value ** 2, 0)));
+    const distance = delta.reduce((sum, value, channel) => sum + (from[channel] + value * fraction - target[channel]) ** 2, 0);
+    if (distance < bestDistance) {
+      nearest = start.angle + fraction * (end.angle - start.angle);
+      bestDistance = distance;
+    }
+  }
+  return nearest;
+}
+
+export function buildInkLensGradient(baseHex: string, count = 8): string[] {
+  const base = normalizeHex(baseHex) ?? '#808080';
+  const size = Number.isFinite(count) ? Math.max(0, Math.floor(count)) : 8;
+  if (size <= 1) return size ? [base] : [];
+  if (size === 8 && base === '#2563EB') return ['#DBEAFE', '#ACCFFB', '#74A9F6', base, '#2053BD', '#244892', '#213E78', '#1E3A5F'];
+  const { h, s, l } = hexToHsl(base);
+  const neutral = s < 5 || l <= 4 || l >= 96;
+  const anchor = neutral ? Math.round((1 - l / 100) * (size - 1)) : Math.floor((size - 1) / 2);
+  return Array.from({ length: size }, (_, index) => {
+    if (index === anchor) return base;
+    if (neutral) return hslToHex(0, 0, 96 - 92 * index / (size - 1));
+    if (index < anchor) return hslToHex(h, s, l + (100 - l) * .84 * (1 - index / anchor));
+    const amount = .56 * (index - anchor) / (size - 1 - anchor);
+    return hslToHex(h, s * (1 - amount * .5), l * (1 - amount));
+  });
+}
 
 /** Returns upper-case `#RRGGBB` for `#rgb`, `#rrggbb`, or `#rrggbbaa` input (alpha dropped), or null. */
 export function normalizeHex(raw: string | null | undefined): string | null {
@@ -265,31 +190,6 @@ const DARK_TEXT = '#16171B';
 /** Picks the label color with the higher WCAG contrast against `hex`. */
 export function contrastTextColor(hex: string): string {
   return contrastRatio(hex, LIGHT_TEXT) >= contrastRatio(hex, DARK_TEXT) ? LIGHT_TEXT : DARK_TEXT;
-}
-
-export interface ScientificMatch {
-  code: string;
-  name: string;
-  /** Family / group label, e.g. `钴蓝`, `中性灰`. */
-  family: string;
-  hex: string;
-}
-
-const groupNames: Record<GrayscaleGroup, string> = { anchor: '基准', warm: '暖灰', neutral: '中性灰', cool: '冷灰' };
-
-const scientificIndex: ReadonlyMap<string, ScientificMatch> = (() => {
-  const index = new Map<string, ScientificMatch>();
-  const add = (match: ScientificMatch) => { if (!index.has(match.hex)) index.set(match.hex, match); };
-  for (const swatch of GRAYSCALE_SWATCHES) add({ code: swatch.code, name: swatch.name, family: groupNames[swatch.group], hex: swatch.hex });
-  for (const col of COLOR_COLUMNS) for (const tone of col.tones) add({ ...tone, family: col.name });
-  for (const group of CURATED_INK_GROUPS) for (const item of group.inks) add({ ...item, family: group.name });
-  return index;
-})();
-
-/** Looks up the scientific code for an exact palette color (case-insensitive), or null. */
-export function findScientificCode(hex: string): ScientificMatch | null {
-  const normalized = normalizeHex(hex);
-  return normalized ? scientificIndex.get(normalized) ?? null : null;
 }
 
 /** Case-insensitive hex equality that tolerates `#rgb` shorthand. */

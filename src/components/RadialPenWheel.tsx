@@ -1,94 +1,31 @@
 import type * as React from 'react';
-import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
-import {
-  Check, ChevronDown, Feather, LayoutGrid, LocateFixed, PanelBottom, Pencil, Plus, Redo2, RotateCcw, Trash2, Undo2,
-  type LucideIcon,
-} from 'lucide-react';
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Check, Feather, LayoutGrid, PanelBottom, Pencil, Plus, RotateCcw, Trash2, Undo2, type LucideIcon } from 'lucide-react';
 import { useCanvasInteraction } from '../canvas/canvasInteraction';
-import { normalizeWheelDelta, type WheelInput } from '../canvas/wheelRouter';
+import { normalizeWheelDelta } from '../canvas/wheelRouter';
 import { normalizeUiScale, selectCanRedo, selectCanUndo, useInkStore } from '../store/useInkStore';
 import { DEFAULT_LASER_CONFIG, DEFAULT_SHAPE_CONFIG, DEFAULT_WHEEL_SLOTS, defaultBrushes, type WheelSlotInput } from '../store/toolSets';
 import { resolveMathAutoMode } from '../store/libraryState';
-import type { BrushPreset, CanvasTargetId, LaserToolConfig, ShapeToolConfig, ToolSet, WheelPosition, WheelSlotConfig, WheelToolKind, MathAutoMode } from '../types/ink';
-import { RadialColorWheel } from './RadialColorWheel';
-import { LiquidSurface } from '../ui/glass/LiquidSurface';
+import type { BrushPreset, CanvasTargetId, LaserToolConfig, ShapeToolConfig, ToolSet, WheelSlotConfig, WheelToolKind, MathAutoMode } from '../types/ink';
 import { LiquidSegmented } from '../ui/glass/LiquidSegmented';
-import { contrastTextColor, normalizeHex, relativeLuminance, rgbToHex, visibleInkOnDark } from './colorWheelPalette';
-import { ConceptsParamDrawer, WheelToolParameters } from './ConceptsParamDrawer';
+import { enterWritingLock, exitWritingLock } from '../ui/glass/glassEngine';
+import { CanvasEyedropper } from './CanvasEyedropper';
+import { OrbitalToolGlyph } from './OrbitalToolGlyph';
 import {
-  BrushDetailPanel, FloatingPanel, PANEL_GAP, SelectionBadge, ShapeGlyph, WheelSlotHeader, brushLabels, formatAttribute,
-  localizeBrushName, penKinds, placeBeside, shapeLabels, useDarkPenSurface, type PenKind,
+  PRISM_ANGLE_MAX, PRISM_ANGLE_MIN, PRISM_STOPS, buildInkLensGradient, normalizeHex, prismAngleForColor,
+  prismColorAtAngle, relativeLuminance, resolveQuickInks, rgbToHex, sameHex, visibleInkOnDark,
+} from './colorWheelPalette';
+import {
+  BrushDetailPanel, FloatingPanel, SelectionBadge, ShapeGlyph, WheelSlotHeader, WheelToolParameters,
+  brushLabels, localizeBrushName, penKinds, placeBeside, shapeLabels, useDarkPenSurface, type PenKind,
 } from './penBoxShared';
+import { progressToValue, valueToProgress } from './penSliderScale';
 import {
-  attributeRange, clampAttribute, formatSize, usePenBoxController, useRadialWheelInput, type PenBoxController, type ScrubAttribute,
+  attributeRange, clampAttribute, formatSize, useOutsideDismiss, usePenBoxController, useRadialWheelInput,
+  type PenBoxController, type ScrubAttribute,
 } from './usePenBoxController';
 import './radialWheel.css';
-import { enterWritingLock, exitWritingLock, updateProximity } from '../ui/glass/glassEngine';
 
-// ── Geometry (264×264 viewBox, angles in degrees: 0° = 3 o'clock, clockwise positive) ─────
-export const WHEEL_VIEW = 264;
-const C = WHEEL_VIEW / 2;
-const R_INNER = 66;
-const R_OUTER = 122;
-const R_ACTIVE = 127;
-const R_HUB = 62;
-export const R_HISTORY = (R_HUB + R_OUTER) / 2;
-const HUB_C = 62;
-const R_ORB = 21;
-const COLOR_ARC_R = 70;
-const COMPACT_SIZE = 58;
-export const SATELLITE_SIZE = 30;
-export const SATELLITE_R = 154;
-const ARC_START = -138;
-const ARC_SPAN = 276;
-const WEDGE_COUNT = 8;
-const GLYPH_R = 89;
-const LABEL_R = 112;
-export const WHEEL_WIDTH = WHEEL_VIEW;
-export const WHEEL_HEIGHT = WHEEL_VIEW;
-const EDGE = 12;
-const DEFAULT_INSET = 28;
-const SIDEBAR_DOCK_OFFSET = 32;
-const SCRUB_THRESHOLD = 4;
-const SCRUB_PIXELS = 160;
-const SLOT_WHEEL_THRESHOLD = 36;
-const WHEEL_BURST_MS = 350;
-const LIFT_DELAY_MS = 260;
-const LIFT_MOVE_CANCEL_PX = 6;
-const SUMMON_FLICK_DISTANCE = 38;
-const SUMMON_FLICK_SPEED = 650;
-
-const fmt = (n: number) => Math.round(n * 100) / 100;
-function polar(r: number, deg: number): [number, number] {
-  const rad = (deg * Math.PI) / 180;
-  return [fmt(C + r * Math.cos(rad)), fmt(C + r * Math.sin(rad))];
-}
-const pt = (r: number, deg: number) => polar(r, deg).join(' ');
-
-/** Annular sector from `a0` to `a1` (clockwise). */
-export function annularSector(r0: number, r1: number, a0: number, a1: number): string {
-  const large = a1 - a0 > 180 ? 1 : 0;
-  return `M ${pt(r0, a0)} L ${pt(r1, a0)} A ${r1} ${r1} 0 ${large} 1 ${pt(r1, a1)} L ${pt(r0, a1)} A ${r0} ${r0} 0 ${large} 0 ${pt(r0, a0)} Z`;
-}
-
-function hubPolar(r: number, deg: number): [number, number] {
-  const rad = (deg * Math.PI) / 180;
-  return [fmt(HUB_C + r * Math.cos(rad)), fmt(HUB_C + r * Math.sin(rad))];
-}
-
-/** Annular sector in the hub's 124×124 viewBox. */
-function hubSector(r0: number, r1: number, a0: number, a1: number): string {
-  const large = a1 - a0 > 180 ? 1 : 0;
-  const ptHub = (r: number, deg: number) => hubPolar(r, deg).join(' ');
-  return `M ${ptHub(r0, a0)} L ${ptHub(r1, a0)} A ${r1} ${r1} 0 ${large} 1 ${ptHub(r1, a1)} L ${ptHub(r0, a1)} A ${r0} ${r0} 0 ${large} 0 ${ptHub(r0, a0)} Z`;
-}
-
-function arc(r: number, a0: number, a1: number): string {
-  return `M ${pt(r, a0)} A ${r} ${r} 0 ${a1 - a0 > 180 ? 1 : 0} 1 ${pt(r, a1)}`;
-}
-
-// ── Slot composition ─────────────────────────────────────────────────────────
 export type WheelItem =
   | { type: 'brush'; slotId: string; preset: BrushPreset }
   | { type: 'shape'; slotId: string; shapeConfig: ShapeToolConfig }
@@ -104,9 +41,9 @@ export const toolLabels: Record<WheelToolKind, string> = {
   'laser': '激光笔',
 };
 
-/** Resolve 8 wheel items from universal wheel slots and brush presets. */
+/** Resolve wheel items from universal wheel slots and brush presets. */
 export function composeWheelItems(slots: readonly WheelSlotConfig[], brushSlots: readonly BrushPreset[]): WheelItem[] {
-  const config = slots.length === 8 ? slots : DEFAULT_WHEEL_SLOTS;
+  const config = slots.length > 0 && slots.length <= 8 ? slots : DEFAULT_WHEEL_SLOTS;
   return config.map((slot) => {
     if (slot.kind === 'brush') {
       const preset = slot.preset ?? brushSlots.find((b) => b.id === slot.brushId) ?? brushSlots[0] ?? defaultBrushes[0];
@@ -225,22 +162,6 @@ function itemColor(item: WheelItem): string | undefined {
   return item.tool === 'laser' ? (item.laserConfig ?? DEFAULT_LASER_CONFIG).color : undefined;
 }
 
-/** Light-mode stand-in for near-white inks so a full-bleed active wedge still reads crisply. */
-const PALE_INK_FILL = '#DCD9C8';
-const PALE_INK_STROKE = '#AAA590';
-
-/** Full-bleed fill and high-contrast foreground for an active wedge. */
-export function activeWedgeFill(item: WheelItem, darkMode: boolean): { fill: string; fg: string; stroke?: string } {
-  const color = itemColor(item);
-  if (color) {
-    const ink = normalizeHex(color) ?? '#202124';
-    const fill = darkMode ? normalizeHex(visibleInkOnDark(ink)) ?? ink : ink;
-    if (!darkMode && relativeLuminance(fill) > 0.92) return { fill: PALE_INK_FILL, fg: contrastTextColor(PALE_INK_FILL), stroke: PALE_INK_STROKE };
-    return { fill, fg: contrastTextColor(fill) };
-  }
-  return { fill: 'var(--accent)', fg: '#FFFFFF' };
-}
-
 /** Deepens pale inks to slate-range tones for display on light glass. */
 export function legibleInkOnLight(color: string): string {
   const hex = normalizeHex(color);
@@ -250,6 +171,7 @@ export function legibleInkOnLight(color: string): string {
 }
 
 // ── Stroke glyphs ────────────────────────────────────────────────────────────
+const fmt = (value: number) => Math.round(value * 100) / 100;
 const pencilGrain = Array.from({ length: 16 }, (_, i) => {
   const t = i / 15;
   const x = -12 + t * 24;
@@ -372,557 +294,421 @@ export function itemLabel(item: WheelItem): string {
   return item.label;
 }
 
-export function clampWheelPosition(
-  position: WheelPosition,
-  workspace: { width: number; height: number },
-  size: { width: number; height: number } = { width: WHEEL_WIDTH, height: WHEEL_HEIGHT },
-): WheelPosition {
-  const maxX = Math.max(EDGE, workspace.width - size.width - EDGE);
-  const maxY = Math.max(EDGE, workspace.height - size.height - EDGE);
-  return { x: Math.round(Math.max(EDGE, Math.min(maxX, position.x))), y: Math.round(Math.max(EDGE, Math.min(maxY, position.y))) };
-}
-
-function topSafeEdge(): number {
-  const configured = Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--top-safe-edge'));
-  return Math.max(EDGE, Number.isFinite(configured) ? configured : EDGE);
-}
-
-function svgButtonKeys(activate: () => void) {
-  return (e: React.KeyboardEvent) => {
-    if (e.key !== 'Enter' && e.key !== ' ') return;
-    e.preventDefault();
-    activate();
-  };
-}
-
-// ── Hub scrub zone ───────────────────────────────────────────────────────────
-const zoneIcons: Record<ScrubAttribute, React.ReactNode> = {
-  size: <svg viewBox="0 0 16 12" aria-hidden="true"><rect x="1" y="2" width="14" height="1.6" rx="0.8" /><rect x="1" y="7" width="14" height="3.2" rx="1.6" /></svg>,
-  smoothing: <svg viewBox="0 0 16 12" aria-hidden="true"><path d="M1 8 C 4 1, 6 1, 8 6 S 12 11, 15 4" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg>,
-  opacity: <svg viewBox="0 0 12 12" aria-hidden="true"><circle cx="6" cy="6" r="4.9" fill="none" stroke="currentColor" strokeWidth="1.3" /><path d="M6 1.1 A 4.9 4.9 0 0 1 6 10.9 Z" /></svg>,
-};
-const zoneLabels: Record<ScrubAttribute, string> = { size: '笔画粗细', smoothing: '平滑度', opacity: '不透明度' };
-const mixedKey = { size: 'mixedSize', opacity: 'mixedOpacity', smoothing: 'mixedSmoothing' } as const;
-
-function HubZone({ attribute, controller, disabled, open, onTap, onScrub, onHoverChange }: {
-  attribute: ScrubAttribute; controller: PenBoxController; disabled: boolean; open: boolean;
-  onTap(): void; onScrub(value: number | null): void; onHoverChange?(hovered: boolean): void;
-}) {
-  const { display } = controller;
-  const kind = display.mixedKind ? null : display.kind;
-  const scrub = useRef<{ id: number; y: number; start: number; value: number; active: boolean } | null>(null);
-  const suppressClick = useRef(false);
-  const mixed = display[mixedKey[attribute]];
-  const readout = mixed ? '混合' : formatAttribute(attribute, display[attribute], kind);
-  const label = `${zoneLabels[attribute]} ${readout}：点击微调，上下拖动快速调整`;
-
-  const cancelScrub = (pointerId: number) => {
-    const state = scrub.current;
-    if (!state || state.id !== pointerId) return;
-    scrub.current = null;
-    if (state.active) {
-      suppressClick.current = true;
-      controller.commitScrub(attribute, null);
-      onScrub(null);
-    }
-  };
-
-  return <button type="button" className={`rpw-zone rpw-zone-${attribute}${open ? ' is-open' : ''}`} data-hub-zone={attribute}
-    aria-label={label} title={label} aria-expanded={open} disabled={disabled}
-    onPointerEnter={() => onHoverChange?.(true)}
-    onPointerLeave={() => onHoverChange?.(false)}
-    onPointerDown={(e) => {
-      e.stopPropagation();
-      if (e.button !== 0 && e.pointerType === 'mouse') return;
-      suppressClick.current = false;
-      scrub.current = { id: e.pointerId, y: e.clientY, start: display[attribute], value: display[attribute], active: false };
-      e.currentTarget.setPointerCapture?.(e.pointerId);
-    }}
-    onPointerMove={(e) => {
-      const state = scrub.current;
-      if (!state || state.id !== e.pointerId) return;
-      if (e.currentTarget.closest('.rpw-root')?.classList.contains('is-lifted')) {
-        cancelScrub(e.pointerId);
-        return;
-      }
-      const dy = state.y - e.clientY;
-      if (!state.active && Math.abs(dy) < SCRUB_THRESHOLD) return;
-      state.active = true;
-      const range = attributeRange(attribute, kind);
-      state.value = clampAttribute(attribute, kind, state.start + (dy / SCRUB_PIXELS) * (range.max - range.min));
-      controller.scrub(attribute, state.value);
-      onScrub(state.value);
-    }}
-    onPointerUp={(e) => {
-      const state = scrub.current;
-      if (!state || state.id !== e.pointerId) return;
-      scrub.current = null;
-      if (!state.active) return;
-      suppressClick.current = true;
-      controller.commitScrub(attribute, state.value);
-      onScrub(null);
-    }}
-    onPointerCancel={(e) => cancelScrub(e.pointerId)}
-    onLostPointerCapture={(e) => cancelScrub(e.pointerId)}
-    onClick={() => {
-      if (suppressClick.current) {
-        suppressClick.current = false;
-        return;
-      }
-      onTap();
-    }}>
-    <span className="rpw-zone-icon">{zoneIcons[attribute]}</span>
-    <span className="rpw-zone-value font-mono-tabular">{readout}</span>
-  </button>;
-}
-
-// ── Wheel ────────────────────────────────────────────────────────────────────
 export interface RadialPenWheelProps {
   historyTarget?: CanvasTargetId;
   clipAvailable?: boolean;
 }
 
+export const ORBITAL_GEOMETRY = {
+  primary: 0, history: 76, quick: 156, size: 184, opacity: 159, smoothing: 134,
+  tools: 235, lenses: 297, prism: 344, originOffset: 48, dailyStage: 316, expandedStage: 416,
+} as const;
+
+const orbit = ORBITAL_GEOMETRY;
+const origin = orbit.expandedStage - orbit.originOffset;
+
+export function orbitalPoint(radius: number, angle: number, mirrored = false) {
+  const radians = angle * Math.PI / 180;
+  return { x: (mirrored ? radius : -radius) * Math.cos(radians), y: -radius * Math.sin(radians) };
+}
+
+function position(radius: number, angle: number, mirrored: boolean) {
+  const { x, y } = orbitalPoint(radius, angle, mirrored);
+  return { left: (mirrored ? orbit.originOffset : origin) + x, top: origin + y };
+}
+
+function coordinates(radius: number, angle: number, mirrored: boolean) {
+  const { left, top } = position(radius, angle, mirrored);
+  return `${left.toFixed(4)} ${top.toFixed(4)}`;
+}
+
+export function orbitalArc(radius: number, start: number, end: number, mirrored = false) {
+  const sweep = Number((start < end) !== mirrored);
+  return `M${coordinates(radius, start, mirrored)} A${radius} ${radius} 0 0 ${sweep} ${coordinates(radius, end, mirrored)}`;
+}
+
+export function orbitalRibbon(radius: number, width: number, start: number, end: number, mirrored = false) {
+  const cap = width / 2;
+  const outer = radius + cap;
+  const inner = radius - cap;
+  const sweep = mirrored ? 0 : 1;
+  return [orbitalArc(outer, start, end, mirrored),
+    `A${cap} ${cap} 0 0 ${sweep} ${coordinates(inner, end, mirrored)}`,
+    `A${inner} ${inner} 0 0 ${1 - sweep} ${coordinates(inner, start, mirrored)}`,
+    `A${cap} ${cap} 0 0 ${sweep} ${coordinates(outer, start, mirrored)} Z`].join(' ');
+}
+
+function GlassRibbon({ radius, width, start = 5, end = 85, mirrored }: {
+  radius: number; width: number; start?: number; end?: number; mirrored: boolean;
+}) {
+  const shine = useId();
+  const path = orbitalRibbon(radius, width, start, end, mirrored);
+  const rim = width < 12 ? 0.8 : 1;
+  const shadowCutout = `path(evenodd, "M0 0H${orbit.expandedStage}V${orbit.expandedStage}H0Z ${path}")`;
+  return <>
+    <div className="orb-layer" style={{ clipPath: shadowCutout }}>
+      <svg className="orb-layer orb-shadow" aria-hidden="true">
+        <path d={path} fill="var(--orb-shadow)" />
+      </svg>
+    </div>
+    <div className="orb-layer orb-ribbon" style={{ clipPath: `path("${path}")` }} />
+    <svg className="orb-layer" aria-hidden="true">
+      <defs><linearGradient id={shine} x1={mirrored ? 1 : 0} y1="0" x2={mirrored ? 0 : 1} y2="1">
+        <stop stopColor="var(--orb-shine)" /><stop offset=".54" stopColor="var(--orb-side)" />
+        <stop offset="1" stopColor="var(--orb-shine)" stopOpacity=".16" />
+      </linearGradient></defs>
+      <path d={path} stroke="var(--orb-edge)" strokeWidth=".5" />
+      <path d={orbitalRibbon(radius, width - rim - .5, start, end, mirrored)} stroke={`url(#${shine})`} strokeWidth={rim} />
+    </svg>
+  </>;
+}
+
+export function orbitalSpectrum(mirrored: boolean) {
+  const stops = mirrored ? [...PRISM_STOPS].reverse() : PRISM_STOPS;
+  const colors = stops.map(({ hex, angle }) => `${hex} ${mirrored ? 90 - angle : 270 + angle}deg`);
+  return `conic-gradient(at ${mirrored ? orbit.originOffset : origin}px ${origin}px in srgb, ${colors.join(', ')})`;
+}
+
+function Prism({ mirrored, angle }: { mirrored: boolean; angle: number }) {
+  const filament = {
+    backgroundImage: orbitalSpectrum(mirrored),
+    clipPath: `path("${orbitalRibbon(orbit.prism, 4.5, PRISM_ANGLE_MIN, PRISM_ANGLE_MAX, mirrored)}")`,
+  };
+  const focus = position(orbit.prism, angle, mirrored);
+  const center = `${focus.left}px ${focus.top}px`;
+  return <>
+    <GlassRibbon radius={orbit.prism} width={10.5} mirrored={mirrored} />
+    <div className="orb-layer orb-filament" style={filament} />
+    <div className="orb-layer" style={{ clipPath: `circle(6.1px at ${center})` }}>
+      <div className="orb-layer" style={{ ...filament, transformOrigin: center, transform: 'scale(2.8)' }} />
+    </div>
+    <i className="orb-at orb-loupe" style={focus} />
+  </>;
+}
+
+const labels = { size: '粗细', opacity: '不透明', smoothing: '平滑', hue: '棱镜色相滑轨' };
+const attributes = ['size', 'opacity', 'smoothing'] as const;
+const mixedKeys = { size: 'mixedSize', opacity: 'mixedOpacity', smoothing: 'mixedSmoothing' } as const;
+
+function sizeText({ display }: PenBoxController) {
+  return display.mixedSize ? '—' : `${formatSize(display.size, display.kind)} ${display.kind === 'eraser' ? 'px' : 'pt'}`;
+}
+
+function OrbitalRail({ attribute, mirrored, controller, hue, changeHue, scale }: {
+  attribute: ScrubAttribute | 'hue'; mirrored: boolean; controller: PenBoxController;
+  hue: number; changeHue(angle: number | null, commit: boolean): void; scale: number;
+}) {
+  const pointer = useRef<number | null>(null);
+  const { display } = controller;
+  const isHue = attribute === 'hue';
+  const kind = display.mixedKind ? null : display.kind;
+  const radius = isHue ? orbit.prism : orbit[attribute];
+  const start = isHue ? PRISM_ANGLE_MIN : 14;
+  const end = isHue ? PRISM_ANGLE_MAX : 68;
+  const disabled = isHue ? !controller.colorAvailable : !controller.attributeAvailable[attribute];
+  const range = isHue ? { min: start, max: end, step: .5 } : attributeRange(attribute, kind);
+  const value = isHue ? hue : display[attribute];
+  const angle = isHue ? hue : end - (end - start) * Math.max(0, Math.min(1, valueToProgress(attribute, kind, value)));
+  const text = isHue ? prismColorAtAngle(hue) : display[mixedKeys[attribute]] ? '—'
+    : attribute === 'size' ? sizeText(controller) : `${Math.round(value * 100)}%`;
+  const setValue = (next: number, commit: boolean) => {
+    if (isHue) changeHue(Math.min(end, Math.max(start, next)), commit);
+    else {
+      const clamped = clampAttribute(attribute, kind, next);
+      if (commit) controller.commitScrub(attribute, clamped);
+      else controller.scrub(attribute, clamped);
+    }
+  };
+  const update = (event: React.PointerEvent<SVGPathElement>, commit: boolean) => {
+    const stage = event.currentTarget.closest('.rpw-stage')!.getBoundingClientRect();
+    const offset = orbit.originOffset * scale;
+    const horizontal = (mirrored ? event.clientX - stage.left : stage.right - event.clientX) - offset;
+    const vertical = stage.bottom - offset - event.clientY;
+    const degrees = Math.atan2(vertical, horizontal) * 180 / Math.PI;
+    setValue(isHue ? degrees : progressToValue(attribute, kind, (end - degrees) / (end - start)), commit);
+  };
+  const cancel = () => {
+    if (pointer.current === null) return;
+    pointer.current = null;
+    if (isHue) changeHue(null, false);
+    else controller.commitScrub(attribute, null);
+  };
+  const path = orbitalArc(radius, start, end, mirrored);
+  const label = position(radius, end, mirrored);
+  return <div className={`orb-track${disabled ? ' is-disabled' : ''}`}>
+    <svg className="orb-layer" strokeLinecap="round">
+      {!isHue && <>
+        <path d={path} stroke="var(--orb-rail)" strokeWidth="3" />
+        <path d={orbitalArc(radius, angle, end, mirrored)} stroke="var(--orb-fill)" strokeWidth="3" />
+      </>}
+      <path className="orb-rail-hit" d={path} data-orbital-slider={attribute} data-radius={radius}
+        role="slider" tabIndex={disabled ? -1 : 0} aria-label={labels[attribute]} aria-disabled={disabled}
+        aria-valuenow={value} aria-valuemin={range.min} aria-valuemax={range.max} aria-valuetext={text}
+        onPointerDown={(event) => {
+          if (disabled || pointer.current !== null || event.button > 0) return;
+          event.preventDefault();
+          pointer.current = event.pointerId;
+          event.currentTarget.setPointerCapture?.(event.pointerId);
+          update(event, false);
+        }}
+        onPointerMove={(event) => { if (!disabled && pointer.current === event.pointerId) update(event, false); }}
+        onPointerUp={(event) => {
+          if (pointer.current !== event.pointerId) return;
+          if (disabled) return cancel();
+          pointer.current = null;
+          update(event, true);
+          event.currentTarget.releasePointerCapture?.(event.pointerId);
+        }}
+        onPointerCancel={cancel} onLostPointerCapture={cancel}
+        onKeyDown={(event) => {
+          if (disabled) return;
+          const delta = event.key === 'ArrowUp' || event.key === 'ArrowRight' ? 1
+            : event.key === 'ArrowDown' || event.key === 'ArrowLeft' ? -1 : 0;
+          if (!delta && event.key !== 'Home' && event.key !== 'End') return;
+          event.preventDefault();
+          event.stopPropagation();
+          setValue(delta ? value + delta * range.step : event.key === 'Home' ? range.min : range.max, true);
+        }} />
+    </svg>
+    {!isHue && <>
+      <i className="orb-at orb-knob" style={position(radius, angle, mirrored)} />
+      <span className="orb-value" style={{ top: label.top - 7,
+        ...(mirrored ? { right: orbit.expandedStage - label.left + 10 } : { left: label.left + 10 }) }}>
+        {labels[attribute]}<output>{text}</output>
+      </span>
+    </>}
+  </div>;
+}
+
+function pigment(color: string): React.CSSProperties {
+  return { ['--pigment' as string]: color };
+}
+
+function ExpandedOrbits({ mirrored, controller, scale, onPick }: {
+  mirrored: boolean; controller: PenBoxController; scale: number; onPick(): void;
+}) {
+  const { display, colorAvailable, applyColor, previewColor, isEditingSelection } = controller;
+  const [source, setSource] = useState<{ base: string; angle: number; selection: string } | null>(null);
+  const current = source && sameHex(source.selection, display.color) ? source : null;
+  const base = current?.base ?? display.color;
+  const hue = current?.angle ?? prismAngleForColor(base);
+  const changeHue = (angle: number | null, commit: boolean) => {
+    if (angle === null) return previewColor(null);
+    const hex = prismColorAtAngle(angle);
+    setSource({ angle, base: hex, selection: hex });
+    if (commit || !isEditingSelection) applyColor(hex);
+    else previewColor(hex);
+  };
+  const railProps = { mirrored, controller, scale, hue, changeHue };
+  return <div className="orb-expanded">
+    {attributes.map((attribute) => <OrbitalRail key={attribute} attribute={attribute} {...railProps} />)}
+    <div className={colorAvailable ? undefined : 'is-disabled'}>
+      <Prism mirrored={mirrored} angle={hue} />
+      <OrbitalRail attribute="hue" {...railProps} />
+      {buildInkLensGradient(base).map((hex, index) => {
+        const chosen = !display.mixedColor && sameHex(display.color, hex);
+        return <button key={index} type="button" className={`orb-at orb-lens${chosen ? ' is-chosen' : ''}`}
+          data-orbital-lens={hex} aria-label={hex} title={hex} aria-pressed={chosen} disabled={!colorAvailable}
+          style={{ ...position(orbit.lenses, 84 - index * 9.75, mirrored), ...pigment(hex) }}
+          onClick={() => { setSource({ base, angle: hue, selection: hex }); applyColor(hex); }}><i /></button>;
+      })}
+      <button type="button" className="orb-at orb-glass orb-eyedropper" style={position(orbit.lenses, 6, mirrored)}
+        aria-label="画布吸管取色" data-orbital-eyedropper="true" disabled={!colorAvailable} onClick={onPick}>
+        <OrbitalToolGlyph kind="eyedropper" />
+      </button>
+    </div>
+  </div>;
+}
+
+function useOrbitalLayout(root: React.RefObject<HTMLDivElement | null>) {
+  const baseScale = normalizeUiScale(useInkStore((state) => state.themeSettings.uiScale)) / 100;
+  const [layout, setLayout] = useState({ left: 0, right: 0, scale: baseScale, narrow: false });
+  useLayoutEffect(() => {
+    const workspace = root.current?.offsetParent ?? root.current?.closest('.ink-workspace');
+    if (!(workspace instanceof HTMLElement)) return;
+    const selector = '#workspace-explorer, .video-workspace, .video-controls';
+    let panes: Element[] = [];
+    const measure = () => {
+      const bounds = workspace.getBoundingClientRect();
+      const width = workspace.clientWidth || bounds.width;
+      const height = workspace.clientHeight || bounds.height;
+      if (!width || !height) return;
+      let left = 0;
+      let right = 0;
+      for (const pane of panes) {
+        const rect = pane.getBoundingClientRect();
+        if (!rect.width || !rect.height || rect.right <= bounds.left || rect.left >= bounds.left + width) continue;
+        if (rect.bottom < bounds.top + height - orbit.expandedStage * baseScale || rect.top >= bounds.top + height) continue;
+        if (rect.left + rect.width / 2 < bounds.left + width / 2) left = Math.max(left, rect.right - bounds.left);
+        else right = Math.max(right, bounds.left + width - rect.left);
+      }
+      const scale = Math.max(.01, Math.min(baseScale, (width - left - right - 40) / 420, (height - 64) / 420));
+      const narrow = width - left - right < 400 * scale + 152;
+      setLayout((current) => current.left === left && current.right === right && current.scale === scale && current.narrow === narrow
+        ? current : { left, right, scale, narrow });
+    };
+    const resize = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure);
+    const mutations = new MutationObserver((entries) => {
+      if (entries.some((entry) => entry.type === 'childList' && !root.current?.contains(entry.target))) observePanes();
+      else if (entries.some((entry) => panes.includes(entry.target as Element))) measure();
+    });
+    function observePanes() {
+      const next = Array.from(workspace!.querySelectorAll(selector));
+      if (next.length === panes.length && next.every((pane, index) => pane === panes[index])) return;
+      panes.forEach((pane) => resize?.unobserve(pane));
+      panes = next;
+      panes.forEach((pane) => resize?.observe(pane));
+      measure();
+    }
+    observePanes();
+    measure();
+    resize?.observe(workspace);
+    mutations.observe(workspace, { childList: true, subtree: true, attributeFilter: ['style', 'class'] });
+    workspace.addEventListener('transitionend', measure);
+    window.addEventListener('resize', measure);
+    return () => {
+      resize?.disconnect();
+      mutations.disconnect();
+      workspace.removeEventListener('transitionend', measure);
+      window.removeEventListener('resize', measure);
+    };
+  }, [baseScale, root]);
+  return layout;
+}
+
+function ToolSlot({ item, index, count, active, mirrored, onSelect, onConfigure }: {
+  item: WheelItem; index: number; count: number; active: boolean; mirrored: boolean;
+  onSelect(): void; onConfigure(): void;
+}) {
+  const timer = useRef<number | undefined>(undefined);
+  const held = useRef(false);
+  const stop = () => window.clearTimeout(timer.current);
+  useEffect(() => stop, []);
+  const kind = item.type === 'brush' ? item.preset.kind : item.type === 'tool' ? item.tool : 'shape';
+  const angle = count === 1 ? 45 : 84 - 78 * index / (count - 1);
+  const diameter = (count >= 8 ? 40 : 42) + (active ? 4 : 0);
+  const color = itemColor(item);
+  return <button type="button" className="orb-at orb-slot" data-wheel-item={itemKey(item, index)}
+    data-wheel-slot={index} data-slot-id={item.slotId} aria-pressed={active} aria-label={itemLabel(item)} title={itemLabel(item)}
+    style={{ ...position(orbit.tools, angle, mirrored), width: diameter, height: diameter }}
+    onPointerDown={(event) => {
+      held.current = false;
+      if (event.button > 0) return;
+      stop();
+      timer.current = window.setTimeout(() => { held.current = true; onConfigure(); }, 420);
+    }}
+    onPointerLeave={stop} onPointerCancel={stop} onPointerUp={stop}
+    onContextMenu={(event) => { event.preventDefault(); stop(); onConfigure(); }}
+    onClick={() => {
+      if (held.current) { held.current = false; return; }
+      onSelect();
+    }}>
+    <OrbitalToolGlyph kind={kind} color={kind === 'highlighter' || kind === 'neon' ? color : undefined} />
+    {item.type === 'brush' && kind !== 'eraser' && <b style={{ ['--sample' as string]: color }}>
+      {formatSize(item.preset.size, item.preset.kind)}
+    </b>}
+  </button>;
+}
+
+function QuickIsland({ controller, mirrored, onExpand }: {
+  controller: PenBoxController; mirrored: boolean; onExpand(): void;
+}) {
+  const recent = useInkStore((state) => state.recentColors);
+  const { display, colorAvailable } = controller;
+  return <div className="orb-island">
+    <GlassRibbon radius={orbit.quick} width={64} start={12} end={78} mirrored={mirrored} />
+    {resolveQuickInks(recent).map((hex, index) => {
+      const chosen = !display.mixedColor && sameHex(display.color, hex);
+      return <button key={hex} type="button" className={`orb-at orb-lens orb-quick${chosen ? ' is-chosen' : ''}`}
+        aria-label={hex} title={hex} aria-pressed={chosen} data-orbital-quick-ink={hex} disabled={!colorAvailable}
+        style={{ ...position(orbit.quick, 14 + index * 16, mirrored), ...pigment(hex) }}
+        onClick={() => controller.applyColor(hex)}><i /></button>;
+    })}
+    <i className="orb-at orb-divider" style={position(orbit.quick, 56, mirrored)} />
+    <button type="button" className="orb-at orb-thickness" data-orbital-thickness-trigger="true"
+      style={position(orbit.quick, 69.5, mirrored)} disabled={!controller.attributeAvailable.size} onClick={onExpand}>
+      <i /><output>{sizeText(controller)}</output>
+    </button>
+  </div>;
+}
+
 export const RadialPenWheel = memo(function RadialPenWheel({ historyTarget, clipAvailable = false }: RadialPenWheelProps) {
   const controller = usePenBoxController();
-  const { writing, getCanvasCamera, activeTarget } = useCanvasInteraction();
+  const { isWriting, subscribeWriting } = useCanvasInteraction();
   const tool = useInkStore((s) => s.activeTool);
-  const preset = useInkStore((s) => s.activeBrushPreset);
   const slots = useInkStore((s) => s.brushSlots);
   const wheelSlots = useInkStore((s) => s.wheelSlots);
   const activeWheelSlotIndex = useInkStore((s) => s.activeWheelSlotIndex);
-  const recentColors = useInkStore((s) => s.recentColors);
-  const handedness = useInkStore((s) => s.workspaceSettings.handedness);
-  const workspaceSidebarOpen = useInkStore((s) => s.workspaceSidebarOpen);
-  const workspaceSidebarWidth = useInkStore((s) => s.workspaceSidebarWidth);
-  const zenMode = useInkStore((s) => s.zenMode);
   const darkSurface = useDarkPenSurface();
-  const stored = useInkStore((s) => s.wheelPosition);
   const canUndo = useInkStore((s) => selectCanUndo(s, historyTarget));
   const canRedo = useInkStore((s) => selectCanRedo(s, historyTarget));
-
-  // UI Scale support (reactive)
-  const uiScalePct = normalizeUiScale(useInkStore((s) => s.themeSettings.uiScale));
-  const uiScale = uiScalePct / 100;
-  const wheelDiameter = Math.round(WHEEL_VIEW * uiScale);
-  const wheelHeight = Math.round(WHEEL_HEIGHT * uiScale);
-  const compactDiameter = Math.round(COMPACT_SIZE * uiScale);
-  const hubDiameter = Math.round(R_HUB * 2 * uiScale);
-  const hubRadius = Math.round(R_HUB * uiScale);
-  const orbDiameter = Math.round(R_ORB * 2 * uiScale);
-  const satelliteSize = Math.round(SATELLITE_SIZE * uiScale);
-  const satelliteOffset = SATELLITE_R * Math.SQRT1_2;
-  const satelliteSide = Math.round((C - satelliteOffset) * uiScale - satelliteSize / 2);
-  const satelliteTop = Math.round((C + satelliteOffset) * uiScale - satelliteSize / 2);
-
-  const root = useRef<HTMLDivElement>(null);
-  const svgRef = useRef<SVGSVGElement>(null);
-  const [workspace, setWorkspace] = useState<{ width: number; height: number } | null>(null);
-  const [visibleSidebarWidth, setVisibleSidebarWidth] = useState(0);
-  const [mediaAvoidLeft, setMediaAvoidLeft] = useState(0);
-  const [dragPos, setDragPos] = useState<WheelPosition | null>(null);
-  const [scrubTip, setScrubTip] = useState<{ attribute: ScrubAttribute; value: number } | null>(null);
-  const [anchor, setAnchor] = useState<DOMRect | null>(null);
-  const [center, setCenter] = useState<{ x: number; y: number } | null>(null);
-  const [wheelRingAttr, setWheelRingAttr] = useState<ScrubAttribute | null>(null);
-  const [wheelRingTimeout, setWheelRingTimeout] = useState<number | null>(null);
-  const [hoveredZone, setHoveredZone] = useState<ScrubAttribute | null>(null);
-  const [lifted, setLifted] = useState(false);
+  const mirrored = useInkStore((state) => state.workspaceSettings.handedness === 'left');
+  const items = useMemo(() => composeWheelItems(wheelSlots, slots), [wheelSlots, slots]);
+  const { popover, setPopover, closeAllPopovers, isEditingSelection, display } = controller;
+  const [editingSlotIndex, setEditingSlotIndex] = useState(0);
+  const [expanded, setExpanded] = useState(false);
   const [compact, setCompact] = useState(false);
-  const [summoned, setSummoned] = useState(false);
-  /** Wedge whose slot configurator is open; `null` = pure brush / selection detail. */
-  const [editingSlotIndex, setEditingSlotIndex] = useState<number | null>(null);
-  const compactAnchor = useRef<{ compactPos: WheelPosition; expandedPos: WheelPosition } | null>(null);
-  const liftGesture = useRef<{
-    id: number;
-    startX: number;
-    startY: number;
-    startTime: number;
-    x: number;
-    y: number;
-    size: { width: number; height: number };
-    current: WheelPosition;
-    hubScrub: boolean;
-    parent: HTMLElement;
-    timer: number;
-    active: boolean;
-    cancelled: boolean;
-  } | null>(null);
-  const suppressClick = useRef(false);
-  const suppressClickTimer = useRef<number | null>(null);
-  const summonedGesture = useRef<{ x: number; y: number; time: number; lastX: number; lastY: number; lastTime: number; speed: number } | null>(null);
-  const summonKeyHeld = useRef(false);
-  const latestPointer = useRef<{ x: number; y: number } | null>(null);
+  const [picking, setPicking] = useState(false);
+  const root = useRef<HTMLDivElement>(null);
+  const stage = useRef<HTMLDivElement>(null);
+  const controls = useRef<HTMLDivElement>(null);
+  const { left, right, scale, narrow } = useOrbitalLayout(root);
+  const enabled = controller.colorAvailable || controller.attributeAvailable.size;
+  const stageSize = Math.round((compact ? 96 : expanded ? orbit.expandedStage : orbit.dailyStage) * scale);
+  const close = useCallback(() => {
+    setPicking(false);
+    setExpanded(false);
+    closeAllPopovers();
+  }, [closeAllPopovers]);
+  useOutsideDismiss(expanded, close);
+  useLayoutEffect(() => {
+    const sync = () => {
+      const active = isWriting();
+      root.current?.classList.toggle('is-writing', active);
+      if (active) enterWritingLock();
+      else exitWritingLock();
+    };
+    if (isWriting()) sync();
+    const unsubscribe = subscribeWriting(sync);
+    return () => {
+      unsubscribe();
+      if (isWriting()) exitWritingLock();
+    };
+  }, [isWriting, subscribeWriting]);
+  useLayoutEffect(() => {
+    if (!expanded && !popover) return;
+    return subscribeWriting(() => { if (isWriting()) close(); });
+  }, [expanded, popover, close, subscribeWriting, isWriting]);
+  useLayoutEffect(() => {
+    if (expanded && !enabled) close();
+    if (controller.colorOpen) {
+      closeAllPopovers();
+      setExpanded(true);
+    }
+  }, [controller.colorOpen, close, closeAllPopovers, enabled, expanded]);
+
+  function configure(index: number) {
+    setExpanded(false);
+    setEditingSlotIndex(index);
+    setPopover('detail');
+  }
+
+  function activate(item: WheelItem, index: number, allowDetails = true) {
+    const state = useInkStore.getState();
+    const unavailable = item.type === 'tool' && item.tool === 'clip' && !clipAvailable;
+    if (allowDetails && (index === state.activeWheelSlotIndex || unavailable)) {
+      if (popover === 'detail' && editingSlotIndex === index) close();
+      else configure(index);
+      return;
+    }
+    if (unavailable) return;
+    closeAllPopovers();
+    if (item.type === 'brush' && controller.applySlotPreset(item.preset)) return;
+    state.activateWheelSlot(index);
+  }
+
   const slotWheel = useRef<{ delta: number; index: number; active: number; time: number } | null>(null);
   const attributeWheel = useRef<{ attribute: ScrubAttribute; value: number; precise: number; time: number } | null>(null);
-  const colorOrbWheel = useRef<((input: WheelInput) => void) | null>(null);
-  const registerColorOrbWheel = useCallback((handle: ((input: WheelInput) => void) | null) => {
-    colorOrbWheel.current = handle;
-  }, []);
-  const { popover, setPopover, togglePopover, colorOpen, openColor, closeAllPopovers, isEditingSelection, display } = controller;
-  const anyOpen = Boolean(popover) || colorOpen;
-  const selectionKey = controller.selection ? `${controller.selection.targetId}|${controller.selection.strokeIds.join(',')}` : '';
-
-  const items = composeWheelItems(wheelSlots ?? [], slots);
-  const span = ARC_SPAN / items.length;
-
-  useEffect(() => {
-    if (!writing) return;
-    const pointer = latestPointer.current;
-    enterWritingLock(pointer?.x, pointer?.y);
-    return () => exitWritingLock();
-  }, [writing]);
-
-  const resetWheelInput = useCallback(() => {
-    slotWheel.current = null;
-    attributeWheel.current = null;
-  }, []);
-  useLayoutEffect(resetWheelInput, [resetWheelInput, selectionKey]);
-
-  // Track the workspace (offset parent) size so the wheel is clamped on every resize.
-  useLayoutEffect(() => {
-    const element = root.current;
-    const parent = element?.offsetParent ?? element?.closest('.ink-workspace');
-    if (!(parent instanceof HTMLElement)) return;
-    const measure = () => {
-      const bounds = parent.getBoundingClientRect();
-      const width = parent.clientWidth || bounds.width;
-      const height = parent.clientHeight || bounds.height;
-      if (width || height) setWorkspace((current) => current?.width === width && current.height === height ? current : { width, height });
-    };
-    measure();
-    window.addEventListener('resize', measure);
-    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure);
-    observer?.observe(parent);
-    return () => {
-      window.removeEventListener('resize', measure);
-      observer?.disconnect();
-    };
-  }, []);
-
-  const visualDiameter = compact ? compactDiameter : wheelDiameter;
-  const visualHeight = compact ? compactDiameter : wheelHeight;
-  const visualSize = { width: visualDiameter, height: visualHeight };
-  const position = dragPos ?? (stored && workspace ? clampWheelPosition(stored, workspace, visualSize) : stored);
-  const defaultSidebarDock = position === null && handedness !== 'left';
-  const trackSidebar = defaultSidebarDock && workspaceSidebarOpen && !zenMode;
-
-  useLayoutEffect(() => {
-    if (!trackSidebar) return;
-    const scope = root.current?.closest('.ink-workspace') ?? document;
-    let sidebar: HTMLElement | null = null;
-    const measure = () => setVisibleSidebarWidth(sidebar?.getBoundingClientRect().width ?? 0);
-    const resizeObserver = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure);
-    const findSidebar = () => {
-      const next = scope.querySelector<HTMLElement>('#workspace-explorer');
-      if (next === sidebar) return;
-      resizeObserver?.disconnect();
-      sidebar = next;
-      if (sidebar) resizeObserver?.observe(sidebar);
-      measure();
-    };
-    findSidebar();
-    if (!sidebar) measure();
-    const mountObserver = new MutationObserver(findSidebar);
-    mountObserver.observe(scope, { childList: true, subtree: true });
-    return () => {
-      mountObserver.disconnect();
-      resizeObserver?.disconnect();
-    };
-  }, [trackSidebar, workspaceSidebarWidth]);
-
-  useLayoutEffect(() => {
-    if (!defaultSidebarDock) { setMediaAvoidLeft(0); return; }
-    const element = root.current;
-    const parent = element?.offsetParent ?? element?.closest('.ink-workspace');
-    if (!(parent instanceof HTMLElement)) return;
-    let mediaPanes: HTMLElement[] = [];
-    let measureFrame: number | null = null;
-    const scheduleMeasure = () => {
-      if (measureFrame !== null) return;
-      const callback = () => {
-        measureFrame = null;
-        measureMedia();
-      };
-      measureFrame = typeof window.requestAnimationFrame === 'function'
-        ? window.requestAnimationFrame(callback)
-        : window.setTimeout(callback, 0);
-    };
-    const measureMedia = () => {
-      const parentRect = parent.getBoundingClientRect();
-      if (!parentRect.width) return;
-      if (!mediaPanes.length) { setMediaAvoidLeft(0); return; }
-      const baseLeft = (trackSidebar && visibleSidebarWidth > 0
-        ? Math.max(workspaceSidebarWidth, visibleSidebarWidth) + SIDEBAR_DOCK_OFFSET
-        : DEFAULT_INSET);
-      let nextLeft = 0;
-      for (const pane of mediaPanes) {
-        const rect = pane.getBoundingClientRect();
-        if (!rect.width || !rect.height) continue;
-        const relLeft = rect.left - parentRect.left;
-        const relRight = rect.right - parentRect.left;
-        const relBottom = rect.bottom - parentRect.top;
-        // If this video pane/controls occupies the bottom-left region where the default wheel sits, shift past it.
-        if (relBottom > parentRect.height - visualHeight - DEFAULT_INSET - 24
-          && relLeft < baseLeft + visualDiameter + 12
-          && relRight > baseLeft - 12) {
-          nextLeft = Math.max(nextLeft, Math.ceil(relRight + DEFAULT_INSET));
-        }
-      }
-      setMediaAvoidLeft((cur) => cur === nextLeft ? cur : nextLeft);
-    };
-    const resizeObserver = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(scheduleMeasure);
-    const refreshMediaPanes = () => {
-      mediaPanes = Array.from(parent.querySelectorAll<HTMLElement>('.video-workspace, .video-controls'));
-      resizeObserver?.disconnect();
-      resizeObserver?.observe(parent);
-      mediaPanes.forEach((pane) => resizeObserver?.observe(pane));
-      scheduleMeasure();
-    };
-    refreshMediaPanes();
-    const mountObserver = new MutationObserver(refreshMediaPanes);
-    mountObserver.observe(parent, { childList: true, subtree: true });
-    window.addEventListener('resize', scheduleMeasure);
-    return () => {
-      mountObserver.disconnect();
-      resizeObserver?.disconnect();
-      window.removeEventListener('resize', scheduleMeasure);
-      if (measureFrame !== null) {
-        if (typeof window.cancelAnimationFrame === 'function') window.cancelAnimationFrame(measureFrame);
-        else window.clearTimeout(measureFrame);
-      }
-    };
-  }, [defaultSidebarDock, trackSidebar, visibleSidebarWidth, workspaceSidebarWidth, visualDiameter, visualHeight]);
-
-  const avoidSidebar = trackSidebar && visibleSidebarWidth > 0;
-  const sidebarInset = avoidSidebar ? Math.max(workspaceSidebarWidth, visibleSidebarWidth) + SIDEBAR_DOCK_OFFSET : DEFAULT_INSET;
-  const effectiveLeftInset = Math.max(sidebarInset, mediaAvoidLeft);
-  const rightFallback = (avoidSidebar || mediaAvoidLeft > 0) && workspace && workspace.width < effectiveLeftInset + visualDiameter + DEFAULT_INSET;
-  // Keep the fallback's left inset numeric so both default docks interpolate.
-  const defaultLeft = rightFallback ? Math.max(DEFAULT_INSET, workspace.width - visualDiameter - DEFAULT_INSET) : effectiveLeftInset;
-  const positionKey = position ? `${position.x},${position.y}` : `default-${handedness}-${defaultLeft}`;
-
-  // Panels anchor to the wheel's live rect; the color fan locks onto the ring's exact geometric center.
-  // Re-measure wheelCenter whenever uiScale, position, dragPos, popover, or colorOpen changes!
-  const measureAnchor = useCallback(() => {
-    setAnchor(root.current?.getBoundingClientRect() ?? null);
-    const ring = svgRef.current?.getBoundingClientRect();
-    setCenter((current) => {
-      if (!ring) return null;
-      const next = { x: ring.left + ring.width / 2, y: ring.top + ring.height / 2 };
-      return current && Math.abs(current.x - next.x) < 0.01 && Math.abs(current.y - next.y) < 0.01 ? current : next;
-    });
-  }, []);
-  useLayoutEffect(() => {
-    const element = root.current;
-    const onDockSettled = (event: TransitionEvent) => {
-      if (event.target === element && event.propertyName === 'left') measureAnchor();
-    };
-    measureAnchor();
-    window.addEventListener('resize', measureAnchor);
-    element?.addEventListener('transitionend', onDockSettled);
-    return () => {
-      window.removeEventListener('resize', measureAnchor);
-      element?.removeEventListener('transitionend', onDockSettled);
-    };
-  }, [anyOpen, positionKey, workspace, measureAnchor, uiScale, popover]);
-
-  /** Opens (or closes, when already open for this wedge) the unified slot configurator. */
-  function toggleSlotConfigurator(index: number): void {
-    openColor(false);
-    const closing = popover === 'detail' && editingSlotIndex === index;
-    setEditingSlotIndex(closing ? null : index);
-    setPopover(closing ? null : 'detail');
-  }
-
-  function activate(item: WheelItem, index: number, configure = true): void {
-    const state = useInkStore.getState();
-    if (item.type === 'brush' && controller.applySlotPreset(item.preset)) return;
-    const unavailableClip = item.type === 'tool' && item.tool === 'clip' && !clipAvailable;
-    if (configure && (index === state.activeWheelSlotIndex || unavailableClip)) return toggleSlotConfigurator(index);
-    if (unavailableClip) return;
-    state.activateWheelSlot(index);
-    closeAllPopovers();
-  }
-
-  useEffect(() => () => {
-    if (liftGesture.current) window.clearTimeout(liftGesture.current.timer);
-    if (suppressClickTimer.current !== null) window.clearTimeout(suppressClickTimer.current);
-  }, []);
-
-  function beginLift(e: React.PointerEvent<HTMLElement>): void {
-    suppressClick.current = false;
-    if (suppressClickTimer.current !== null) {
-      window.clearTimeout(suppressClickTimer.current);
-      suppressClickTimer.current = null;
-    }
-    if (e.button !== 0 && e.pointerType === 'mouse') return;
-    const target = e.target;
-    if (!(target instanceof Element) || target.closest('[data-ink-pen-ui="wheel-utility"]')) return;
-    const element = root.current;
-    const parent = element?.offsetParent;
-    const rect = element?.getBoundingClientRect();
-    const parentRect = parent?.getBoundingClientRect();
-    if (!(element instanceof HTMLElement) || !(parent instanceof HTMLElement) || !rect || !parentRect) return;
-    const gesture = {
-      id: e.pointerId, startX: e.clientX, startY: e.clientY, startTime: performance.now(),
-      x: rect.left - parentRect.left, y: rect.top - parentRect.top,
-      size: { width: visualDiameter, height: visualHeight },
-      current: { x: rect.left - parentRect.left, y: rect.top - parentRect.top }, parent,
-      hubScrub: Boolean(target.closest('[data-hub-zone]')),
-      timer: 0, active: false, cancelled: false,
-    };
-    gesture.timer = window.setTimeout(() => {
-      if (liftGesture.current !== gesture || gesture.cancelled) return;
-      gesture.active = true;
-      try { root.current?.setPointerCapture?.(gesture.id); } catch {}
-      setLifted(true);
-      closeAllPopovers();
-      setEditingSlotIndex(null);
-      openColor(false);
-    }, LIFT_DELAY_MS);
-    liftGesture.current = gesture;
-  }
-
-  function cancelLift(gesture: NonNullable<typeof liftGesture.current>): void {
-    window.clearTimeout(gesture.timer);
-    gesture.cancelled = true;
-    if (!gesture.active) liftGesture.current = null;
-  }
-
-  const onWheelClickCapture = (event: React.MouseEvent<HTMLElement>) => {
-    if (!suppressClick.current) return;
-    suppressClick.current = false;
-    event.preventDefault();
-    event.stopPropagation();
-  };
-
-  useEffect(() => {
-    const commitSummonedFlick = (start: NonNullable<typeof summonedGesture.current>, x: number, y: number) => {
-      const distance = Math.hypot(x - start.x, y - start.y);
-      if (distance > SUMMON_FLICK_DISTANCE && start.speed >= SUMMON_FLICK_SPEED) {
-        const angle = (Math.atan2(y - start.y, x - start.x) * 180 / Math.PI - ARC_START + 360) % 360;
-        const index = Math.min(items.length - 1, Math.floor(angle / span));
-        activate(items[index], index);
-        setSummoned(false);
-        return true;
-      }
-      return false;
-    };
-    const move = (event: PointerEvent) => {
-      latestPointer.current = { x: event.clientX, y: event.clientY };
-      if (writing) updateProximity(event.clientX, event.clientY);
-      const gesture = liftGesture.current;
-      if (gesture?.id === event.pointerId) {
-        const dx = event.clientX - gesture.startX;
-        const dy = event.clientY - gesture.startY;
-        const hubVerticalScrub = gesture.hubScrub && Math.abs(dy) >= SCRUB_THRESHOLD;
-        if (!gesture.active && (Math.hypot(dx, dy) >= LIFT_MOVE_CANCEL_PX || hubVerticalScrub)) {
-          cancelLift(gesture);
-        } else if (gesture.active) {
-          const maxTop = topSafeEdge();
-          const next = clampWheelPosition(
-            { x: gesture.x + dx, y: Math.max(maxTop, gesture.y + dy) },
-            { width: gesture.parent.clientWidth, height: gesture.parent.clientHeight },
-            gesture.size,
-          );
-          gesture.current = next;
-          setDragPos(next);
-        }
-      }
-
-      const summonedStart = summonedGesture.current;
-      if (summonedStart && (event.buttons || summonKeyHeld.current)) {
-        const elapsed = Math.max(1, performance.now() - summonedStart.lastTime);
-        summonedStart.speed = Math.hypot(event.clientX - summonedStart.lastX, event.clientY - summonedStart.lastY) / (elapsed / 1000);
-        summonedStart.lastX = event.clientX;
-        summonedStart.lastY = event.clientY;
-        summonedStart.lastTime = performance.now();
-      }
-    };
-    const up = (event: PointerEvent) => {
-      const gesture = liftGesture.current;
-      if (gesture?.id === event.pointerId) {
-        window.clearTimeout(gesture.timer);
-        liftGesture.current = null;
-        if (gesture.active) {
-          try {
-            if (root.current?.hasPointerCapture?.(gesture.id)) root.current.releasePointerCapture(gesture.id);
-          } catch {}
-          const next = gesture.current;
-          compactAnchor.current = null;
-          setDragPos(null);
-          setLifted(false);
-          useInkStore.getState().setWheelPosition(next);
-          suppressClick.current = true;
-          if (suppressClickTimer.current !== null) window.clearTimeout(suppressClickTimer.current);
-          suppressClickTimer.current = window.setTimeout(() => { suppressClick.current = false; }, 260);
-        }
-      }
-
-      const summonedStart = summonedGesture.current;
-      if (!summonedStart) return;
-      summonedGesture.current = null;
-      const fired = commitSummonedFlick(summonedStart, event.clientX, event.clientY);
-      if (!fired && Math.hypot(event.clientX - summonedStart.x, event.clientY - summonedStart.y) < LIFT_MOVE_CANCEL_PX && event.target instanceof Element && !event.target.closest('[data-wheel-zone="pen-wheel"]')) {
-        setSummoned(false);
-      }
-    };
-    const positionSummonedWheel = (clientX: number, clientY: number) => {
-      const element = root.current;
-      const parent = element?.offsetParent;
-      const parentRect = parent?.getBoundingClientRect();
-      if (!(parent instanceof HTMLElement) || !parentRect) return;
-      compactAnchor.current = null;
-      const next = clampWheelPosition(
-        { x: clientX - parentRect.left - wheelDiameter / 2, y: clientY - parentRect.top - wheelHeight / 2 },
-        { width: parent.clientWidth, height: parent.clientHeight },
-        { width: wheelDiameter, height: wheelHeight },
-      );
-      setCompact(false);
-      useInkStore.getState().setWheelPosition(next);
-    };
-    const down = (event: PointerEvent) => {
-      if ((!summoned && !summonKeyHeld.current) || event.button !== 0) return;
-      const now = performance.now();
-      summonedGesture.current = { x: event.clientX, y: event.clientY, time: now, lastX: event.clientX, lastY: event.clientY, lastTime: now, speed: 0 };
-    };
-    const keyDown = (event: KeyboardEvent) => {
-      const target = event.target;
-      if (event.key.toLowerCase() !== 'q' || event.repeat || event.isComposing ||
-        (target instanceof Element && target.closest('input, textarea, select, [contenteditable="true"], [role="textbox"]'))) return;
-      event.preventDefault();
-      summonKeyHeld.current = true;
-      const pointer = latestPointer.current;
-      if (pointer) positionSummonedWheel(pointer.x, pointer.y);
-      setSummoned(true);
-      const now = performance.now();
-      summonedGesture.current = pointer ? { x: pointer.x, y: pointer.y, time: now, lastX: pointer.x, lastY: pointer.y, lastTime: now, speed: 0 } : null;
-      closeAllPopovers();
-    };
-    const keyUp = (event: KeyboardEvent) => {
-      if (event.key.toLowerCase() !== 'q') return;
-      summonKeyHeld.current = false;
-      const start = summonedGesture.current;
-      const pointer = latestPointer.current;
-      if (start && pointer) commitSummonedFlick(start, pointer.x, pointer.y);
-      summonedGesture.current = null;
-    };
-    window.addEventListener('pointermove', move, true);
-    window.addEventListener('pointerdown', down, true);
-    window.addEventListener('pointerup', up, true);
-    window.addEventListener('pointercancel', up, true);
-    window.addEventListener('keydown', keyDown, true);
-    window.addEventListener('keyup', keyUp, true);
-    return () => {
-      window.removeEventListener('pointermove', move, true);
-      window.removeEventListener('pointerdown', down, true);
-      window.removeEventListener('pointerup', up, true);
-      window.removeEventListener('pointercancel', up, true);
-      window.removeEventListener('keydown', keyDown, true);
-      window.removeEventListener('keyup', keyUp, true);
-    };
-  }, [writing, summoned, items, span, wheelDiameter, wheelHeight, closeAllPopovers]);
-
   useRadialWheelInput(root, (input, target) => {
     const dy = normalizeWheelDelta(input.deltaY, input.deltaMode);
     if (!dy || !target) return;
@@ -934,8 +720,8 @@ export const RadialPenWheel = memo(function RadialPenWheel({ historyTarget, clip
       const previous = slotWheel.current;
       const active = activeKey();
       const index = previous?.active === active ? previous.index : active;
-      const delta = dy + (previous?.active === active && now - previous.time <= WHEEL_BURST_MS ? previous.delta : 0);
-      if (Math.abs(delta) < SLOT_WHEEL_THRESHOLD) {
+      const delta = dy + (previous?.active === active && now - previous.time <= 350 ? previous.delta : 0);
+      if (Math.abs(delta) < 36) {
         slotWheel.current = { delta, index, active, time: now };
         return;
       }
@@ -949,163 +735,41 @@ export const RadialPenWheel = memo(function RadialPenWheel({ historyTarget, clip
 
     if (slotWheel.current) slotWheel.current.delta = 0;
 
-    const attribute = target.closest('[data-hub-zone]')?.getAttribute('data-hub-zone');
+    const attribute = target.closest('[data-orbital-slider]')?.getAttribute('data-orbital-slider');
     if (attribute === 'size' || attribute === 'opacity' || attribute === 'smoothing') {
       if (!controller.attributeAvailable[attribute]) return;
       const kind = display.mixedKind ? null : display.kind;
       const { min, max, step } = attributeRange(attribute, kind);
       const current = controller.readWheelBrush()[attribute];
       const previous = attributeWheel.current;
-      const preciseStart = previous?.attribute === attribute && current === previous.value && now - previous.time <= WHEEL_BURST_MS
+      const preciseStart = previous?.attribute === attribute && current === previous.value && now - previous.time <= 350
         ? previous.precise : current;
       const increment = attribute === 'size' ? Math.max(0.5, step) : 0.05;
       const precise = Math.max(min, Math.min(max, preciseStart + steps * increment));
       const value = clampAttribute(attribute, kind, precise);
       attributeWheel.current = { attribute, value, precise, time: now };
       controller.queueWheelPatch(value === current ? {} : { [attribute]: value });
-
-      // Show preview ring briefly for size/opacity wheel scrolling
-      if (attribute === 'size' || attribute === 'opacity') {
-        setWheelRingAttr(attribute);
-        if (wheelRingTimeout !== null) clearTimeout(wheelRingTimeout);
-        setWheelRingTimeout(window.setTimeout(() => {
-          setWheelRingAttr(null);
-          setWheelRingTimeout(null);
-        }, 450));
-      }
       return;
     }
-
-    if (!controller.colorAvailable || !target.closest('.rpw-orb')) return;
-    if (colorOpen) {
-      colorOrbWheel.current?.(input);
-      return;
+    if (!controller.colorAvailable) return;
+    if (attribute === 'hue') {
+      const angle = prismAngleForColor(controller.readWheelBrush().color);
+      controller.queueWheelPatch({ color: prismColorAtAngle(angle + steps * 2) });
+    } else if (target.closest('[data-orbital-primary]')) {
+      closeAllPopovers();
+      setExpanded(true);
     }
-    controller.flushWheelPatch();
-    setPopover(null);
-    openColor();
   });
 
-  const wedges = items.map((item, index) => {
-    const a0 = ARC_START + index * span;
-    const a1 = a0 + span;
-    const mid = (a0 + a1) / 2;
-    const active = index === activeWheelSlotIndex;
-    const [gx, gy] = polar(GLYPH_R, mid);
-    const [lx, ly] = polar(LABEL_R, mid);
-    // Display-only: very dark inks are lifted to a same-hue studio tone on dark wedges; the stored ink is untouched.
-    const color = itemColor(item);
-    const inkColor = color ? (darkSurface ? visibleInkOnDark(color) : legibleInkOnLight(color)) : undefined;
-    const fill = active ? activeWedgeFill(item, darkSurface) : null;
-    const size = item.type === 'brush' ? formatSize(item.preset.size, item.preset.kind) : null;
-    const label = itemLabel(item);
-    const applies = isEditingSelection && item.type === 'brush';
-    return { item, index, active, node: <g key={item.slotId} role="button" tabIndex={0}
-      className={`rpw-wedge-group rpw-wedge-${item.type}${active ? ' is-active' : ''}`} data-wheel-item={itemKey(item, index)}
-      data-wheel-slot={index} data-slot-id={item.slotId} data-active-fill={fill?.fill} aria-label={applies ? `将「${label}」应用到选区` : label} aria-pressed={active}
-      style={fill ? { color: fill.fg } : undefined}
-      onClick={() => activate(item, index)} onKeyDown={svgButtonKeys(() => activate(item, index))}
-      onContextMenu={(e) => { e.preventDefault(); toggleSlotConfigurator(index); }}>
-      <title>{applies ? `应用到选区：${label}` : label}</title>
-      <path className="rpw-wedge" d={annularSector(R_INNER, active ? R_ACTIVE : R_OUTER, a0, a1)}
-        style={fill ? { fill: fill.fill, stroke: fill.stroke ?? fill.fill } : undefined} />
-      {!active && inkColor && <path className="rpw-stripe" d={arc(COLOR_ARC_R, a0 + 2.2, a1 - 2.2)} style={{ stroke: inkColor }} />}
-      <g className="rpw-glyph" transform={`translate(${gx} ${gy}) scale(0.76)`}><BrushStrokeGlyph item={item} displayColor={fill?.fg} darkSurface={darkSurface} /></g>
-      {size && <text className="rpw-size font-mono-tabular" x={lx} y={ly} textAnchor="middle" dominantBaseline="central"
-        style={fill ? { fill: fill.fg } : undefined}>{size}</text>}
-    </g> };
-  });
-  // Paint the active wedge last so its expanded fill is never covered by neighbours.
-  wedges.sort((a, b) => Number(a.active) - Number(b.active));
-
-  const historyButton = (kind: 'undo' | 'redo') => {
-    const enabled = kind === 'undo' ? canUndo : canRedo;
-    const [a0, a1] = kind === 'undo' ? [182, 220] : [140, 178];
-    const [ix, iy] = polar(R_HISTORY, (a0 + a1) / 2);
-    const Icon = kind === 'undo' ? Undo2 : Redo2;
-    const label = kind === 'undo' ? '撤销' : '重做';
-    const run = () => {
-      if (!enabled) return;
-      const state = useInkStore.getState();
-      if (kind === 'undo') state.undo(historyTarget);
-      else state.redo(historyTarget);
+  const panelKey = `${left}|${right}|${mirrored}|${stageSize}|${popover}`;
+  const panelPlace = (width: number, height: number) => {
+    const rect = (popover === 'utility' ? controls : stage).current!.getBoundingClientRect();
+    if (popover !== 'utility') return placeBeside(rect, width, height);
+    return {
+      left: Math.max(12, Math.min(window.innerWidth - width - 12, mirrored ? rect.right - width : rect.left)),
+      top: Math.max(12, rect.top - height - 12),
     };
-    return <g role="button" tabIndex={enabled ? 0 : -1} aria-label={label} aria-disabled={!enabled}
-      className={`rpw-history${enabled ? '' : ' is-disabled'}`} data-wheel-history={kind} onClick={run} onKeyDown={svgButtonKeys(run)}>
-      <title>{kind === 'undo' ? '撤销 (Ctrl+Z)' : '重做 (Ctrl+Y)'}</title>
-      {/* Invisible hit area only — the matte arrow floats on the ring without a button shell. */}
-      <path className="rpw-history-hit" d={annularSector(R_INNER, R_OUTER, a0, a1)} />
-      <Icon className="rpw-history-icon" x={ix - 8} y={iy - 8} width={16} height={16} strokeWidth={2.3} />
-    </g>;
   };
-
-  const orbStyle: React.CSSProperties = display.mixedColor ? {} : { ['--rpw-orb' as string]: display.color, ['--rpw-orb-alpha' as string]: String(display.opacity) };
-  const isWriting = writing;
-  const dockStyle = position ? { left: position.x, top: position.y }
-    : handedness === 'left' || rightFallback ? { right: DEFAULT_INSET, bottom: DEFAULT_INSET }
-      : { left: defaultLeft, bottom: DEFAULT_INSET };
-  const style: React.CSSProperties = { ...dockStyle, width: visualDiameter, height: visualHeight };
-  const badgeBelow = Boolean(position && position.y < 40);
-  const side = anchor && window.innerWidth - anchor.right >= anchor.left ? 'right' : 'left';
-  const panelPlace = (w: number, h: number) => anchor ? placeBeside(anchor, w, h) : { left: PANEL_GAP, top: PANEL_GAP };
-  const panelKey = `${positionKey}|${anchor?.left ?? 0},${anchor?.top ?? 0}`;
-  const scrubOpen = popover === 'size' || popover === 'opacity' || popover === 'smoothing' ? popover : null;
-
-  function toggleCompact(): void {
-    const element = root.current;
-    const parent = element?.offsetParent;
-    const rect = element?.getBoundingClientRect();
-    const parentRect = parent?.getBoundingClientRect();
-    if (!(parent instanceof HTMLElement) || !rect || !parentRect) return;
-    const nextCompact = !compact;
-    const parentSize = { width: parent.clientWidth, height: parent.clientHeight };
-    const currentPos = { x: Math.round(rect.left - parentRect.left), y: Math.round(rect.top - parentRect.top) };
-    let nextPosition: WheelPosition;
-    if (!nextCompact) {
-      const expandedSize = { width: wheelDiameter, height: wheelHeight };
-      nextPosition = clampWheelPosition({
-        x: currentPos.x + (compactDiameter - wheelDiameter) / 2,
-        y: Math.max(topSafeEdge(), currentPos.y + (compactDiameter - wheelHeight) / 2),
-      }, parentSize, expandedSize);
-      compactAnchor.current = { compactPos: currentPos, expandedPos: nextPosition };
-    } else {
-      const compactSize = { width: compactDiameter, height: compactDiameter };
-      const remembered = compactAnchor.current;
-      if (remembered
-        && Math.abs(currentPos.x - remembered.expandedPos.x) <= 1
-        && Math.abs(currentPos.y - remembered.expandedPos.y) <= 1) {
-        nextPosition = clampWheelPosition(remembered.compactPos, parentSize, compactSize);
-      } else {
-        nextPosition = clampWheelPosition({
-          x: currentPos.x + (rect.width - compactDiameter) / 2,
-          y: currentPos.y + (rect.height - compactDiameter) / 2,
-        }, parentSize, compactSize);
-      }
-      compactAnchor.current = null;
-    }
-    setCompact(nextCompact);
-    closeAllPopovers();
-    setEditingSlotIndex(null);
-    useInkStore.getState().setWheelPosition(nextPosition);
-  }
-
-  // Outer concentric preview ring visibility — only show for size/opacity, NOT smoothing
-  const ringActiveAttr = scrubTip?.attribute ?? wheelRingAttr ?? scrubOpen;
-  const showPreviewRing = ringActiveAttr === 'size' || ringActiveAttr === 'opacity';
-
-  // Read active canvas zoom for preview ring
-  const activeZoom = (() => {
-    if (!getCanvasCamera || !activeTarget) return 1;
-    const cam = getCanvasCamera(activeTarget);
-    if (cam) return cam.zoom;
-    if (historyTarget && getCanvasCamera) {
-      const histCam = getCanvasCamera(historyTarget);
-      if (histCam) return histCam.zoom;
-    }
-    return 1;
-  })();
-
-  // ── Unified slot configurator ──
   const editingItem = popover === 'detail' && editingSlotIndex !== null ? items[editingSlotIndex] ?? null : null;
   const editingActiveSlot = editingSlotIndex === activeWheelSlotIndex;
   const brushDetail = isEditingSelection || (editingActiveSlot && (editingItem?.type === 'brush' || (editingItem?.type === 'tool' && editingItem.tool === 'eraser')));
@@ -1116,90 +780,49 @@ export const RadialPenWheel = memo(function RadialPenWheel({ historyTarget, clip
     : null;
   const detailLabel = isEditingSelection ? '选区笔画设置' : editingItem ? `笔轮槽位 ${(editingSlotIndex ?? 0) + 1} 设置`
     : tool === 'eraser' ? '橡皮擦设置' : '画笔设置';
-  return <LiquidSurface as="div" ref={root} tier={compact ? 'control' : 'lens'} bucket={compact ? 'lg-refract-orb' : 'lg-refract-compass'} darkTone={darkSurface}
-    className={`rpw-root${isWriting ? ' is-writing' : ''}${dragPos ? ' is-dragging' : ''}${lifted ? ' is-lifted' : ''}`} style={style}
-    data-ink-pen-ui="wheel" data-wheel-zone="pen-wheel" data-editing-selection={isEditingSelection ? 'true' : undefined}
-    data-summoned={summoned ? 'true' : undefined} data-default-sidebar-dock={defaultSidebarDock ? 'true' : undefined}
-    onPointerDownCapture={(event) => { resetWheelInput(); beginLift(event); }} onClickCapture={onWheelClickCapture}
-    role="toolbar" aria-label="环形笔轮">
-    {compact ? <button type="button" className="rpw-compact-orb" aria-label="展开环形笔轮" onClick={toggleCompact}>
-      <span className="rpw-orb-fill" style={orbStyle} aria-hidden="true" />
-      <span className="rpw-compact-tip" aria-hidden="true">
-        <svg viewBox="-16 -16 32 32" width="24" height="24" aria-hidden="true">
-          <BrushStrokeGlyph item={items[activeWheelSlotIndex] ?? items[0]}
-            displayColor={display.mixedColor ? '#FFFFFF' : contrastTextColor(display.color)} />
-        </svg>
-      </span>
-    </button> : <>
-    {isEditingSelection && <SelectionBadge count={controller.selectionCount} className={`rpw-badge${badgeBelow ? ' is-below' : ''}`} />}
-    <svg ref={svgRef} className="rpw-svg" viewBox={`0 0 ${WHEEL_VIEW} ${WHEEL_VIEW}`}
-      width={Math.round(240 * uiScale)} height={Math.round(240 * uiScale)} style={{ width: wheelDiameter, height: wheelDiameter }}>
-      <circle className="rpw-base" cx={C} cy={C} r={R_OUTER} />
-      {wedges.map((wedge) => wedge.node)}
-      {historyButton('undo')}
-      {historyButton('redo')}
-    </svg>
-    <div className={`rpw-hub${isEditingSelection ? ' is-editing' : ''}`} style={{ width: hubDiameter, height: hubDiameter, left: (wheelDiameter - hubDiameter) / 2, top: (wheelDiameter - hubDiameter) / 2 }}
-      >
-      {/* Hub 3-sector highlight background */}
-      <svg viewBox="0 0 124 124" width="100%" height="100%" style={{ position: 'absolute', inset: 0, pointerEvents: 'none' }}>
-        {/* Size sector: top (-150° to -30°) — 120° span */}
-        <path d={hubSector(21, 62, -150, -30)}
-          fill={popover === 'size' || scrubTip?.attribute === 'size' ? (darkSurface ? 'rgba(255,255,255,0.13)' : 'rgba(35,48,70,0.09)')
-            : hoveredZone === 'size' && !scrubTip && !popover ? (darkSurface ? 'rgba(255,255,255,0.08)' : 'rgba(35,48,70,0.055)') : 'transparent'}
-          className="transition-all duration-200" />
-        {/* Opacity sector: bottom-right (-30° to 90°) — 120° span */}
-        <path d={hubSector(21, 62, -30, 90)}
-          fill={popover === 'opacity' || scrubTip?.attribute === 'opacity' ? (darkSurface ? 'rgba(255,255,255,0.13)' : 'rgba(35,48,70,0.09)')
-            : hoveredZone === 'opacity' && !scrubTip && !popover ? (darkSurface ? 'rgba(255,255,255,0.08)' : 'rgba(35,48,70,0.055)') : 'transparent'}
-          className="transition-all duration-200" />
-        {/* Smoothing sector: bottom-left (90° to 210°) — 120° span */}
-        <path d={hubSector(21, 62, 90, 210)}
-          fill={popover === 'smoothing' || scrubTip?.attribute === 'smoothing' ? (darkSurface ? 'rgba(255,255,255,0.13)' : 'rgba(35,48,70,0.09)')
-            : hoveredZone === 'smoothing' && !scrubTip && !popover ? (darkSurface ? 'rgba(255,255,255,0.08)' : 'rgba(35,48,70,0.055)') : 'transparent'}
-          className="transition-all duration-200" />
-        {/* Sector divider hairlines along 3 boundary angles: -150°, -30°, 90° */}
-        {([-150, -30, 90] as const).map((angle) => {
-          const [x1, y1] = hubPolar(22, angle);
-          const [x2, y2] = hubPolar(62, angle);
-          return <line key={angle} x1={x1} y1={y1} x2={x2} y2={y2}
-            stroke={darkSurface ? 'rgba(255,255,255,0.10)' : 'rgba(60,54,32,0.14)'} strokeWidth="0.5" />;
-        })}
-      </svg>
-
-      {(['size', 'smoothing', 'opacity'] as const).map((attribute) => <HubZone key={attribute} attribute={attribute} controller={controller}
-        disabled={!controller.attributeAvailable[attribute]} open={popover === attribute}
-        onTap={() => togglePopover(attribute)} onScrub={(value) => setScrubTip(value === null ? null : { attribute, value })}
-        onHoverChange={(hovered) => setHoveredZone(hovered ? attribute : null)} />)}
-      <button type="button" className={`rpw-orb${display.mixedColor ? ' is-mixed' : ''}${display.opacity < 1 || scrubTip?.attribute === 'opacity' || scrubOpen === 'opacity' ? ' is-translucent' : ''}${colorOpen ? ' is-open' : ''}`}
-        style={{ ...orbStyle, width: orbDiameter, height: orbDiameter, left: (hubDiameter - orbDiameter) / 2, top: (hubDiameter - orbDiameter) / 2 }} aria-label="展开放射专业色轮" aria-expanded={colorOpen} disabled={!controller.colorAvailable}
-        title={display.mixedColor ? '混合颜色 · 展开放射专业色轮' : `${display.color} · 展开放射专业色轮`}
-        onPointerDown={(e) => e.stopPropagation()}
-        onClick={() => { setPopover(null); openColor(!colorOpen); }}>
-        <span className="rpw-orb-fill" aria-hidden="true" />
-      </button>
-      {scrubTip && <span className={`rpw-scrub-tip rpw-scrub-tip-${scrubTip.attribute} font-mono-tabular`} role="status">
-        {formatAttribute(scrubTip.attribute, scrubTip.value, display.mixedKind ? null : display.kind)}</span>}
+  return <div ref={root} className={`rpw-root${isWriting() ? ' is-writing' : ''}`}
+    data-ink-pen-ui="wheel" data-wheel-zone="pen-wheel" data-glass-tone={darkSurface ? 'dark' : undefined}
+    data-editing-selection={isEditingSelection || undefined} data-mirrored={mirrored}>
+    <div ref={stage} className="rpw-stage" style={{ width: stageSize, height: stageSize, bottom: 0,
+      ...(mirrored ? { left } : { right }) }}>
+      <div className="orb-plane" style={{ ...pigment(display.color), transform: `scale(${scale})`,
+        width: orbit.expandedStage, height: orbit.expandedStage }}>
+        {compact ? <button type="button" className="orb-at orb-glass rpw-compact-orb" aria-label="展开环形笔轮"
+          style={position(0, 0, mirrored)} onClick={() => setCompact(false)}>
+          <i /><OrbitalToolGlyph kind={tool} />
+        </button> : <>
+          <GlassRibbon radius={orbit.tools} width={58} mirrored={mirrored} />
+          {items.map((item, index) => <ToolSlot key={item.slotId} item={item} index={index} count={items.length}
+            mirrored={mirrored} active={index === activeWheelSlotIndex} onSelect={() => activate(item, index)}
+            onConfigure={() => configure(index)} />)}
+          {expanded ? <ExpandedOrbits controller={controller} mirrored={mirrored} scale={scale} onPick={() => setPicking(true)} />
+            : <QuickIsland controller={controller} mirrored={mirrored} onExpand={() => { closeAllPopovers(); setExpanded(true); }} />}
+          {(['undo', 'redo'] as const).map((action) => <button key={action} type="button" className="orb-at orb-glass orb-history"
+            aria-label={action === 'undo' ? '撤销' : '重做'} data-wheel-history={action}
+            style={position(orbit.history, action === 'undo' ? 71 : 17, mirrored)} disabled={action === 'undo' ? !canUndo : !canRedo}
+            onClick={() => useInkStore.getState()[action](historyTarget)}><OrbitalToolGlyph kind={action} /></button>)}
+          <button type="button" className={`orb-at orb-lens orb-primary${display.mixedColor ? ' is-mixed' : ''}`}
+            aria-label="墨水与笔画参数" aria-expanded={expanded} data-orbital-primary="true" disabled={!enabled}
+            style={position(orbit.primary, 0, mirrored)} onClick={() => { closeAllPopovers(); setExpanded(!expanded); }}><i /></button>
+        </>}
+      </div>
+      {isEditingSelection && <SelectionBadge count={controller.selectionCount} className="rpw-badge" />}
     </div>
-    <button type="button" className="lg-control rpw-switcher rpw-menu" aria-label="更多工具与笔盒设置" title="更多工具与笔盒设置"
-      data-glass-tone={darkSurface ? 'dark' : undefined}
-      style={{ left: satelliteSide, top: satelliteTop, width: satelliteSize, height: satelliteSize }}
-      aria-expanded={popover === 'utility'} onClick={() => togglePopover('utility')}>
-      <span className="lg-refract-backdrop" data-refract-bucket="orb" aria-hidden="true" />
-      <LayoutGrid style={{ width: Math.round(14 * uiScale), height: Math.round(14 * uiScale) }} />
-    </button>
-    <button type="button" className="lg-control rpw-collapse" aria-label="折叠环形笔轮" title="折叠环形笔轮"
-      data-glass-tone={darkSurface ? 'dark' : undefined}
-      style={{ right: satelliteSide, top: satelliteTop, width: satelliteSize, height: satelliteSize }}
-      onClick={toggleCompact}>
-      <span className="lg-refract-backdrop" data-refract-bucket="orb" aria-hidden="true" />
-      <ChevronDown style={{ width: Math.round(14 * uiScale), height: Math.round(14 * uiScale) }} />
-    </button>
-
+    {!compact && <div className="rpw-controls" data-narrow={narrow} ref={controls} style={mirrored ? { right: right + 24 } : { left: left + 24 }}>
+      <button type="button" className="orb-glass orb-mirror" aria-label="切换左手 / 右手镜像" data-orbital-mirror="true"
+        onClick={() => useInkStore.getState().setWorkspaceSettings({ handedness: mirrored ? 'right' : 'left' })}>
+        <OrbitalToolGlyph kind="mirror" size={18} />
+      </button>
+      <button type="button" className="orb-glass" aria-label="更多工具与笔盒设置" aria-expanded={popover === 'utility'}
+        onClick={() => { setExpanded(false); controller.togglePopover('utility'); }}><OrbitalToolGlyph kind="more" size={16} /></button>
+      <button type="button" className="orb-glass rpw-collapse" aria-label="折叠环形笔轮" title="折叠星轨角轮"
+        onClick={() => { close(); setCompact(true); }}><OrbitalToolGlyph kind="collapse" size={16} /></button>
+    </div>}
+    <CanvasEyedropper active={picking} onPick={(hex) => { controller.applyColor(hex); setPicking(false); }} onCancel={() => setPicking(false)} />
     {popover === 'detail' && <FloatingPanel place={panelPlace} placeKey={`${panelKey}|${editingSlotIndex ?? 'detail'}`}
       className="rpw-detail-panel max-h-[min(640px,calc(100dvh-96px))]" data-ink-pen-ui="wheel-detail"
       data-slot-index={editingItem ? String(editingSlotIndex) : undefined} role="dialog" aria-label={detailLabel}>
-      {editingItem && editingSlotIndex !== null && !isEditingSelection && <WheelSlotHeader item={editingItem} index={editingSlotIndex}
+      {editingItem && !isEditingSelection && <WheelSlotHeader item={editingItem} index={editingSlotIndex}
         slotCount={items.length} darkSurface={darkSurface}
         brushDetail={Boolean(editingActiveSlot && editingItem.type === 'brush' && editingItem.preset.kind !== 'eraser')}
         activeSlot={editingActiveSlot}
@@ -1207,7 +830,7 @@ export const RadialPenWheel = memo(function RadialPenWheel({ historyTarget, clip
         title={editingItem.type === 'tool' ? toolLabels[editingItem.tool] : editingItem.type === 'brush' && editingItem.preset.kind === 'eraser' ? '橡皮擦' : undefined}
         onRename={(name) => { if (editingItem.type === 'brush') useInkStore.getState().updateBrushSlot(editingItem.preset.id, { name }); }}
         onMove={(from, to) => useInkStore.getState().moveWheelSlot(from, to)} onDone={() => setPopover(null)} />}
-      {editingItem && editingSlotIndex !== null && !isEditingSelection && <WheelSlotPicker item={editingItem} index={editingSlotIndex} clipAvailable={clipAvailable} />}
+      {editingItem && !isEditingSelection && <WheelSlotPicker item={editingItem} index={editingSlotIndex} clipAvailable={clipAvailable} />}
       {brushDetail
         ? <BrushDetailPanel controller={controller} showAttributes={isEditingSelection} hideBrushKind={Boolean(editingItem && !isEditingSelection)}
           hideHeader={Boolean(editingItem && !isEditingSelection)} insetCard={Boolean(editingItem && !isEditingSelection)} onDone={() => setPopover(null)} />
@@ -1215,14 +838,7 @@ export const RadialPenWheel = memo(function RadialPenWheel({ historyTarget, clip
           : toolTip && <div className="rpw-param-card rpw-tool-tip-card"><p className="rpw-tool-tip m-0 text-[length:var(--ink-fs-xs)] leading-snug text-[var(--ink-text-secondary)]">{toolTip}</p></div>}
       {editingItem && !isEditingSelection && <p className="mt-2.5 m-0 text-[10.5px] leading-snug text-[var(--ink-text-muted)]">再次点击当前笔位可打开 / 关闭此面板。</p>}
     </FloatingPanel>}
-    {scrubOpen && center && controller.attributeAvailable[scrubOpen] && <ConceptsParamDrawer
-      attribute={scrubOpen}
-      controller={controller}
-      wheelCenter={center}
-      hubRadius={hubRadius}
-      uiScale={uiScale * WHEEL_VIEW / 240}
-      onClose={() => setPopover(null)} />}
-    {popover === 'utility' && <FloatingPanel place={panelPlace} placeKey={panelKey} className="w-[256px] p-2"
+    {popover === 'utility' && <FloatingPanel place={panelPlace} placeKey={panelKey} className="w-[256px] max-h-[calc(100dvh-90px)] max-w-[calc(100vw-24px)] p-2"
       data-ink-pen-ui="wheel-utility" role="menu" aria-label="更多工具与笔盒设置">
       <ToolSetsSection />
       <div className="my-1 h-px bg-[var(--ink-border)]" />
@@ -1231,51 +847,8 @@ export const RadialPenWheel = memo(function RadialPenWheel({ historyTarget, clip
       <div className="my-1 h-px bg-[var(--ink-border)]" />
       <UtilityRow icon={PanelBottom} label="切换胶囊笔条" onClick={() => { closeAllPopovers(); useInkStore.getState().setPenBoxStyle('capsule'); }} />
       <UtilityRow icon={RotateCcw} label="重置笔轮槽位" onClick={() => { useInkStore.getState().resetWheelSlots(); closeAllPopovers(); }} />
-      <UtilityRow icon={LocateFixed} label="重置笔轮位置" onClick={() => { compactAnchor.current = null; useInkStore.getState().setWheelPosition(null); closeAllPopovers(); }} />
     </FloatingPanel>}
-    {showPreviewRing && center && createPortal(<svg style={{ position: 'fixed', inset: 0, width: '100vw', height: '100vh', overflow: 'visible', pointerEvents: 'none', zIndex: 35 }}
-      data-preview-ring="true"
-      data-ring-cx={center.x.toFixed(2)}
-      data-ring-cy={center.y.toFixed(2)}
-      data-ring-r={Math.round(188 * uiScale)}
-      data-ring-stroke-width={(Math.max(0.75, display.size * activeZoom)).toFixed(2)}
-      data-ring-opacity={display.opacity.toFixed(2)}>
-      <circle
-        cx={center.x}
-        cy={center.y}
-        r={Math.round(188 * uiScale)}
-        fill="none"
-        stroke={display.kind === 'eraser' ? 'rgba(90, 96, 112, 0.5)' : (display.mixedColor ? preset.color : display.color)}
-        strokeWidth={Math.max(0.75, display.size * activeZoom)}
-        strokeOpacity={display.kind === 'eraser' ? 0.55 : display.opacity} />
-      {display.kind === 'eraser' && <>
-        <circle
-          cx={center.x}
-          cy={center.y}
-          r={Math.round(188 * uiScale) + Math.max(0.75, display.size * activeZoom) / 2}
-          fill="none"
-          stroke="rgba(90, 96, 112, 0.35)"
-          strokeWidth={1}
-          strokeDasharray="4 4"
-          opacity={0.6} />
-        <circle
-          cx={center.x}
-          cy={center.y}
-          r={Math.round(188 * uiScale) - Math.max(0.75, display.size * activeZoom) / 2}
-          fill="none"
-          stroke="rgba(90, 96, 112, 0.35)"
-          strokeWidth={1}
-          strokeDasharray="4 4"
-          opacity={0.6} />
-      </>}
-    </svg>, document.body)}
-    {colorOpen && center && createPortal(<RadialColorWheel color={display.mixedColor ? preset.color : display.color} recentColors={recentColors}
-      isEditingSelection={isEditingSelection} anchorRect={anchor} preferredSide={side}
-      concentricCenter={center} wheelInputRef={registerColorOrbWheel}
-      onSelectColor={controller.applyColor} onPreviewColor={controller.previewColor}
-      onClose={() => openColor(false)} />, document.body)}
-    </>}
-  </LiquidSurface>;
+  </div>;
 });
 
 const toolSetIcons: Record<ToolSet['icon'], LucideIcon> = { math: LayoutGrid, paper: PanelBottom, chalkboard: Pencil, custom: Feather };

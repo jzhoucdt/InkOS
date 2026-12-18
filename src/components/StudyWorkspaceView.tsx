@@ -1,6 +1,6 @@
 import { ArrowDownLeft, ArrowLeft, ArrowUpRight, Expand, LayoutGrid, Link2, Minus, Plus, X } from 'lucide-react';
 import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type PointerEventHandler, type ReactNode } from 'react';
-import { isEditing, useCanvasInteraction, useCanvasSurfaceCommands } from '../canvas/canvasInteraction';
+import { isEditing, useCanvasSurfaceCommands, useWritingState } from '../canvas/canvasInteraction';
 import { CanvasPaneOffscreenContext } from '../canvas/canvasPaneVisibility';
 import { collabStyle } from './CollabPresence';
 import { InkCanvas } from '../canvas/InkCanvas';
@@ -401,7 +401,8 @@ function FollowDockTarget({ workspaceId, peerId, workspaceDocIds, focusedTarget,
   workspaceId: string; peerId: string; workspaceDocIds: ReadonlySet<string>;
   focusedTarget?: CanvasTargetId | null; readerId?: string;
 }) {
-  const { writing, isWriting, setActiveTarget } = useCanvasInteraction();
+  const { isWriting, setActiveTarget } = useCanvasSurfaceCommands();
+  const writing = useWritingState();
   const targetId = useCollabStore((state) => state.followedViewport?.activeTargetId);
   const paneId = useCollabStore((state) => state.followedViewport?.viewport.paneId);
   const requestSeq = useRef(0);

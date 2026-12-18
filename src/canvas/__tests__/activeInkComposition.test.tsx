@@ -1,16 +1,17 @@
 // @vitest-environment jsdom
 import 'fake-indexeddb/auto';
-import { act } from 'react';
+import { act, Profiler, useLayoutEffect } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { StrokeSpatialIndex } from '../../engine/spatialIndex';
+import { filterCoalescedMicroNoise } from '../../engine/inkFilter';
 import { newDocument } from '../../store/library';
 import { useInkStore } from '../../store/useInkStore';
 import type { Stroke } from '../../types/ink';
 import { prepareStrokeGeometry } from '../../workers/inkGeometry';
-import { CanvasInteractionProvider } from '../canvasInteraction';
+import { CanvasInteractionProvider, useCanvasInteraction } from '../canvasInteraction';
 import { strokeBounds } from '../geometry';
-import { InkCanvas } from '../InkCanvas';
+import { getLowLatency2DContext, InkCanvas } from '../InkCanvas';
 import * as strokeRenderer from '../strokeRenderer';
 import { InkTileCache } from '../tileCache';
 
@@ -53,6 +54,28 @@ const nativeCanvas = await import(/* @vite-ignore */ nativeCanvasModule).catch((
 } | undefined;
 
 describe('active ink composition', () => {
+  it.each(['available', 'null', 'throws'])('probes the low latency context once when %s', (mode) => {
+    const context = {};
+    const getContext = vi.fn((_kind: string, options?: CanvasRenderingContext2DSettings) => {
+      if (options && mode === 'throws') throw new TypeError();
+      return options && mode === 'null' ? null : context;
+    });
+    const canvas = { getContext } as unknown as HTMLCanvasElement;
+    expect(getLowLatency2DContext(canvas)).toBe(context);
+    expect(getLowLatency2DContext(canvas)).toBe(context);
+    expect(getContext).toHaveBeenNthCalledWith(1, '2d', { desynchronized: true });
+    expect(getContext).toHaveBeenCalledTimes(mode === 'available' ? 1 : 2);
+    if (mode !== 'available') expect(getContext).toHaveBeenLastCalledWith('2d');
+  });
+
+  it('rejects only intermediate subpixel jitter and keeps sensor changes and contact boundaries', () => {
+    const point = { type: 'pointermove', clientX: 1, clientY: 1, pressure: .5, tiltX: 0, tiltY: 0 };
+    const input = [point, { ...point, clientX: 1.2, pressure: .51 }, { ...point, clientX: 1.36 },
+      { ...point, clientX: 1.4, tiltX: 1 }, { ...point, clientX: 1.4, tiltX: 1, pressure: .52 },
+      { ...point, type: 'pointerdown' }, { ...point, type: 'pointerup' }, { ...point }];
+    expect(filterCoalescedMicroNoise(input)).toEqual([point, ...input.slice(2)]);
+  });
+
   it('keeps committed ink hot and confines frame clears while a long stroke grows at a fixed viewport', () => {
     const board = newDocument('board', 'Composition test', 'active-composition');
     const stored = Array.from({ length: 18 }, (_, i) => {
@@ -100,9 +123,18 @@ describe('active ink composition', () => {
       act(() => callbacks.forEach((callback) => callback(now)));
     }
 
+    const commits = vi.fn();
+    function ActivateTarget() {
+      const { setActiveTarget } = useCanvasInteraction();
+      useLayoutEffect(() => setActiveTarget(targetId), [setActiveTarget]);
+      return null;
+    }
     const renderCanvas = (offscreen = false, zoom = 1) => {
       act(() => root.render(<CanvasInteractionProvider onOpenPdf={() => {}}>
-        <InkCanvas targetId={targetId} zoom={zoom} initialOrigin={{ x: 0, y: 0 }} offscreen={offscreen} />
+        <ActivateTarget />
+        <Profiler id="ink" onRender={commits}>
+          <InkCanvas targetId={targetId} zoom={zoom} initialOrigin={{ x: 0, y: 0 }} offscreen={offscreen} />
+        </Profiler>
       </CanvasInteractionProvider>));
     };
 
@@ -110,12 +142,21 @@ describe('active ink composition', () => {
       renderCanvas();
       const canvas = mount.querySelector<HTMLElement>('.ink-canvas')!;
       Object.assign(canvas, { setPointerCapture() {}, hasPointerCapture: () => true, releasePointerCapture() {} });
-      const point = (type: string, x: number, y: number) => canvas.dispatchEvent(new PointerEvent(type, {
-        pointerType: 'pen', pointerId: 1, clientX: x, clientY: y, button: 0, buttons: 1,
-        pressure: .65, bubbles: true, cancelable: true,
-      }));
+      let timestamp = 0;
+      const point = (type: string, x: number, y: number) => {
+        const event = new PointerEvent(type, {
+          pointerType: 'pen', pointerId: 1, clientX: x, clientY: y, button: 0, buttons: type === 'pointerup' ? 0 : 1,
+          pressure: .65, bubbles: true, cancelable: true,
+        });
+        Object.defineProperty(event, 'timeStamp', { value: timestamp += 8 });
+        return canvas.dispatchEvent(event);
+      };
       const ids = new Set(stored.map(({ id }) => id));
       expect(render.mock.calls.some(([, ink]) => ids.has(ink.id))).toBe(true);
+      const layout = vi.spyOn(canvas, 'getBoundingClientRect');
+      const storeChange = vi.fn();
+      const unsubscribe = useInkStore.subscribe(storeChange);
+      commits.mockClear();
       act(() => point('pointerdown', 35, 130));
       frame(16);
       render.mockClear();
@@ -130,9 +171,23 @@ describe('active ink composition', () => {
       expect(query).not.toHaveBeenCalled();
       const inkClears = [...contexts].filter(([element]) => element.classList.contains('ink-static-canvas'))
         .flatMap(([, context]) => context.clearRect.mock.calls);
-      expect(inkClears.length).toBeGreaterThan(0);
-      expect(inkClears.some(([, , width, height]) => width === 1200 && height === 700)).toBe(false);
-      expect(inkClears.at(-1)?.[0]).toBeGreaterThan(35);
+      expect(inkClears).toHaveLength(0);
+      const liveCanvas = mount.querySelector<HTMLCanvasElement>('.ink-live-canvas')!;
+      const liveClears = contexts.get(liveCanvas)!.clearRect;
+      expect(liveClears.mock.calls).toHaveLength(40);
+      expect(liveClears.mock.calls.every(([, , width, height]) => width < 400 && height < 100)).toBe(true);
+      expect(commits).not.toHaveBeenCalled();
+      expect(layout).not.toHaveBeenCalled();
+      unsubscribe();
+      expect(storeChange).not.toHaveBeenCalled();
+      expect(render.mock.calls.some(([context, ink]) => context.canvas === liveCanvas && ink.points.at(-1)!.x > 315)).toBe(true);
+      act(() => point('pointerup', 315, 130));
+      const committed = useInkStore.getState().strokesByTarget[targetId];
+      expect(committed).toHaveLength(stored.length + 1);
+      expect(committed.at(-1)!.points).toHaveLength(41);
+      expect(committed.at(-1)!.points.at(-1)!.x).toBe(315);
+      expect(liveClears).toHaveBeenCalledTimes(41);
+      act(() => point('pointerdown', 315, 130));
       act(() => point('pointermove', 322, 131));
       expect(frames.size).toBeGreaterThan(0);
       renderCanvas(true);

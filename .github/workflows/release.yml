@@ -1,0 +1,122 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+jobs:
+  web:
+    name: Web Bundle
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - run: npm ci
+      - run: npm run build
+      - name: Archive web bundle
+        run: tar -C dist -czf "inkos-web-${GITHUB_REF_NAME}.tar.gz" .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: inkos-web
+          path: inkos-web-*.tar.gz
+          if-no-files-found: error
+
+  desktop-windows:
+    name: Desktop (Windows)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+      - run: npm ci
+      - run: npx --no-install tauri build --bundles nsis,msi
+      - name: Collect Windows installers
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path release-windows -Force | Out-Null
+          Copy-Item src-tauri/target/release/bundle/nsis/*.exe release-windows/ -ErrorAction Stop
+          Copy-Item src-tauri/target/release/bundle/msi/*.msi release-windows/ -ErrorAction Stop
+      - uses: actions/upload-artifact@v4
+        with:
+          name: inkos-desktop-windows
+          path: release-windows/
+          if-no-files-found: error
+
+  desktop-macos:
+    name: Desktop (macOS)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+      - run: npm ci
+      - name: Generate macOS icon.icns if missing
+        run: |
+          if [ ! -f src-tauri/icons/icon.icns ]; then
+            mkdir -p /tmp/inkos.iconset
+            for sz in 16 32 128 256 512; do
+              sips -z "$sz" "$sz" src-tauri/icons/icon.png --out "/tmp/inkos.iconset/icon_${sz}x${sz}.png" >/dev/null
+              dbl=$((sz * 2))
+              sips -z "$dbl" "$dbl" src-tauri/icons/icon.png --out "/tmp/inkos.iconset/icon_${sz}x${sz}@2x.png" >/dev/null
+            done
+            iconutil -c icns /tmp/inkos.iconset -o src-tauri/icons/icon.icns
+          fi
+      - name: Build macOS DMG
+        env:
+          CI: 'true'
+        run: npx --no-install tauri build --bundles dmg --config '{"bundle":{"icon":["icons/icon.icns","icons/icon.png"]}}'
+      - name: Collect macOS installer
+        run: |
+          mkdir -p release-macos
+          cp src-tauri/target/release/bundle/dmg/*.dmg release-macos/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: inkos-desktop-macos
+          path: release-macos/
+          if-no-files-found: error
+
+  upload-release-assets:
+    name: Upload Release Assets
+    needs: [web, desktop-windows, desktop-macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: inkos-*
+          merge-multiple: true
+          path: release-assets
+      - name: Attach assets to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ls -lh release-assets
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" release-assets/* --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" release-assets/* --verify-tag --generate-notes
+          fi

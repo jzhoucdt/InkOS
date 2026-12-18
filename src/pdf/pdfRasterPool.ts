@@ -1,3 +1,5 @@
+import { isWritingFrozen, subscribeWritingFreeze } from '../runtime/writingFreeze';
+
 export const MAX_PDF_RASTER_PIXELS = 8_000_000;
 export const MAX_PDF_RASTER_EDGE = 8192;
 export const MAX_PDF_RASTER_IN_FLIGHT = 2;
@@ -38,6 +40,7 @@ export class PdfRasterPool {
   private readonly active = new Set<RasterJob>();
   private readonly retained = new Map<PdfRasterSurface, { pixels: number; dispose: DisposeRaster }>();
   private pumpScheduled = false;
+  private unsubscribeFreeze?: () => void;
 
   constructor(
     readonly maxInFlight: number,
@@ -131,12 +134,24 @@ export class PdfRasterPool {
   private pump() {
     const priority = (job: RasterJob) => job.surface?.priority ?? job.priority;
     this.queue.sort((a, b) => priority(b) - priority(a));
-    while (this.active.size < this.maxInFlight) {
-      const index = this.queue.findIndex((job) => this.makeRoom(job, priority(job)));
-      if (index < 0) return;
+    while (this.queue.length && this.active.size < this.maxInFlight) {
+      const frozen = isWritingFrozen();
+      const index = this.queue.findIndex((job) => {
+        const current = priority(job);
+        return (!frozen || current > PdfRasterPriority.Thumbnail) && this.makeRoom(job, current);
+      });
+      if (index < 0) break;
       const [job] = this.queue.splice(index, 1);
       this.active.add(job);
       void job.execute();
+    }
+    if (this.queue.length && isWritingFrozen()) {
+      this.unsubscribeFreeze ??= subscribeWritingFreeze((frozen) => {
+        if (!frozen) this.wake();
+      });
+    } else {
+      this.unsubscribeFreeze?.();
+      this.unsubscribeFreeze = undefined;
     }
   }
 

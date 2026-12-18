@@ -114,7 +114,7 @@ function GuestWorkspace({ doc, documents, loading, allowedResourceIds }: {
   const mathNotice = useCollabStore((state) => state.mathServiceNotice);
   const operationNotice = useCollabStore((state) => state.operationNotice);
   const cooldown = useCooldown(mathNotice?.retryAt);
-  const { activeTarget, fitCanvas, status, writing, zoomCanvas } = useCanvasInteraction();
+  const { activeTarget, fitCanvas, status, zoomCanvas } = useCanvasInteraction();
   const page = useInkStore((state) => state.pdfCurrentPage);
   const activePdfDocId = useInkStore((state) => state.activePdfDocId);
   const handedness = useInkStore((state) => state.workspaceSettings.handedness);
@@ -185,7 +185,7 @@ function GuestWorkspace({ doc, documents, loading, allowedResourceIds }: {
     </header>
     <main className="ink-workspace">
       <CollabFollowStatus workspaceId={doc.id} />
-      <WorkspaceOcrSubscription targetId={activeTarget} writing={writing} ready={!readOnly && connectionStatus === 'connected'} />
+      <WorkspaceOcrSubscription targetId={activeTarget} ready={!readOnly && connectionStatus === 'connected'} />
       <StudyWorkspaceView doc={doc} documents={documents} allowedResourceIds={allowedResourceIds}
         readOnly={readOnly} registerFit={registerFit} onCanvasZoom={setCanvasZoom} />
       {!readOnly && <FloatingPenBox historyTarget={activeTarget} clipAvailable={workspaceHasPdf(config, documents)} />}

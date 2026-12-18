@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { installAutoSync } from '../autoSync';
+import { enterWritingFreeze, exitWritingFreeze, resetWritingFreezeForTest } from '../../runtime/writingFreeze';
 
 describe('auto sync scheduler', () => {
   const originalDocument = globalThis.document;
@@ -16,9 +17,33 @@ describe('auto sync scheduler', () => {
   });
 
   afterEach(() => {
+    resetWritingFreezeForTest();
     vi.useRealTimers();
     globalThis.document = originalDocument;
     globalThis.window = originalWindow;
+  });
+
+  it('coalesces scheduled, online and edit triggers until cooldown and cancels on close', async () => {
+    const run = vi.fn().mockResolvedValue(undefined);
+    const scheduler = installAutoSync({ run, attempts: () => 0, changed: () => false, hasConflicts: async () => false });
+    enterWritingFreeze();
+    await vi.advanceTimersByTimeAsync(150);
+    window.dispatchEvent(new Event('online'));
+    scheduler.queueChanged(true, 1);
+    await vi.advanceTimersByTimeAsync(2000);
+    exitWritingFreeze();
+    await vi.advanceTimersByTimeAsync(499);
+    await scheduler.sync();
+    expect(run).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(2);
+    expect(run).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(1);
+    enterWritingFreeze();
+    await vi.advanceTimersByTimeAsync(60_000);
+    scheduler.close();
+    exitWritingFreeze(0);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(run).toHaveBeenCalledOnce();
   });
 
   it('keeps one timer chain when triggers overlap', async () => {

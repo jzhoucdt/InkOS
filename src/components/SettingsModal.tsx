@@ -123,33 +123,27 @@ const hardwareControls = [
 ] as const satisfies readonly [keyof StylusSettings, string, string][];
 
 const penBoxStyles: { value: PenBoxStyle; label: string; sub: string }[] = [
-  { value: 'wheel', label: '悬浮环形笔轮', sub: '自由拖动 · 扇形笔槽 · 放射色轮' },
-  { value: 'capsule', label: '经典胶囊笔条', sub: '停靠屏幕边缘 · 紧凑工具条' },
+  { value: 'wheel', label: '液态星轨角轮', sub: '贴角全同心 · 快捷墨水岛 · 棱镜色轨' },
+  { value: 'capsule', label: '经典胶囊笔条', sub: '停靠底部或屏幕两侧' },
 ];
 
 /** Miniature illustration of each pen box style for the settings cards. */
-function PenBoxStylePreview({ style, selected }: { style: PenBoxStyle; selected: boolean }) {
+function PenBoxStylePreview({ style, selected, mirrored }: { style: PenBoxStyle; selected: boolean; mirrored: boolean }) {
   const ink = selected ? 'var(--accent)' : 'var(--ink-text-secondary)';
-  const frame = 'flex h-11 w-11 shrink-0 items-center justify-center rounded-[10px] border border-[var(--ink-border)] bg-[var(--ink-surface)]';
-  if (style === 'capsule') {
-    return <span className={frame} aria-hidden="true">
-      <svg width="34" height="34" viewBox="0 0 34 34">
-        <rect x="3" y="12.5" width="28" height="9" rx="4.5" fill="none" stroke={ink} strokeWidth="1.3" />
-        {[9, 14, 19, 24].map((x, i) => <circle key={x} cx={x + 0.5} cy="17" r="1.7" fill={ink} opacity={i === 0 ? 1 : 0.45} />)}
-      </svg>
-    </span>;
-  }
-  const hues = ['#C44844', '#DE9D16', '#26894C', '#148FBE', '#4A70D5', '#AB4DA1'];
-  return <span className={frame} aria-hidden="true">
-    <svg width="34" height="34" viewBox="0 0 34 34">
-      {hues.map((hue, i) => {
-        const a0 = (i * 60 - 90 + 4) * Math.PI / 180, a1 = ((i + 1) * 60 - 90 - 4) * Math.PI / 180;
-        const p = (r: number, a: number) => `${(17 + r * Math.cos(a)).toFixed(2)} ${(17 + r * Math.sin(a)).toFixed(2)}`;
-        return <path key={hue} d={`M ${p(9, a0)} L ${p(15, a0)} A 15 15 0 0 1 ${p(15, a1)} L ${p(9, a1)} A 9 9 0 0 0 ${p(9, a0)} Z`}
-          fill={hue} opacity={selected ? 0.95 : 0.6} />;
-      })}
-      <circle cx="17" cy="17" r="6.2" fill="none" stroke={ink} strokeWidth="1.3" />
-      <circle cx="17" cy="17" r="2.2" fill={ink} />
+  return <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-[10px] border border-[var(--ink-border)] bg-[var(--ink-surface)]" aria-hidden="true">
+    <svg width="34" height="34" viewBox="0 0 34 34" fill={ink}>
+      {style === 'capsule' ? <>
+        <rect x="1.5" y="11" width="31" height="12" rx="6" stroke={ink} fillOpacity="0.08" />
+        <circle cx="8" cy="17" r="3.5" />
+        {[15, 21, 27].map((center) => <circle key={center} cx={center} cy="17" r="2" opacity="0.5" />)}
+      </> : <g transform={mirrored ? 'translate(34 0) scale(-1 1)' : undefined}>
+        <path d="M4 26 A24 24 0 0 1 26 4 M13 25 A15 15 0 0 1 25 13" fill="none" stroke={ink}
+          strokeWidth="6" strokeLinecap="round" opacity="0.13" />
+        {Array.from({ length: 8 }, (_, index) => <circle key={index} cx="4" cy="28" r="1.65"
+          transform={`rotate(${6 + index * 11} 28 28)`} opacity={index === 0 ? 1 : 0.55} />)}
+        <circle cx="14" cy="23" r="2" /><circle cx="17.5" cy="17.5" r="2" /><circle cx="23" cy="14" r="2" />
+        <circle cx="28" cy="28" r="4.5" />
+      </g>}
     </svg>
   </span>;
 }
@@ -161,9 +155,8 @@ function AppearanceSettings() {
   const dock = useInkStore((state) => state.penBoxDock);
   const setDock = useInkStore((state) => state.setPenBoxDock);
   const penBoxStyle = useInkStore((state) => state.penBoxStyle);
+  const penBoxChoices = useRef<Array<HTMLButtonElement | null>>([]);
   const setPenBoxStyle = useInkStore((state) => state.setPenBoxStyle);
-  const wheelMoved = useInkStore((state) => state.wheelPosition !== null);
-  const setWheelPosition = useInkStore((state) => state.setWheelPosition);
   const handedness = useInkStore((state) => state.workspaceSettings.handedness);
   const setSettings = useInkStore((state) => state.setWorkspaceSettings);
   const accent = theme.accentColor.toUpperCase();
@@ -217,10 +210,19 @@ function AppearanceSettings() {
     </Section>
     <Section title="笔盒">
       <div className="apple-row settings-choice-grid" role="radiogroup" aria-label="笔盒形态">
-        {penBoxStyles.map(({ value, label, sub }) => {
+        {penBoxStyles.map(({ value, label, sub }, index) => {
           const selected = penBoxStyle === value;
-          return <button key={value} type="button" className="settings-pen-choice" role="radio" aria-checked={selected} onClick={() => setPenBoxStyle(value)}>
-            <PenBoxStylePreview style={value} selected={selected} />
+          return <button key={value} ref={(button) => { penBoxChoices.current[index] = button; }} type="button"
+            className="settings-pen-choice" role="radio" aria-checked={selected} tabIndex={selected ? 0 : -1}
+            onClick={() => setPenBoxStyle(value)} onKeyDown={(event) => {
+              const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[event.key];
+              if (!step) return;
+              event.preventDefault();
+              const next = (index + step + penBoxStyles.length) % penBoxStyles.length;
+              setPenBoxStyle(penBoxStyles[next].value);
+              penBoxChoices.current[next]?.focus();
+            }}>
+            <PenBoxStylePreview style={value} selected={selected} mirrored={handedness === 'left'} />
             <span>
               <span className="apple-row-title block">{label}</span>
               <span className="apple-row-desc block">{sub}</span>
@@ -232,10 +234,7 @@ function AppearanceSettings() {
         <LiquidSegmented compact ariaLabel="胶囊停靠位置" value={dock} onChange={setDock}
           options={[{ value: 'bottom', label: '底部' }, { value: 'left', label: '左侧' }, { value: 'right', label: '右侧' }]} />
       </Row>}
-      {penBoxStyle === 'wheel' && wheelMoved && <Row label="笔轮位置" desc="笔轮已被拖动到自定义位置">
-        <LiquidPillButton size="sm" onClick={() => setWheelPosition(null)}><RotateCcw size={13} />重置笔轮位置</LiquidPillButton>
-      </Row>}
-      <Row label="惯用手" desc="左手模式会镜像底部笔盒">
+      <Row label="惯用手" desc="左手模式会将星轨角轮镜像至左下角">
         <LiquidSegmented<typeof handedness> compact ariaLabel="惯用手" value={handedness} onChange={(value) => setSettings({ handedness: value })}
           options={[{ value: 'right', label: '右手' }, { value: 'left', label: '左手' }]} />
       </Row>

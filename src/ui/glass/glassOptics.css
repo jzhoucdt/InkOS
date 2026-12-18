@@ -287,30 +287,6 @@ html[data-optical-tier="full"] .ink-dialog.lg-modal > .lg-refract-backdrop[data-
   backdrop-filter: blur(10px) url(#lg-refract-card) saturate(160%);
 }
 
-/* Motion yields the SVG displacement layer immediately, then restores the selected tier after settling. */
-html[data-optical-tier="full"]:is([data-ink-lock="writing"], [data-glass-motion="active"]) .lg-refract-backdrop,
-html[data-optical-tier="full"]:is([data-ink-lock="writing"], [data-glass-motion="active"]) .lg-popover-glass > .lg-refract-backdrop,
-html[data-optical-tier="full"]:is([data-ink-lock="writing"], [data-glass-motion="active"]) .ink-dialog.lg-modal > .lg-refract-backdrop {
-  opacity: 0 !important;
-  -webkit-backdrop-filter: none !important;
-  backdrop-filter: none !important;
-}
-html[data-optical-tier="full"]:is([data-ink-lock="writing"], [data-glass-motion="active"]) .lg-surface,
-html[data-optical-tier="full"]:is([data-ink-lock="writing"], [data-glass-motion="active"]) .lg-control,
-html[data-optical-tier="full"]:is([data-ink-lock="writing"], [data-glass-motion="active"]) .lg-lens,
-html[data-optical-tier="full"]:is([data-ink-lock="writing"], [data-glass-motion="active"]) .lg-modal,
-html[data-optical-tier="full"]:is([data-ink-lock="writing"], [data-glass-motion="active"]) .lg-popover-glass,
-html[data-optical-tier="full"]:is([data-ink-lock="writing"], [data-glass-motion="active"]) .settings-rail {
-  -webkit-backdrop-filter: none !important;
-  backdrop-filter: none !important;
-  background: rgba(252, 252, 254, 0.88);
-}
-html.dark[data-optical-tier="full"]:is([data-ink-lock="writing"], [data-glass-motion="active"]) :is(.lg-surface, .lg-control, .lg-lens, .lg-modal, .lg-popover-glass, .settings-rail),
-html[data-optical-tier="full"]:is([data-ink-lock="writing"], [data-glass-motion="active"]) :is(.lg-surface, .lg-control, .lg-lens, .lg-modal, .lg-popover-glass, .settings-rail)[data-glass-tone="dark"],
-html[data-optical-tier="full"]:is([data-ink-lock="writing"], [data-glass-motion="active"]) [data-glass-tone="dark"] :is(.lg-surface, .lg-control, .lg-lens, .lg-modal, .lg-popover-glass, .settings-rail) {
-  background: rgba(28, 30, 36, 0.9);
-}
-
 /* ── Tier C: Performance Satin (Zero backdrop-filter) ─────────────────────── */
 html[data-optical-tier="satin"] .lg-surface,
 html[data-optical-tier="satin"] .lg-control,

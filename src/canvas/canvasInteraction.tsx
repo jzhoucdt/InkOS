@@ -53,12 +53,17 @@ function useInteraction(onOpenPdf: (file: File) => void) {
   const { activeTarget, searchFocus, selectionBrushDraft } = useSyncExternalStore(signals.subscribe, signals.read);
   const getActiveTarget = useCallback(() => signals.read().activeTarget, [signals]);
   const setActiveTarget = useCallback((targetId: CanvasTargetId) => signals.update({ activeTarget: targetId }), [signals]);
-  const [writing, updateWriting] = useState(false);
   const writingRef = useRef(false);
+  const [writingListeners] = useState(() => new Set<() => void>());
+  const subscribeWriting = useCallback((listener: () => void) => {
+    writingListeners.add(listener);
+    return () => { writingListeners.delete(listener); };
+  }, [writingListeners]);
   const setWriting = useCallback((active: boolean) => {
+    if (writingRef.current === active) return;
     writingRef.current = active;
-    updateWriting(active);
-  }, []);
+    writingListeners.forEach((listener) => listener());
+  }, [writingListeners]);
   const isWriting = useCallback(() => writingRef.current, []);
   const [status, setStatus] = useState('');
   const focusNonce = useRef(0);
@@ -184,14 +189,14 @@ function useInteraction(onOpenPdf: (file: File) => void) {
       window.removeEventListener('paste', paste);
     };
   }, [getActiveTarget]);
-  return useMemo(() => ({ activeTarget, setActiveTarget, writing, isWriting, setWriting, status, notify, spaceHeld,
+  return useMemo(() => ({ activeTarget, setActiveTarget, subscribeWriting, isWriting, setWriting, status, notify, spaceHeld,
     register, getCanvasCenter, getCanvasCamera, fitCanvas, zoomCanvas, getSelection, onOpenPdf, searchFocus, revealSearchResult, clearSearchFocus,
     activeSelection, reportSelection, selectionBrushDraft, setSelectionBrushDraft, getActiveTarget, registerLazyTarget, signals }),
-  [activeSelection, reportSelection, selectionBrushDraft, setSelectionBrushDraft, activeTarget, writing, isWriting, setWriting, status, notify, register, getCanvasCenter, getCanvasCamera, fitCanvas, zoomCanvas, getSelection, onOpenPdf, searchFocus, revealSearchResult, clearSearchFocus, getActiveTarget, registerLazyTarget, setActiveTarget, signals]);
+  [activeSelection, reportSelection, selectionBrushDraft, setSelectionBrushDraft, activeTarget, subscribeWriting, isWriting, setWriting, status, notify, register, getCanvasCenter, getCanvasCamera, fitCanvas, zoomCanvas, getSelection, onOpenPdf, searchFocus, revealSearchResult, clearSearchFocus, getActiveTarget, registerLazyTarget, setActiveTarget, signals]);
 }
 
 const CanvasInteraction = createContext<ReturnType<typeof useInteraction> | null>(null);
-type CanvasSurfaceCommands = Pick<ReturnType<typeof useInteraction>, 'setActiveTarget' | 'getActiveTarget' | 'isWriting' |
+type CanvasSurfaceCommands = Pick<ReturnType<typeof useInteraction>, 'setActiveTarget' | 'getActiveTarget' | 'isWriting' | 'subscribeWriting' |
   'registerLazyTarget' | 'getCanvasCenter' | 'getCanvasCamera' | 'fitCanvas' | 'zoomCanvas' | 'revealSearchResult' | 'notify'>;
 const CanvasSurfaceInteraction = createContext<CanvasSurfaceCommands | null>(null);
 
@@ -243,10 +248,10 @@ export function CanvasInteractionProvider({ children, onOpenPdf }: { children: R
       window.removeEventListener('blur', reset);
     };
   }, [palm]);
-  const { setActiveTarget, getActiveTarget, isWriting, registerLazyTarget, getCanvasCenter, getCanvasCamera, fitCanvas, zoomCanvas, revealSearchResult, notify,
+  const { setActiveTarget, getActiveTarget, isWriting, subscribeWriting, registerLazyTarget, getCanvasCenter, getCanvasCamera, fitCanvas, zoomCanvas, revealSearchResult, notify,
     signals, register, setWriting, spaceHeld, clearSearchFocus, reportSelection } = interaction;
-  const commands = useMemo(() => ({ setActiveTarget, getActiveTarget, isWriting, registerLazyTarget, getCanvasCenter, getCanvasCamera, fitCanvas, zoomCanvas, revealSearchResult, notify }),
-    [setActiveTarget, getActiveTarget, isWriting, registerLazyTarget, getCanvasCenter, getCanvasCamera, fitCanvas, zoomCanvas, revealSearchResult, notify]);
+  const commands = useMemo(() => ({ setActiveTarget, getActiveTarget, isWriting, subscribeWriting, registerLazyTarget, getCanvasCenter, getCanvasCamera, fitCanvas, zoomCanvas, revealSearchResult, notify }),
+    [setActiveTarget, getActiveTarget, isWriting, subscribeWriting, registerLazyTarget, getCanvasCenter, getCanvasCamera, fitCanvas, zoomCanvas, revealSearchResult, notify]);
   const targetCommands = useMemo(() => ({ signals, palm, register, setActiveTarget, setWriting, spaceHeld, onOpenPdf, notify, clearSearchFocus, reportSelection }),
     [signals, palm, register, setActiveTarget, setWriting, spaceHeld, onOpenPdf, notify, clearSearchFocus, reportSelection]);
   return <CanvasInteraction.Provider value={interaction}>
@@ -266,6 +271,15 @@ export function useCanvasSurfaceCommands() {
   const context = useContext(CanvasSurfaceInteraction);
   if (!context) throw new Error('CanvasInteractionProvider is missing');
   return context;
+}
+
+export function useOptionalWritingSource(): Pick<CanvasSurfaceCommands, 'isWriting' | 'subscribeWriting'> | null {
+  return useContext(CanvasSurfaceInteraction);
+}
+
+export function useWritingState() {
+  const { subscribeWriting, isWriting } = useCanvasSurfaceCommands();
+  return useSyncExternalStore(subscribeWriting, isWriting);
 }
 
 /** A canvas subscribes only to the interaction state for its own target. */

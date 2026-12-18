@@ -5,6 +5,7 @@ import { renderPdfPage, retainPdfPage } from '../pdf/pdfPageLifetime';
 import { loadPdf } from '../pdf/pdfLoader';
 import { pdfRasterPool, PdfRasterPriority } from '../pdf/pdfRasterPool';
 import { listPdfPages } from '../pdf/pdfPageOrder';
+import { deferDuringWritingFreeze } from '../runtime/writingFreeze';
 import { resolveStudyWorkspace } from '../store/workspaceModel';
 import { resourceForDockTab } from '../store/workspaceModel';
 import { useInkStore } from '../store/useInkStore';
@@ -33,11 +34,17 @@ async function canvasDataUrl(canvas: HTMLCanvasElement, type: string, quality: n
   return blob ? dataUrl(blob) : null;
 }
 
+let nextCoverTriggerId = 0;
+
 export function createWorkspaceCoverTriggers(schedule: () => void | Promise<void>, delayMs = 10_000) {
+  const key = `workspace-cover:${nextCoverTriggerId++}`;
+  let cancelDeferred: (() => void) | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let running = false;
   let pending = false;
   const clear = () => {
+    cancelDeferred?.();
+    cancelDeferred = undefined;
     if (timer !== undefined) clearTimeout(timer);
     timer = undefined;
   };
@@ -73,7 +80,7 @@ export function createWorkspaceCoverTriggers(schedule: () => void | Promise<void
       clear();
       timer = setTimeout(() => {
         timer = undefined;
-        run();
+        cancelDeferred = deferDuringWritingFreeze(key, run);
       }, delayMs);
     },
     immediate() {

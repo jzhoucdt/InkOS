@@ -1,4 +1,5 @@
 import { useEffect } from 'react';
+import { deferDuringWritingFreeze } from '../runtime/writingFreeze';
 import { handwritingFtsEntries, markdownFtsEntry, replaceTargetFts } from './ftsIndex';
 import { inkDb } from './inkDb';
 import { getIncrementalStrokeChanges, useInkStore } from '../store/useInkStore';
@@ -9,13 +10,11 @@ import { enqueueLegacyStrokeIdsForCleanup } from './legacyStrokeCleanup';
 export function useWorkspaceIndex(ready: boolean): void {
   useEffect(() => {
     if (!ready) return;
-    const pending = new Map<string, ReturnType<typeof setTimeout>>();
+    const pending = new Map<string, () => void>();
     const schedule = (targetId: CanvasTargetId, source: 'markdown' | 'handwriting') => {
       const key = `${source}:${targetId}`;
-      const previous = pending.get(key);
-      if (previous !== undefined) clearTimeout(previous);
-      pending.set(key, setTimeout(() => {
-        pending.delete(key);
+      pending.get(key)?.();
+      const rebuild = () => {
         void (async () => {
           const current = useInkStore.getState();
           let entries;
@@ -36,9 +35,20 @@ export function useWorkspaceIndex(ready: boolean): void {
             }
             entries = handwritingFtsEntries(targetId, strokes);
           }
-          await replaceTargetFts(targetId, source, entries);
-        })().catch(console.error);
-      }, 2500));
+          if (pending.get(key) === cancel) await replaceTargetFts(targetId, source, entries);
+        })().catch(console.error).finally(() => {
+          if (pending.get(key) === cancel) pending.delete(key);
+        });
+      };
+      let cancelDeferred: (() => void) | undefined;
+      const timer = setTimeout(() => {
+        cancelDeferred = deferDuringWritingFreeze(`fts:${key}`, rebuild);
+      }, 2500);
+      const cancel = () => {
+        clearTimeout(timer);
+        cancelDeferred?.();
+      };
+      pending.set(key, cancel);
     };
     const update: Parameters<typeof useInkStore.subscribe>[0] = (state, previous) => {
       if (!previous.hydrated && state.hydrated) return;
@@ -69,7 +79,7 @@ export function useWorkspaceIndex(ready: boolean): void {
     const unsubscribe = useInkStore.subscribe(update);
     return () => {
       unsubscribe();
-      for (const timer of pending.values()) clearTimeout(timer);
+      for (const cancel of pending.values()) cancel();
       pending.clear();
     };
   }, [ready]);

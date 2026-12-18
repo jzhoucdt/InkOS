@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type * as React from 'react';
 import { createPortal } from 'react-dom';
 import { contrastTextColor, rgbToHex } from './colorWheelPalette';
-import './radialColorWheel.css';
+import './opticalColorPopover.css';
 
 export interface CanvasEyedropperProps {
   active: boolean;
@@ -16,7 +16,8 @@ interface Sample {
   hex: string;
 }
 
-const LOUPE_SIZE = 76;
+const GRID = 11;
+const LOUPE_SIZE = GRID * 9;
 const LOUPE_OFFSET = 26;
 
 /** Parses `rgb()` / `rgba()` computed colors; returns null for transparent or unknown syntax. */
@@ -34,7 +35,7 @@ function ignored(element: Element): boolean {
 
 /** First opaque-ish background under the point, falling back to the workspace and canvas token. */
 function backgroundAt(x: number, y: number, workspace: Element | null): string {
-  for (const element of document.elementsFromPoint(x, y)) {
+  for (const element of document.elementsFromPoint?.(x, y) ?? []) {
     if (ignored(element)) continue;
     const color = parseCssColor(getComputedStyle(element).backgroundColor);
     if (color && color.a >= 0.5) return `rgb(${color.r}, ${color.g}, ${color.b})`;
@@ -44,189 +45,211 @@ function backgroundAt(x: number, y: number, workspace: Element | null): string {
   return getComputedStyle(document.documentElement).getPropertyValue('--ink-canvas').trim() || '#FFFFFF';
 }
 
-/** Effective opacity of `element` including ancestors up to (excluding) the workspace. */
-function effectiveOpacity(element: Element, stop: Element | null): number {
+function drawLayer(context: CanvasRenderingContext2D, source: HTMLCanvasElement | HTMLImageElement,
+  workspace: Element | null, x: number, y: number, size: number) {
+  if (ignored(source) || (source instanceof HTMLImageElement && !source.complete)) return false;
+  const bounds = source.getBoundingClientRect();
+  const width = source instanceof HTMLImageElement ? source.naturalWidth : source.width;
+  const height = source instanceof HTMLImageElement ? source.naturalHeight : source.height;
+  if (!width || !height || !bounds.width || !bounds.height) return false;
+  let left = bounds.left;
+  let top = bounds.top;
+  let right = bounds.right;
+  let bottom = bounds.bottom;
+  if (right <= x || bottom <= y || left >= x + size || top >= y + size) return false;
+  const style = getComputedStyle(source);
   let opacity = 1;
-  for (let node: Element | null = element; node && node !== stop; node = node.parentElement) {
-    const style = getComputedStyle(node);
-    if (style.display === 'none' || style.visibility === 'hidden') return 0;
-    opacity *= Number.parseFloat(style.opacity || '1');
-    if (opacity <= 0.001) return 0;
-  }
-  return opacity;
-}
-
-/** Maps a client point to source pixels for a canvas or image, honoring `object-fit` for images. */
-function sourcePixel(element: HTMLCanvasElement | HTMLImageElement, rect: DOMRect, x: number, y: number): { sx: number; sy: number } | null {
-  const width = element instanceof HTMLCanvasElement ? element.width : element.naturalWidth;
-  const height = element instanceof HTMLCanvasElement ? element.height : element.naturalHeight;
-  if (!width || !height || rect.width <= 0 || rect.height <= 0) return null;
-  let left = rect.left, top = rect.top, drawnWidth = rect.width, drawnHeight = rect.height;
-  if (element instanceof HTMLImageElement) {
-    const fit = getComputedStyle(element).objectFit;
-    if (fit === 'contain' || fit === 'cover') {
-      const scale = (fit === 'contain' ? Math.min : Math.max)(rect.width / width, rect.height / height);
-      drawnWidth = width * scale;
-      drawnHeight = height * scale;
-      left += (rect.width - drawnWidth) / 2;
-      top += (rect.height - drawnHeight) / 2;
+  for (let node: Element | null = source; node; node = node.parentElement) {
+    const layer = node === source ? style : getComputedStyle(node);
+    if (layer.display === 'none' || layer.visibility === 'hidden') return false;
+    opacity *= Number(layer.opacity || '1');
+    if (opacity <= 0) return false;
+    if (node !== source && /hidden|clip|scroll|auto/.test(layer.overflow)) {
+      const clip = node.getBoundingClientRect();
+      left = Math.max(left, clip.left);
+      right = Math.min(right, clip.right);
+      top = Math.max(top, clip.top);
+      bottom = Math.min(bottom, clip.bottom);
     }
+    if (node === workspace) break;
   }
-  const sx = Math.floor(((x - left) / drawnWidth) * width);
-  const sy = Math.floor(((y - top) / drawnHeight) * height);
-  return sx >= 0 && sy >= 0 && sx < width && sy < height ? { sx, sy } : null;
+  let drawnWidth = bounds.width;
+  let drawnHeight = bounds.height;
+  if (style.objectFit === 'contain' || style.objectFit === 'cover') {
+    const scale = (style.objectFit === 'contain' ? Math.min : Math.max)(bounds.width / width, bounds.height / height);
+    drawnWidth = width * scale;
+    drawnHeight = height * scale;
+  }
+  const originX = bounds.left + (bounds.width - drawnWidth) / 2;
+  const originY = bounds.top + (bounds.height - drawnHeight) / 2;
+  left = Math.max(left, originX, x);
+  top = Math.max(top, originY, y);
+  right = Math.min(right, originX + drawnWidth, x + size);
+  bottom = Math.min(bottom, originY + drawnHeight, y + size);
+  if (right <= left || bottom <= top) return false;
+  context.globalAlpha = opacity;
+  context.globalCompositeOperation = style.mixBlendMode === 'multiply' || style.mixBlendMode === 'screen'
+    ? style.mixBlendMode : 'source-over';
+  context.imageSmoothingEnabled = false;
+  if (size === 1) {
+    if (x < left || y < top) return false;
+    const sourceX = Math.floor((x - originX) * width / drawnWidth);
+    const sourceY = Math.floor((y - originY) * height / drawnHeight);
+    context.drawImage(source, sourceX, sourceY, 1, 1, 0, 0, 1, 1);
+    return true;
+  }
+  context.drawImage(source, (left - originX) * width / drawnWidth, (top - originY) * height / drawnHeight,
+    (right - left) * width / drawnWidth, (bottom - top) * height / drawnHeight,
+    left - x, top - y, right - left, bottom - top);
+  return true;
 }
 
-function createProbe(): CanvasRenderingContext2D | null {
-  const canvas = document.createElement('canvas');
-  canvas.width = 1;
-  canvas.height = 1;
-  return canvas.getContext('2d', { willReadFrequently: true });
-}
-
-/**
- * Composites every visible workspace `<canvas>` / `<img>` under the point, in DOM paint order,
- * over the background color, into a 1×1 probe. Tainted sources are skipped.
- */
-function sampleWorkspace(x: number, y: number, probeRef: { current: CanvasRenderingContext2D | null }): string | null {
+function sampleWorkspace(canvas: HTMLCanvasElement, x: number, y: number): string | null {
+  if (x < 0 || y < 0 || x >= window.innerWidth || y >= window.innerHeight) return null;
   const workspace = document.querySelector('.ink-workspace');
-  let ctx = probeRef.current ?? (probeRef.current = createProbe());
-  if (!ctx) return null;
-  const read = (context: CanvasRenderingContext2D) => {
-    const [r, g, b] = context.getImageData(0, 0, 1, 1).data;
-    return rgbToHex(r, g, b);
-  };
-  ctx.globalAlpha = 1;
-  ctx.fillStyle = backgroundAt(x, y, workspace);
-  ctx.fillRect(0, 0, 1, 1);
-  let color = read(ctx);
-  if (!workspace) return color;
-  for (const element of workspace.querySelectorAll<HTMLCanvasElement | HTMLImageElement>('canvas, img')) {
-    if (ignored(element)) continue;
-    if (element instanceof HTMLImageElement && !element.complete) continue;
-    const rect = element.getBoundingClientRect();
-    if (x < rect.left || x >= rect.right || y < rect.top || y >= rect.bottom) continue;
-    const pixel = sourcePixel(element, rect, x, y);
-    const opacity = pixel ? effectiveOpacity(element, workspace) : 0;
-    if (!pixel || opacity <= 0) continue;
+  const context = canvas.getContext('2d', { willReadFrequently: true });
+  if (!context) return null;
+  context.globalAlpha = 1;
+  context.globalCompositeOperation = 'source-over';
+  context.fillStyle = backgroundAt(x, y, workspace);
+  const size = canvas.width;
+  const offset = size === 1 ? 0 : size / 2;
+  context.fillRect(0, 0, size, size);
+  let pixels = context.getImageData(0, 0, size, size);
+  const sources = workspace?.querySelectorAll<HTMLCanvasElement | HTMLImageElement>('canvas, img') ?? [];
+  for (const source of sources) {
     try {
-      ctx.globalAlpha = opacity;
-      ctx.drawImage(element, pixel.sx, pixel.sy, 1, 1, 0, 0, 1, 1);
-      color = read(ctx);
+      if (!drawLayer(context, source, workspace, x - offset, y - offset, size)) continue;
+      pixels = context.getImageData(0, 0, size, size);
     } catch {
-      // A cross-origin source taints the probe (SecurityError): start a fresh probe from the last good color.
-      const fresh = createProbe();
-      if (!fresh) return color;
-      probeRef.current = ctx = fresh;
-      ctx.fillStyle = color;
-      ctx.fillRect(0, 0, 1, 1);
+      canvas.width = size;
+      context.putImageData(pixels, 0, 0);
     }
   }
-  return color;
+  if (size !== 1) return null;
+  const data = pixels.data;
+  return rgbToHex(data[0], data[1], data[2]);
 }
 
-/** Full-viewport pixel picker for canvases, PDF pages, and images inside `.ink-workspace`. */
 export function CanvasEyedropper({ active, onPick, onCancel }: CanvasEyedropperProps) {
-  const probe = useRef<CanvasRenderingContext2D | null>(null);
+  const lens = useRef<HTMLCanvasElement>(null);
+  const probe = useRef<HTMLCanvasElement | null>(null);
   const frame = useRef(0);
-  const touchPointer = useRef<number | null>(null);
+  const pointer = useRef<number | null>(null);
   const [sample, setSample] = useState<Sample | null>(null);
   const callbacks = useRef({ onPick, onCancel });
   callbacks.current = { onPick, onCancel };
 
-  const sampleAt = useCallback((x: number, y: number) => {
-    const hex = sampleWorkspace(x, y, probe) ?? '#000000';
-    setSample({ x, y, hex });
-    return hex;
-  }, []);
-
-  const schedule = useCallback((x: number, y: number) => {
+  const clear = useCallback(() => {
     cancelAnimationFrame(frame.current);
-    frame.current = requestAnimationFrame(() => sampleAt(x, y));
-  }, [sampleAt]);
+    pointer.current = null;
+    setSample(null);
+  }, []);
+  const cancel = useCallback(() => {
+    clear();
+    callbacks.current.onCancel();
+  }, [clear]);
 
   useEffect(() => {
-    if (!active) {
-      setSample(null);
-      touchPointer.current = null;
-      return;
-    }
-    const keydown = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
-      e.preventDefault();
-      e.stopPropagation();
-      callbacks.current.onCancel();
+    if (!active) return clear();
+    const keydown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.isComposing) return;
+      event.preventDefault();
+      event.stopPropagation();
+      cancel();
     };
     window.addEventListener('keydown', keydown, true);
+    window.addEventListener('blur', cancel);
     return () => {
       window.removeEventListener('keydown', keydown, true);
+      window.removeEventListener('blur', cancel);
       cancelAnimationFrame(frame.current);
     };
-  }, [active]);
+  }, [active, clear, cancel]);
 
   if (!active) return null;
 
-  const commit = (x: number, y: number) => {
+  function read(x: number, y: number, magnify = false) {
+    try {
+      if (!probe.current) {
+        probe.current = document.createElement('canvas');
+        probe.current.width = probe.current.height = 1;
+      }
+      if (magnify && lens.current) {
+        try {
+          sampleWorkspace(lens.current, x, y);
+        } catch {
+          lens.current.width = GRID;
+        }
+      }
+      return sampleWorkspace(probe.current, x, y);
+    } catch {
+      return null;
+    }
+  }
+
+  function preview({ clientX: x, clientY: y, pointerId }: React.PointerEvent) {
+    if (pointer.current !== null && pointer.current !== pointerId) return;
     cancelAnimationFrame(frame.current);
-    callbacks.current.onPick(sampleAt(x, y));
+    frame.current = requestAnimationFrame(() => {
+      const hex = read(x, y, true);
+      setSample(hex ? { x, y, hex } : null);
+    });
+  }
+
+  function cancelPointer(event: React.PointerEvent) {
+    if (pointer.current === event.pointerId) cancel();
+  }
+
+  function commit(event: React.PointerEvent) {
+    clear();
+    const hex = read(event.clientX, event.clientY);
+    if (hex) callbacks.current.onPick(hex);
+    else callbacks.current.onCancel();
+  }
+
+  const offset = (coordinate: number, size: number, limit: number, before: boolean) => {
+    const low = coordinate - LOUPE_OFFSET - size;
+    const high = coordinate + LOUPE_OFFSET;
+    const position = (before ? low >= 8 : high + size > limit - 8) ? low : high;
+    return Math.max(8, Math.min(position, limit - size - 8));
   };
-
-  const onPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    e.preventDefault();
-    e.stopPropagation();
-    if (e.button === 2) {
-      // The layer unmounts before `contextmenu` fires, so swallow that one menu here.
-      const swallow = (menu: MouseEvent) => menu.preventDefault();
-      window.addEventListener('contextmenu', swallow, { capture: true, once: true });
-      window.setTimeout(() => window.removeEventListener('contextmenu', swallow, { capture: true }), 400);
-      callbacks.current.onCancel();
-      return;
-    }
-    if (e.pointerType === 'touch') {
-      // Fingers hide the target: preview while the finger moves, commit on lift.
-      touchPointer.current = e.pointerId;
-      e.currentTarget.setPointerCapture(e.pointerId);
-      schedule(e.clientX, e.clientY);
-      return;
-    }
-    commit(e.clientX, e.clientY);
-  };
-
-  const onPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
-    e.preventDefault();
-    e.stopPropagation();
-    if (touchPointer.current !== e.pointerId) return;
-    touchPointer.current = null;
-    commit(e.clientX, e.clientY);
-  };
-
-  const loupe = sample && (() => {
-    const flipX = sample.x + LOUPE_OFFSET + LOUPE_SIZE > window.innerWidth - 8;
-    const flipY = sample.y - LOUPE_OFFSET - LOUPE_SIZE - 30 < 8;
-    const left = flipX ? sample.x - LOUPE_OFFSET - LOUPE_SIZE : sample.x + LOUPE_OFFSET;
-    const top = flipY ? sample.y + LOUPE_OFFSET : sample.y - LOUPE_OFFSET - LOUPE_SIZE - 26;
-    return <div className="ink-loupe" style={{ left, top, width: LOUPE_SIZE, ['--loupe-color' as string]: sample.hex }} aria-hidden="true">
-      <div className="ink-loupe-ring lg-lens" style={{ width: LOUPE_SIZE, height: LOUPE_SIZE }}>
-        <span className="lg-refract-backdrop" data-refract-bucket="compass" aria-hidden="true" />
-        <div className="ink-loupe-core" style={{ background: sample.hex }} />
-        <span className="ink-loupe-cross ink-loupe-cross-h" style={{ background: contrastTextColor(sample.hex) }} />
-        <span className="ink-loupe-cross ink-loupe-cross-v" style={{ background: contrastTextColor(sample.hex) }} />
-      </div>
-      <div className="ink-loupe-hex lg-control">
-        <span className="lg-refract-backdrop" data-refract-bucket="pill-lg" aria-hidden="true" />
-        <span className="ink-loupe-dot" style={{ background: sample.hex }} />{sample.hex}
-      </div>
-    </div>;
-  })();
-
   return createPortal(<div className="ink-eyedropper-layer" data-ink-eyedropper="" role="application" aria-label="画布吸管取色：点击取色，Esc 取消"
-    onPointerDown={onPointerDown}
-    onPointerMove={(e) => schedule(e.clientX, e.clientY)}
-    onPointerUp={onPointerUp}
-    onPointerCancel={() => { touchPointer.current = null; }}
-    onPointerLeave={() => { if (touchPointer.current === null) setSample(null); }}
-    onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); callbacks.current.onCancel(); }}
-    onWheel={(e) => e.stopPropagation()}>
-    {loupe}
+    onPointerDown={(event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.button === 2) {
+        const swallow = (menu: MouseEvent) => menu.preventDefault();
+        window.addEventListener('contextmenu', swallow, { capture: true, once: true });
+        window.setTimeout(() => window.removeEventListener('contextmenu', swallow, true), 400);
+        return cancel();
+      }
+      if (pointer.current !== null || event.button !== 0) return;
+      if (event.pointerType !== 'touch') return commit(event);
+      pointer.current = event.pointerId;
+      event.currentTarget.setPointerCapture?.(event.pointerId);
+      preview(event);
+    }}
+    onPointerMove={preview}
+    onPointerUp={(event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      if (pointer.current !== event.pointerId) return;
+      commit(event);
+    }}
+    onPointerCancel={(event) => { if (pointer.current === event.pointerId) clear(); }} onLostPointerCapture={cancelPointer}
+    onPointerLeave={() => { if (pointer.current === null) clear(); }}
+    onContextMenu={(event) => { event.preventDefault(); event.stopPropagation(); cancel(); }}
+    onWheel={(event) => event.stopPropagation()}>
+    <div className="ink-loupe" aria-hidden="true" style={sample ? {
+      left: offset(sample.x, LOUPE_SIZE, window.innerWidth, false), top: offset(sample.y, LOUPE_SIZE + 32, window.innerHeight, true),
+      ['--loupe-color' as string]: sample.hex, ['--loupe-cell' as string]: `${LOUPE_SIZE / GRID}px`,
+    } : { display: 'none' }}>
+      <div className="ink-loupe-ring" style={{ width: LOUPE_SIZE, height: LOUPE_SIZE }}>
+        <canvas ref={lens} width={GRID} height={GRID} />
+        <span className="ink-loupe-center" />
+      </div>
+      <div className="ink-loupe-hex" style={{ color: sample ? contrastTextColor(sample.hex) : undefined }}>{sample?.hex}</div>
+    </div>
   </div>, document.body);
 }

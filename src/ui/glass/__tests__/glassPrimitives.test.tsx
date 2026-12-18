@@ -3,15 +3,20 @@ import { act, fireEvent, render, screen } from '@testing-library/react';
 import { createRef } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  deferDuringWritingFreeze, isWritingFrozen, resetWritingFreezeForTest, subscribeWritingFreeze, waitForWritingIdle,
+} from '../../../runtime/writingFreeze';
+import {
   REFRACT_BUCKETS,
   computeGlisseDisplacementField,
   createGlisseRefractionMap,
   enterWritingLock,
   exitWritingLock,
+  getOpticalTier,
   installKeyboardFocusGuard,
   mountRefractionFilters,
   pulseGlassMotion,
   recordInkFrame,
+  setOpticalTier,
   stepSpring,
   stepUnitSpring,
   updateProximity,
@@ -31,6 +36,7 @@ vi.hoisted(() => {
 });
 
 afterEach(() => {
+  resetWritingFreezeForTest();
   vi.restoreAllMocks();
   vi.useRealTimers();
   document.body.innerHTML = '';
@@ -39,6 +45,39 @@ afterEach(() => {
 });
 
 describe('Liquid Glass optical primitives', () => {
+  it('unlocks glass at 200 ms but holds background work for 500 ms from lift', () => {
+    vi.useFakeTimers();
+    enterWritingLock();
+    expect(isWritingFrozen()).toBe(true);
+    exitWritingLock();
+    vi.advanceTimersByTime(199);
+    expect(document.documentElement.dataset.inkLock).toBe('writing');
+    vi.advanceTimersByTime(1);
+    expect(document.documentElement.dataset.inkLock).toBeUndefined();
+    vi.advanceTimersByTime(299);
+    expect(isWritingFrozen()).toBe(true);
+    vi.advanceTimersByTime(1);
+    expect(isWritingFrozen()).toBe(false);
+  });
+
+  it('resumes subscribers, waiters and deferred jobs after an external ink lock clears', async () => {
+    vi.useFakeTimers();
+    const task = vi.fn();
+    const listener = vi.fn();
+    subscribeWritingFreeze(listener);
+    document.documentElement.dataset.inkLock = 'writing';
+    expect(isWritingFrozen()).toBe(true);
+    const idle = waitForWritingIdle();
+    deferDuringWritingFreeze('external', task);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(task).not.toHaveBeenCalled();
+    delete document.documentElement.dataset.inkLock;
+    await idle;
+    vi.runAllTimers();
+    expect(task).toHaveBeenCalledOnce();
+    expect(listener.mock.calls).toEqual([[true], [false]]);
+  });
+
   it('keeps every refraction bucket above the minimum displacement scale', () => {
     for (const bucket of REFRACT_BUCKETS) {
       expect(createGlisseRefractionMap(bucket).scale, bucket.id).toBeGreaterThan(8);
@@ -167,7 +206,8 @@ describe('Liquid Glass optical primitives', () => {
     control.style.opacity = '0.72';
     const target = document.createElement('div');
     target.dataset.lgProximityTarget = '';
-    target.getBoundingClientRect = () => ({ left: 0, top: 0, right: 20, bottom: 20, width: 20, height: 20 } as DOMRect);
+    const measure = vi.fn(() => ({ left: 0, top: 0, right: 20, bottom: 20, width: 20, height: 20 } as DOMRect));
+    target.getBoundingClientRect = measure;
     document.body.append(control, target);
 
     vi.useFakeTimers();
@@ -225,15 +265,50 @@ describe('Liquid Glass optical primitives', () => {
     vi.advanceTimersByTime(210);
   });
 
-  it('disables full-tier refraction during writing and glass motion', () => {
-    expect(opticsSource).toContain('data-glass-motion="active"');
-    expect(opticsSource).toMatch(/data-ink-lock="writing"[^}]*backdrop-filter: none !important/s);
-    expect(opticsSource).toMatch(/data-glass-motion="active"[^}]*-webkit-backdrop-filter: none !important/s);
+  it('keeps full-tier glass backdrop-filter and refraction intact during writing and glass motion', () => {
+    expect(opticsSource).not.toMatch(/data-ink-lock="writing"[^}]*backdrop-filter:\s*none/s);
+    expect(opticsSource).not.toMatch(/data-glass-motion="active"[^}]*backdrop-filter:\s*none/s);
+    expect(opticsSource).not.toMatch(/data-ink-lock="writing"[^}]*\.lg-refract-backdrop/s);
+    expect(opticsSource).not.toMatch(/data-glass-motion="active"[^}]*\.lg-refract-backdrop/s);
+    expect(opticsSource).not.toMatch(/data-glass-motion="active"[^}]*rgba\(252,\s*252,\s*254/s);
   });
 
-  it('isolates the syncing status animation from the SVG refraction layer', () => {
-    expect(transferPillSource).toMatch(/data-transfer-state="syncing"[^}]*backdrop-filter: none !important/s);
-    expect(transferPillSource).toMatch(/data-transfer-state="syncing"[^}]*lg-refract-backdrop[^}]*backdrop-filter: none !important/s);
+  it('keeps syncing transfer pill glass backdrop-filter and refraction intact', () => {
+    expect(transferPillSource).toMatch(/data-transfer-state="syncing"\]\s+\.transfer-pill-ring[^}]*isolation:\s*isolate/s);
+    expect(transferPillSource).not.toMatch(/data-transfer-state="syncing"[^}]*backdrop-filter:\s*none/s);
+    expect(transferPillSource).not.toMatch(/data-transfer-state="syncing"[^}]*lg-refract-backdrop[^}]*opacity:\s*0/s);
+  });
+
+  it('never downgrades the selected optical tier during writing, motion, or slow frames', () => {
+    vi.useFakeTimers();
+    setOpticalTier('full', { source: 'default' });
+    const target = document.createElement('div');
+    target.dataset.lgProximityTarget = '';
+    target.getBoundingClientRect = () => new DOMRect(0, 0, 20, 20);
+    document.body.append(target);
+    let now = 0;
+    const nowSpy = vi.spyOn(performance, 'now').mockImplementation(() => now);
+    const rafSpy = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
+      return window.setTimeout(() => {
+        now += 80;
+        cb(now);
+      }, 80);
+    });
+
+    enterWritingLock(10, 10);
+    pulseGlassMotion();
+    for (let i = 0; i < 8; i++) {
+      updateProximity(10 + i, 10);
+      vi.advanceTimersByTime(85);
+    }
+    expect(document.documentElement.dataset.opticalTier).toBe('full');
+    expect(getOpticalTier()).toBe('full');
+
+    exitWritingLock();
+    vi.advanceTimersByTime(250);
+    expect(document.documentElement.dataset.opticalTier).toBe('full');
+    rafSpy.mockRestore();
+    nowSpy.mockRestore();
   });
 
   it('measures proximity targets once per writing lock and reuses their rects', () => {

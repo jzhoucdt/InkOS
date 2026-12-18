@@ -1,4 +1,6 @@
 import { useEffect, useRef } from 'react';
+import { useOptionalWritingSource } from '../canvas/canvasInteraction';
+import { isWritingFrozen, subscribeWritingFreeze } from '../runtime/writingFreeze';
 import { evaluateMathNote } from './mathNotes';
 import { assignDirtyClusters } from './cluster';
 import { collectLeftExpressionStrokes, detectTrailingEquals } from './handwrittenMath';
@@ -47,6 +49,7 @@ function isTranscriptionWriteback(
 }
 
 export function useWorkspaceOcr(targetId: CanvasTargetId, writing: boolean, ready: boolean): void {
+  const writingSource = useOptionalWritingSource();
   // Subscribe to geometry/content generations only. OCR write-back replaces the
   // stroke array and transcription fields, but must not cancel the remaining
   // clusters from the same generation.
@@ -75,12 +78,18 @@ export function useWorkspaceOcr(targetId: CanvasTargetId, writing: boolean, read
   const shareSession = shareHeaders?.['X-InkOS-Share-Session'];
   useEffect(() => {
     if (!ready || writing || engine === 'disabled') return;
-    const currentStrokes = latestStrokes.current;
-    if (!currentStrokes?.some(({ dirty, transcription, updatedAt }) =>
-      dirty && (!transcription || updatedAt > transcription.updatedAt))) return;
-    const controller = new AbortController();
-    const timer = setTimeout(() => {
-      void (async () => {
+    const blocked = () => writingSource?.isWriting() || isWritingFrozen();
+    let cancelRun: (() => void) | undefined;
+    const schedule = () => {
+      cancelRun?.();
+      cancelRun = undefined;
+      if (blocked() || !latestStrokes.current.length) return;
+      const controller = new AbortController();
+      const run = async () => {
+        if (controller.signal.aborted || blocked()) return;
+        const currentStrokes = latestStrokes.current;
+        if (!currentStrokes.some(({ dirty, transcription, updatedAt }) =>
+          dirty && (!transcription || updatedAt > transcription.updatedAt))) return;
         const roomHeaders = shareToken ? { 'X-InkOS-Share-Token': shareToken, 'X-InkOS-Share-Session': shareSession } : undefined;
         const provider = createLocalOcrProvider({ engine, backendUrl, authToken, shareHeaders: roomHeaders,
           ...(guest ? { mode: 'formula' } : {}) });
@@ -93,7 +102,7 @@ export function useWorkspaceOcr(targetId: CanvasTargetId, writing: boolean, read
           else groups.set(cluster_id, [eligible[index]]);
         });
         for (const group of groups.values()) {
-          if (controller.signal.aborted || (guest && (!roomHeaders || !isGuestMathAvailable(roomHeaders)))) return;
+          if (controller.signal.aborted || blocked() || (guest && (!roomHeaders || !isGuestMathAvailable(roomHeaders)))) return;
           if (group.length > MAX_AUTO_OCR_CLUSTER_STROKES) continue;
           const ids = group.map(({ id }) => id).sort();
           const savedIds = new Set(group.flatMap(({ cluster_id }) => cluster_id ? [cluster_id] : []));
@@ -102,7 +111,7 @@ export function useWorkspaceOcr(targetId: CanvasTargetId, writing: boolean, read
           const clusterId = savedIds.size === 1 ? [...savedIds][0] : `ocr:${ids[0]}`;
           try {
             const result = await provider.recognize({ clusterId, strokes: group }, controller.signal);
-            if (controller.signal.aborted) return;
+            if (controller.signal.aborted || blocked()) return;
             if (guest && result.provider === 'heuristic') continue;
             const text = result.text.trim(), latex = result.latex?.trim();
             if (!text && !latex) continue;
@@ -125,15 +134,24 @@ export function useWorkspaceOcr(targetId: CanvasTargetId, writing: boolean, read
             if (!controller.signal.aborted) console.error(error);
           }
         }
-      })().catch(console.error);
-    }, 950);
-    return () => { clearTimeout(timer); controller.abort(); };
-  }, [authToken, backendUrl, engine, guest, mathAutoEval, ready, shareToken, shareSession, strokesGeneration, targetId, writing]);
+      };
+      const timer = setTimeout(() => { void run().catch(console.error); }, 950);
+      cancelRun = () => { clearTimeout(timer); controller.abort(); };
+    };
+    const unsubscribeWriting = writingSource?.subscribeWriting(schedule);
+    const unsubscribeFreeze = subscribeWritingFreeze(schedule);
+    schedule();
+    return () => {
+      unsubscribeWriting?.();
+      unsubscribeFreeze();
+      cancelRun?.();
+    };
+  }, [authToken, backendUrl, engine, guest, mathAutoEval, ready, shareToken, shareSession, strokesGeneration, targetId, writing, writingSource]);
 }
 
-export function WorkspaceOcrSubscription({ targetId, writing, ready }: {
+export function WorkspaceOcrSubscription({ targetId, writing = false, ready }: {
   targetId: CanvasTargetId | null | undefined;
-  writing: boolean;
+  writing?: boolean;
   ready: boolean;
 }) {
   useWorkspaceOcr(targetId ?? ('' as CanvasTargetId), writing, ready && Boolean(targetId));

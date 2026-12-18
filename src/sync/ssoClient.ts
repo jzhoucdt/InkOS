@@ -2,6 +2,7 @@ import { isTauri } from '@tauri-apps/api/core';
 import { useEffect, useSyncExternalStore } from 'react';
 import type { SuiteExtensionConfig } from '../config/suiteConfig';
 import { isTauriLocalOrigin, remoteHttpServerUrl } from '../config/tauriOrigin';
+import { deferDuringWritingFreeze, isWritingFrozen } from '../runtime/writingFreeze';
 import { useInkStore } from '../store/useInkStore';
 
 export interface SuiteProfile {
@@ -229,14 +230,22 @@ export function useSuiteProfile(config: SuiteExtensionConfig, token?: string): S
     if (!hydrated || !token) return;
     void refreshActiveSuiteProfile(config, token);
     if (!config.enabled || !config.sso) return;
+    let cancelDeferred: (() => void) | undefined;
     const refresh = () => {
+      cancelDeferred?.();
+      cancelDeferred = undefined;
       if (document.visibilityState === 'visible' && sameSession(token, serverUrl, accountId)) {
+        if (isWritingFrozen()) {
+          cancelDeferred = deferDuringWritingFreeze('sso-profile-refresh', refresh);
+          return;
+        }
         void refreshActiveSuiteProfile(config, token);
       }
     };
     window.addEventListener('focus', refresh);
     document.addEventListener('visibilitychange', refresh);
     return () => {
+      cancelDeferred?.();
       window.removeEventListener('focus', refresh);
       document.removeEventListener('visibilitychange', refresh);
     };

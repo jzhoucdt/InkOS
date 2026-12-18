@@ -1,41 +1,74 @@
 import { describe, expect, it } from 'vitest';
 import { CURRENT_SETTINGS_VERSION, migrateStoredPreferences, pushRecentColor } from '../../store/useInkStore';
 import {
-  COLOR_COLUMNS, COLOR_FAMILIES, CURATED_INK_GROUPS, GRAYSCALE_SWATCHES, contrastTextColor, findScientificCode, hexToHsl, hslToHex, normalizeHex,
-  visibleInkOnDark,
+  CURATED_INK_GROUPS, DEFAULT_QUICK_INKS, contrastTextColor, hexToHsl, hslToHex, normalizeHex,
+  PRISM_ANGLE_MIN, PRISM_ANGLE_MAX, PRISM_STOPS, buildInkLensGradient, prismAngleForColor, prismColorAtAngle,
+  resolveQuickInks, visibleInkOnDark,
 } from '../colorWheelPalette';
 import paletteSource from '../colorWheelPalette.ts?raw';
-import pickerSource from '../RadialColorWheel.tsx?raw';
-import pickerStyles from '../radialColorWheel.css?raw';
+import pickerSource from '../OpticalColorPopover.tsx?raw';
+import pickerStyles from '../opticalColorPopover.css?raw';
 
-describe('color wheel palette', () => {
-  it('ships 26 grays, 12 families × 5 tiers, and 4 curated groups of 6 with unique codes', () => {
-    expect(GRAYSCALE_SWATCHES).toHaveLength(26);
-    expect(COLOR_FAMILIES).toHaveLength(12);
-    expect(COLOR_FAMILIES.every((family) => family.tones.length === 5)).toBe(true);
-    expect(CURATED_INK_GROUPS.map((group) => group.inks.length)).toEqual([6, 6, 6, 6]);
-    const codes = [...GRAYSCALE_SWATCHES, ...COLOR_FAMILIES.flatMap((f) => f.tones), ...CURATED_INK_GROUPS.flatMap((g) => g.inks)]
-      .map((swatch) => swatch.code);
-    expect(new Set(codes).size).toBe(codes.length);
-  });
-
-  it('ships 36 stepped fan columns with staggered 3–7 chip depths, unique codes, and valid hex', () => {
-    expect(COLOR_COLUMNS).toHaveLength(36);
-    const depths = COLOR_COLUMNS.map((column) => column.tones.length);
-    expect(Math.min(...depths)).toBeGreaterThanOrEqual(3);
-    expect(Math.max(...depths)).toBeLessThanOrEqual(7);
-    expect(Math.min(...depths)).toBeLessThan(Math.max(...depths));
-    const tones = COLOR_COLUMNS.flatMap((column) => column.tones);
-    expect(tones.every((tone) => /^#[0-9A-F]{6}$/.test(tone.hex))).toBe(true);
-    const codes = [...GRAYSCALE_SWATCHES, ...tones].map((swatch) => swatch.code);
-    expect(new Set(codes).size).toBe(codes.length);
-    // Inner chip is the deepest tone, stepping out to the palest tint.
-    for (const column of COLOR_COLUMNS) {
-      const lightness = column.tones.map((tone) => hexToHsl(tone.hex).l);
-      expect(lightness[0]).toBeLessThan(lightness[lightness.length - 1]);
+describe('orbital inks', () => {
+  it('uses the same continuous sRGB gradient for the prism and its inverse', () => {
+    expect(PRISM_ANGLE_MIN).toBe(5);
+    expect(PRISM_ANGLE_MAX).toBe(85);
+    expect(PRISM_STOPS).toHaveLength(8);
+    for (const { angle, hex } of PRISM_STOPS) {
+      expect(prismColorAtAngle(angle)).toBe(hex);
+      expect(prismAngleForColor(hex)).toBeCloseTo(angle);
+    }
+    expect(prismColorAtAngle(-100)).toBe('#885780');
+    expect(prismColorAtAngle(100)).toBe('#535990');
+    expect(prismColorAtAngle(10.5)).toBe('#A56886');
+    expect(prismAngleForColor('#2563eb')).toBe(73.5);
+    for (let angle = PRISM_ANGLE_MIN; angle <= PRISM_ANGLE_MAX; angle += .25) {
+      expect(Math.abs(prismAngleForColor(prismColorAtAngle(angle)) - angle)).toBeLessThan(.2);
     }
   });
 
+  it('returns three distinct normalized quick inks from the newest valid entries', () => {
+    expect(DEFAULT_QUICK_INKS).toEqual(['#1E2430', '#B83B3B', '#2563EB']);
+    expect(resolveQuickInks([])).toEqual(DEFAULT_QUICK_INKS);
+    expect(resolveQuickInks(['bad value', '#abc', 'AABBCC', '#1e2430'])).toEqual(['#AABBCC', '#1E2430', '#B83B3B']);
+    expect(resolveQuickInks(['#123', '#456', '#789', '#abc'])).toEqual(['#112233', '#445566', '#778899']);
+  });
+
+  it('preserves four curated groups of six named inks', () => {
+    expect(CURATED_INK_GROUPS.map((group) => group.inks.length)).toEqual([6, 6, 6, 6]);
+    const inks = CURATED_INK_GROUPS.flatMap((group) => group.inks);
+    expect(new Set(inks.map((item) => item.code)).size).toBe(24);
+    expect(inks.every((item) => item.name && normalizeHex(item.hex) === item.hex)).toBe(true);
+  });
+
+  it('uses a neutral ramp for missing and achromatic inks, with a configurable count', () => {
+    for (const hex of ['#fff', '#000', '#808080', 'invalid']) {
+      const ramp = buildInkLensGradient(hex, 6);
+      expect(ramp).toHaveLength(6);
+      expect(new Set(ramp).size).toBe(6);
+      expect(ramp.every((tone) => hexToHsl(tone).s === 0)).toBe(true);
+      expect(prismAngleForColor(hex)).toBe(73.5);
+    }
+    expect(buildInkLensGradient('#2563eb', 5)).toHaveLength(5);
+    expect(buildInkLensGradient('#abc', 1)).toEqual(['#AABBCC']);
+    expect(buildInkLensGradient('#abc', 0)).toEqual([]);
+  });
+
+  it('anchors eight ink lenses to the selected ink in descending lightness', () => {
+    expect(buildInkLensGradient('#2563eb')).toEqual([
+      '#DBEAFE', '#ACCFFB', '#74A9F6', '#2563EB', '#2053BD', '#244892', '#213E78', '#1E3A5F',
+    ]);
+    for (const hex of ['#A81E50', '#2563EB', '#234', '#808080']) {
+      const ramp = buildInkLensGradient(hex);
+      expect(ramp[3]).toBe(normalizeHex(hex));
+      expect(new Set(ramp).size).toBe(8);
+      const levels = ramp.map((color) => hexToHsl(color).l);
+      expect(levels).toEqual([...levels].sort((first, second) => second - first));
+    }
+  });
+});
+
+describe('ink colors', () => {
   it('never ships third-party marker branding in the palette or the color picker', () => {
     for (const source of [paletteSource, pickerSource, pickerStyles]) {
       expect(source.length).toBeGreaterThan(0);
@@ -43,13 +76,12 @@ describe('color wheel palette', () => {
     }
   });
 
-  it('normalizes hex, round-trips HSL, and looks up scientific codes', () => {
+  it('normalizes hex, round-trips HSL, and chooses contrasting labels', () => {
     expect(normalizeHex('#abc')).toBe('#AABBCC');
     expect(normalizeHex('3758ca')).toBe('#3758CA');
     expect(normalizeHex('nope')).toBeNull();
     const { h, s, l } = hexToHsl('#3758CA');
     expect(hslToHex(h, s, l)).toBe('#3758CA');
-    expect(findScientificCode('#3050aa')).toMatchObject({ code: 'B1', family: '钴蓝' });
     expect(contrastTextColor('#111214')).toBe('#FFFFFF');
     expect(contrastTextColor('#FBD8D4')).not.toBe('#FFFFFF');
   });

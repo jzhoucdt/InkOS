@@ -137,7 +137,7 @@ export class StrokeSegmentCache {
       return cached;
     }
     const prepared = { source, offset, count, smoothing,
-      points: smoothPoints(source, smoothing).slice(offset, offset + count) };
+      points: smoothPoints(source, smoothing, undefined, false).slice(offset, offset + count) };
     segment.prepared = prepared;
     this.preparedByAnchor.set(anchor, prepared);
     this.recomputations++;

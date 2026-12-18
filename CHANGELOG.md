@@ -1,5 +1,11 @@
 # Changelog
 
+## [v0.6.0] - 2026-12-15
+
+Introduce Concentric Orbital Arc v4 and Ink Engine 2.0 while decoupling writing from background work.
+
+推出同心轨道弧 v4 与笔迹引擎 2.0，并将书写与后台任务解耦。
+
 ## [v0.5.3] - 2026-12-14
 
 Reduce writing and page-turn stutter, correct landscape PDF page detection and refresh account avatars on window focus.

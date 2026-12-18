@@ -84,10 +84,11 @@ export function traceStroke(path: StrokePath, stroke: Stroke, geometry = prepare
     if (!polygon?.length) return;
     const previous = polygon[polygon.length - 1];
     path.moveTo((polygon[0][0] + previous[0]) / 2, (polygon[0][1] + previous[1]) / 2);
-    polygon.forEach(([x, y], i) => {
-      const next = polygon[(i + 1) % polygon.length];
-      path.quadraticCurveTo(x, y, (x + next[0]) / 2, (y + next[1]) / 2);
-    });
+    for (let index = 0; index < polygon.length; index++) {
+      const point = polygon[index];
+      const next = polygon[index + 1] ?? polygon[0];
+      path.quadraticCurveTo(point[0], point[1], (point[0] + next[0]) / 2, (point[1] + next[1]) / 2);
+    }
     path.closePath();
   } else {
     const smoothed = geometry.centerline;

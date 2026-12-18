@@ -1,3 +1,5 @@
+import { deferDuringWritingFreeze, isWritingFrozen } from '../runtime/writingFreeze';
+
 interface AutoSyncOptions {
   run(): Promise<unknown>;
   attempts(): number;
@@ -12,6 +14,7 @@ export function installAutoSync(options: AutoSyncOptions) {
   let closed = false;
   let running = false;
   let retryTimer: ReturnType<typeof setTimeout> | undefined;
+  let cancelDeferred: (() => void) | undefined;
   let editDue: number | undefined;
   const active = () => !closed && document.visibilityState === 'visible';
 
@@ -23,6 +26,12 @@ export function installAutoSync(options: AutoSyncOptions) {
   async function sync() {
     if (running || !active()) return;
     clearTimeout(retryTimer);
+    cancelDeferred?.();
+    cancelDeferred = undefined;
+    if (isWritingFrozen()) {
+      cancelDeferred = deferDuringWritingFreeze('auto-sync', () => void sync());
+      return;
+    }
     running = true;
     if (!options.inFlight?.()) editDue = undefined;
     let blocked = false;
@@ -50,6 +59,7 @@ export function installAutoSync(options: AutoSyncOptions) {
     if (active()) void sync();
     else {
       clearTimeout(retryTimer);
+      cancelDeferred?.();
       editDue = undefined;
     }
   }
@@ -68,6 +78,7 @@ export function installAutoSync(options: AutoSyncOptions) {
     close() {
       closed = true;
       clearTimeout(retryTimer);
+      cancelDeferred?.();
       window.removeEventListener('online', sync);
       document.removeEventListener('visibilitychange', visibilityChanged);
     },

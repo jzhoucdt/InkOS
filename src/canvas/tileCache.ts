@@ -292,7 +292,9 @@ function reorderedStrokes(previous: readonly Stroke[], current: readonly Stroke[
   return common.flatMap(({ stroke }, index) => stable.has(index) ? [] : [stroke]);
 }
 
-function overlayDamage(before: LiveInk, after: LiveInk): BBox | undefined {
+type InkFootprint = Pick<LiveInk, 'stroke' | 'geometry' | 'bounds' | 'snappedShape' | 'rulerSnap'>;
+
+export function overlayDamage(before: InkFootprint, after: InkFootprint): BBox | undefined {
   const { brush } = after.stroke;
   if (brush.kind === 'pencil' || before.snappedShape || after.snappedShape || after.stroke.shape) {
     return combineBounds(before.bounds, after.bounds);
@@ -329,7 +331,7 @@ function overlayDamage(before: LiveInk, after: LiveInk): BBox | undefined {
   return combineBounds(before.bounds, after.bounds);
 }
 
-function pixelBounds(frame: PaintedFrame, box: BBox): BBox {
+export function pixelBounds(frame: Pick<PaintedFrame, 'screenScale' | 'offsetX' | 'offsetY'>, box: BBox): BBox {
   const { screenScale: scale, offsetX, offsetY } = frame;
   return {
     minX: Math.floor(box.minX * scale + offsetX) - 2, minY: Math.floor(box.minY * scale + offsetY) - 2,

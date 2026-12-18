@@ -8,13 +8,12 @@ import { useCanvasInteraction } from '../canvas/canvasInteraction';
 import { selectCanRedo, selectCanUndo, useInkStore } from '../store/useInkStore';
 import { LiquidSurface } from '../ui/glass/LiquidSurface';
 import type { BrushKind, BrushPreset, CanvasTargetId, InkTool, PenBoxDock } from '../types/ink';
-import { RadialColorWheel } from './RadialColorWheel';
+import { OpticalColorPopover } from './OpticalColorPopover';
 import { visibleInkOnDark } from './colorWheelPalette';
 import { BrushStrokeGlyph, RadialPenWheel, ToolSetsSection, WheelSlotPicker, composeWheelItems, itemLabel, toolTips, type WheelItem } from './RadialPenWheel';
-import { WheelToolParameters } from './ConceptsParamDrawer';
 import {
-  BrushDetailPanel, FloatingPanel, PANEL_GAP, SelectionBadge, WheelSlotHeader, addPenSlot, brushIcons, brushLabels, isPen, penSlotsOf,
-  topSafeEdge, useDarkPenSurface, type PenKind,
+  BrushDetailPanel, FloatingPanel, PANEL_GAP, SelectionBadge, WheelSlotHeader, WheelToolParameters,
+  addPenSlot, brushIcons, brushLabels, isPen, penSlotsOf, topSafeEdge, useDarkPenSurface, type PenKind,
 } from './penBoxShared';
 import { usePenBoxController } from './usePenBoxController';
 import './floatingPenBox.css';
@@ -60,7 +59,7 @@ export function placeCapsulePanel(rect: DOMRect, dock: PenBoxDock, w: number, h:
 
 function CapsulePenDock({ historyTarget, clipAvailable }: { historyTarget?: CanvasTargetId; clipAvailable: boolean }) {
   const controller = usePenBoxController();
-  const { writing } = useCanvasInteraction();
+  const { isWriting, subscribeWriting } = useCanvasInteraction();
   const dock = useInkStore((s) => s.penBoxDock);
   const tool = useInkStore((s) => s.activeTool);
   const preset = useInkStore((s) => s.activeBrushPreset);
@@ -96,6 +95,11 @@ function CapsulePenDock({ historyTarget, clipAvailable }: { historyTarget?: Canv
   const state = useInkStore.getState();
   const { popover, setPopover, closeAllPopovers, colorOpen, openColor, isEditingSelection, display } = controller;
   const open = popover === 'detail';
+  useLayoutEffect(() => {
+    const sync = () => box.current?.classList.toggle('pointer-events-none', isWriting() && !colorOpen && !open);
+    sync();
+    return subscribeWriting(sync);
+  }, [isWriting, subscribeWriting, colorOpen, open, dock]);
   const vertical = dock !== 'bottom';
   const items = useMemo(() => composeWheelItems(wheelSlots ?? [], slots), [wheelSlots, slots]);
   const wheelBrushIds = new Set(items.flatMap((item) => item.type === 'brush' ? [item.preset.id] : []));
@@ -124,7 +128,6 @@ function CapsulePenDock({ historyTarget, clipAvailable }: { historyTarget?: Canv
     setPopover('detail');
   }
 
-  // The color wheel sits beside the capsule panel (or the dock when no panel is open).
   useLayoutEffect(() => {
     if (!colorOpen) return;
     const measure = () => setColorAnchor((document.querySelector('[data-ink-pen-ui="capsule-popover"]') ?? box.current)?.getBoundingClientRect() ?? null);
@@ -223,7 +226,7 @@ function CapsulePenDock({ historyTarget, clipAvailable }: { historyTarget?: Canv
     return rect ? placeCapsulePanel(rect, dock, w, h) : { left: PANEL_GAP, top: PANEL_GAP };
   };
 
-  return <div ref={box} className={`ink-pen-box ink-pen-${dock} absolute z-40 select-none transition-opacity duration-200 ${writing && !colorOpen && !open ? 'pointer-events-none' : ''}`}
+  return <div ref={box} className={`ink-pen-box ink-pen-${dock} absolute z-40 select-none transition-opacity duration-200`}
     data-dock-position={dock} data-ink-pen-ui="capsule" data-editing-selection={isEditingSelection ? 'true' : undefined}
     style={moving ? { left: moving.x, top: moving.y, right: 'auto', bottom: 'auto', transform: 'none' } : undefined}>
     {isEditingSelection && <SelectionBadge count={controller.selectionCount} className={`ink-capsule-badge ink-capsule-badge-${dock}`} />}
@@ -252,7 +255,7 @@ function CapsulePenDock({ historyTarget, clipAvailable }: { historyTarget?: Canv
       }}>
       <div ref={toolSetsPanel}><ToolSetsSection /></div>
     </FloatingPanel>}
-    {colorOpen && createPortal(<RadialColorWheel color={display.mixedColor ? preset.color : display.color} recentColors={recentColors}
+    {colorOpen && createPortal(<OpticalColorPopover color={display.mixedColor ? preset.color : display.color} recentColors={recentColors}
       isEditingSelection={isEditingSelection} anchorRect={colorAnchor} preferredSide={dock === 'right' ? 'left' : 'right'}
       onSelectColor={controller.applyColor} onPreviewColor={controller.previewColor} onClose={() => openColor(false)} />, document.body)}
     <LiquidSurface as="div" tier="lens" bucket="lg-refract-pill-lg" darkTone={darkSurface}
@@ -326,7 +329,7 @@ function CapsulePenDock({ historyTarget, clipAvailable }: { historyTarget?: Canv
       <button ref={toolSetsButton} type="button" onClick={() => { closeAllPopovers(); setToolSetsOpen((value) => !value); }}
         aria-label="笔袋预设" title="笔袋预设 · 一键切换整套画笔" aria-expanded={toolSetsOpen} className={smallClass(toolSetsOpen)}>
         <Briefcase className="h-3.5 w-3.5" /></button>
-      <button type="button" onClick={() => { closeAllPopovers(); setToolSetsOpen(false); state.setPenBoxStyle('wheel'); }} aria-label="切换为悬浮环形笔轮" title="切换为悬浮环形笔轮"
+      <button type="button" onClick={() => { closeAllPopovers(); setToolSetsOpen(false); state.setPenBoxStyle('wheel'); }} aria-label="切换为悬浮环形笔轮" title="切换为星轨角轮"
         className={smallClass()}><CircleDot className="h-3.5 w-3.5" /></button>
     </LiquidSurface>
   </div>;

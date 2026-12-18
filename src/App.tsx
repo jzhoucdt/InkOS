@@ -28,6 +28,7 @@ import { WorkspaceOcrSubscription } from './engine/workspaceOcr';
 import { listPdfPages } from './pdf/pdfPageOrder';
 import { runtimeAdapter } from './runtime/adapter';
 import { restoreHandwritingFont } from './runtime/handwritingFont';
+import { deferDuringWritingFreeze, isWritingFrozen } from './runtime/writingFreeze';
 import { subscribeMainPopoutLifecycle } from './runtime/popoutTabs';
 import { useDesktopUpdater } from './runtime/useDesktopUpdater';
 import { parsePopoutParams } from './runtime/windowManager';
@@ -80,21 +81,19 @@ interface ExportRequest {
 }
 
 /** Keeps the shelf cover of a board workspace fresh while it is being edited. */
-function useBoardCover(doc: InkDocument | null) {
-  const board = doc?.kind === 'board' && !(doc.workspace?.dockRoot || doc.workspace?.layout) ? doc : null;
-  const targetId = board ? resolveBoardCanvasTarget(board) : null;
+function BoardCoverSubscription({ board }: { board: InkDocument }) {
+  const targetId = resolveBoardCanvasTarget(board);
   const paper = useInkStore((state) => {
-    if (!targetId) return null;
-    const owner = state.documents.find(({ id }) => id === documentIdForTarget(targetId)) ?? board ?? undefined;
+    const owner = state.documents.find(({ id }) => id === documentIdForTarget(targetId)) ?? board;
     return targetId.startsWith('pdf-scratch-doc:') ? resolveScratchpadPaper(state, owner) : resolveBoardPaper(state, owner);
   });
   const layers = useInkStore(selectActiveLayers);
-  const strokes = useInkStore((state) => targetId ? state.strokesByTarget[targetId] : undefined);
-  const notes = useInkStore((state) => targetId ? state.notesByTarget[targetId] : undefined);
-  const images = useInkStore((state) => targetId ? state.imagesByTarget[targetId] : undefined);
-  const clips = useInkStore((state) => targetId ? state.clipsByTarget[targetId] : undefined);
-  const docRefs = useInkStore((state) => targetId ? state.docRefsByTarget[targetId] : undefined);
-  const pageFrames = useInkStore((state) => targetId ? state.pageFramesByTarget[targetId] : undefined);
+  const strokes = useInkStore((state) => state.strokesByTarget[targetId]);
+  const notes = useInkStore((state) => state.notesByTarget[targetId]);
+  const images = useInkStore((state) => state.imagesByTarget[targetId]);
+  const clips = useInkStore((state) => state.clipsByTarget[targetId]);
+  const docRefs = useInkStore((state) => state.docRefsByTarget[targetId]);
+  const pageFrames = useInkStore((state) => state.pageFramesByTarget[targetId]);
   const current = useRef(board);
   current.current = board;
   const captureRevision = useRef(0);
@@ -102,7 +101,7 @@ function useBoardCover(doc: InkDocument | null) {
   const captureBusy = useRef(false);
   const capture = useCallback(() => {
     const active = current.current;
-    if (!active || captureBusy.current) return;
+    if (captureBusy.current) return;
     captureBusy.current = true;
     const revision = ++captureRevision.current;
     dirty.current = false;
@@ -113,21 +112,28 @@ function useBoardCover(doc: InkDocument | null) {
       }).catch(() => undefined).finally(() => { captureBusy.current = false; });
   }, []);
   useEffect(() => {
-    if (!current.current) return;
     dirty.current = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let idle: number | undefined;
-    const schedule = () => { timer = setTimeout(capture, 5000); };
+    let cancelCapture: (() => void) | undefined;
+    const schedule = () => {
+      timer = setTimeout(() => {
+        dirty.current = false;
+        cancelCapture = deferDuringWritingFreeze(`board-cover:${board.id}`, capture);
+      }, 5000);
+    };
     if ('requestIdleCallback' in window) idle = window.requestIdleCallback(schedule);
     else schedule();
     return () => {
-      if (timer) clearTimeout(timer);
+      clearTimeout(timer);
+      cancelCapture?.();
       if (idle !== undefined && 'cancelIdleCallback' in window) window.cancelIdleCallback(idle);
     };
-  }, [targetId, strokes, notes, images, clips, docRefs, pageFrames, board?.artboard, paper, layers]);
+  }, [targetId, strokes, notes, images, clips, docRefs, pageFrames, board.id, board.artboard, paper, layers, capture]);
   useEffect(() => () => {
-    if (dirty.current) capture();
-  }, [board?.id, capture]);
+    if (dirty.current && !isWritingFrozen()) capture();
+  }, [capture]);
+  return null;
 }
 
 function suppressBrowserClick(event: MouseEvent) {
@@ -208,7 +214,7 @@ function AppWorkspace({ onImport, prepareSource, pptxToast, onDismissPptxToast }
   const activePdfDocId = useInkStore((state) => state.activePdfDocId);
   const error = useInkStore((state) => state.persistenceError);
   const { setActiveTarget, status, fitCanvas, getActiveTarget, getCanvasCamera, getCanvasCenter, zoomCanvas, getSelection,
-    notify, writing, revealSearchResult } = useCanvasInteraction();
+    notify, revealSearchResult } = useCanvasInteraction();
   const [modal, setModal] = useState<'settings' | 'about' | 'command' | null>(null);
   const [docRefSource, setDocRefSource] = useState<InkDocument | null>(null);
   const updater = useDesktopUpdater({ startup: true });
@@ -278,7 +284,6 @@ function AppWorkspace({ onImport, prepareSource, pptxToast, onDismissPptxToast }
   const hydrationBadge = waitingForContent ? null : workspaceHydrating ? 'hydrating'
     : workspaceHydrated && docId === readyWorkspaceId ? 'ready' : null;
   useWorkspaceIndex(libraryReady);
-  useBoardCover(workspaceHydrated && !waitingForContent ? doc : null);
 
   useEffect(() => {
     const previous = previousHydration.current;
@@ -1035,7 +1040,9 @@ function AppWorkspace({ onImport, prepareSource, pptxToast, onDismissPptxToast }
   return <SyncDisplayContext.Provider value={syncDisplay.store}><div className="ink-app" data-handedness={settings.handedness}
     onDragOver={(event) => { if (hasWorkspaceFileDrag(event.dataTransfer)) event.preventDefault(); }} onDrop={drop}>
     {exitGuard}
-    <WorkspaceOcrSubscription targetId={historyTarget} writing={writing} ready={libraryReady && workspaceHydrated} />
+    {workspaceHydrated && !waitingForContent && doc?.kind === 'board' && !doc.workspace?.dockRoot && !doc.workspace?.layout &&
+      <BoardCoverSubscription key={doc.id} board={doc} />}
+    <WorkspaceOcrSubscription targetId={historyTarget} ready={libraryReady && workspaceHydrated} />
     <TopBar document={doc} focusedContext={focusedContext} activeReader={activeReader ?? null}
       onConvertQuickPdf={quick && doc ? () => {
         explicitConversion.current = doc.id;

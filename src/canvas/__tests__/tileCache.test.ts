@@ -51,6 +51,19 @@ afterEach(() => {
 });
 
 describe('static ink tiles', () => {
+  it.each([2.5, 3])('keeps full native 2x DPR when zoomed to %sx', (zoom) => {
+    vi.stubGlobal('OffscreenCanvas', TestOffscreenCanvas);
+    const cache = new InkTileCache();
+    const context = makeContext();
+    setContent(cache, [makeStroke()]);
+    cache.paint(context as unknown as CanvasRenderingContext2D, { x: -500 * zoom, y: 0, zoom }, 2, zoom, vi.fn());
+    const transforms = context.drawImage.mock.calls.map(([bitmap]) => bitmap.context.setTransform.mock.calls[0]);
+    if (!transforms.length) transforms.push(...context.setTransform.mock.calls);
+    expect(transforms.length).toBeGreaterThan(0);
+    for (const transform of transforms) expect(transform.slice(0, 4)).toEqual([zoom * 2, 0, 0, zoom * 2]);
+    cache.clear();
+  });
+
   it('multiplies only new stroke alpha by the layer opacity and restores fully opaque tiles', () => {
     vi.stubGlobal('OffscreenCanvas', TestOffscreenCanvas);
     const cache = new InkTileCache();

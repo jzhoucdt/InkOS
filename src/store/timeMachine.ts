@@ -1,5 +1,6 @@
 import type { Table } from 'dexie';
 import { inkDb, type InkOSDB } from '../db/inkDb';
+import { deferDuringWritingFreeze } from '../runtime/writingFreeze';
 import { useCollabStore } from './collabStore';
 import { createSyncClient, createSyncOperation, documentIdForTarget, SyncHttpError, type SyncConfig, type SyncOperation } from '../sync/syncClient';
 import type {
@@ -728,7 +729,15 @@ export function recordWorkspaceEditForAutoSnapshot(workspaceId: string): void {
   state.edits++;
   if (state.running || state.edits < AUTO_SNAPSHOT_MIN_EDITS || Date.now() < state.nextCheckAt) return;
   state.running = true;
-  queueMicrotask(() => { void captureAutomatically(workspaceId, state); });
+  queueMicrotask(() => {
+    deferDuringWritingFreeze(`time-machine-auto:${workspaceId}`, () => {
+      if (useCollabStore.getState().mode === 'guest') {
+        state.running = false;
+        return;
+      }
+      void captureAutomatically(workspaceId, state);
+    });
+  });
 }
 
 async function captureAutomatically(workspaceId: string, state: AutoSnapshotState): Promise<void> {

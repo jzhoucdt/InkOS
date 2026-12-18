@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { enterWritingFreeze, exitWritingFreeze, resetWritingFreezeForTest } from '../../runtime/writingFreeze';
 import type { InkDocument } from '../../types/ink';
 import { defaultReadingState } from '../../store/libraryState';
 import { resourceForDockTab, resolveStudyWorkspace } from '../../store/workspaceModel';
@@ -35,6 +36,46 @@ function mockCanvas() {
 }
 
 describe('workspace cover output sizes', () => {
+  afterEach(() => {
+    resetWritingFreezeForTest();
+    vi.useRealTimers();
+  });
+
+  it('defers independent idle captures through cooldown, preserving immediate capture and disposal', () => {
+    vi.useFakeTimers();
+    const capture = vi.fn();
+    const first = createWorkspaceCoverTriggers(() => capture('first'));
+    const second = createWorkspaceCoverTriggers(() => capture('second'));
+    const closed = createWorkspaceCoverTriggers(() => capture('closed'));
+    const urgent = createWorkspaceCoverTriggers(() => capture('urgent'));
+    enterWritingFreeze();
+    for (const trigger of [first, second, closed, urgent]) trigger.idle();
+    vi.advanceTimersByTime(10_000);
+    expect(capture).not.toHaveBeenCalled();
+    closed.dispose();
+    urgent.immediate();
+    exitWritingFreeze();
+    vi.advanceTimersByTime(499);
+    expect(capture.mock.calls).toEqual([['urgent']]);
+    vi.runAllTimers();
+    expect(capture.mock.calls).toEqual([['urgent'], ['first'], ['second']]);
+  });
+
+  it('restarts the idle delay when an edit supersedes a frozen capture', () => {
+    vi.useFakeTimers();
+    const capture = vi.fn();
+    const triggers = createWorkspaceCoverTriggers(capture);
+    enterWritingFreeze();
+    triggers.idle();
+    vi.advanceTimersByTime(10_000);
+    triggers.idle();
+    exitWritingFreeze();
+    vi.advanceTimersByTime(9_999);
+    expect(capture).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(capture).toHaveBeenCalledOnce();
+  });
+
   it('uses the standard 1600 by 900 cover size by default', () => {
     expect(workspaceCoverDimensions()).toEqual({ width: 1600, height: 900 });
   });

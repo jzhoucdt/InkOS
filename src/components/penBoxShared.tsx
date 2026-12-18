@@ -11,7 +11,7 @@ import type { BrushKind, BrushPreset, EngineeringSubMode, EraserMode, InkTool, S
 import { LiquidSurface } from '../ui/glass/LiquidSurface';
 import { LiquidSegmented } from '../ui/glass/LiquidSegmented';
 import { LiquidSlider } from '../ui/glass/LiquidSlider';
-import { contrastTextColor, findScientificCode, normalizeHex, sameHex } from './colorWheelPalette';
+import { contrastTextColor, normalizeHex, sameHex } from './colorWheelPalette';
 import './floatingPenBox.css';
 import {
   attributeRange, clampAttribute, formatSize, type PenBoxController, type ScrubAttribute,
@@ -123,6 +123,81 @@ export function ShapeGlyph({ kind, fillMode = 'stroke', color = 'currentColor', 
   </g>;
 }
 
+const shapeKinds = Object.keys(shapeLabels) as ShapeToolKind[];
+const fillModes = [['stroke', '仅描边'], ['fill', '仅实心'], ['both', '描边+实心']] as const;
+
+function ToolColor({ label, color, onChange }: { label: string; color: string; onChange(color: string): void }) {
+  const hex = normalizeHex(color) ?? '#202124';
+  return <label className="rpw-tool-color">
+    <span>{label}</span>
+    <span className="rpw-tool-readout font-mono-tabular">{hex}</span>
+    <span className="rpw-tool-color-well" style={{ backgroundColor: hex }}>
+      <input className="rpw-tool-color-input" type="color" aria-label={label} value={hex}
+        onChange={(event) => onChange(event.currentTarget.value.toUpperCase())} />
+    </span>
+  </label>;
+}
+
+function ToolRange({ label, min, max, step, value, readout, onChange }: {
+  label: string; min: number; max: number; step: number; value: number; readout: string; onChange(value: number): void;
+}) {
+  return <label className="rpw-tool-range">
+    <span>{label}</span><span className="rpw-tool-readout font-mono-tabular">{readout}</span>
+    <LiquidSlider className="rpw-tool-range-slider" ariaLabel={label} min={min} max={max} step={step} value={value}
+      onChange={onChange} />
+  </label>;
+}
+
+export function WheelToolParameters({ tool, onDone, hideHeader = false }: {
+  tool: 'shape' | 'laser'; onDone(): void; hideHeader?: boolean;
+}) {
+  const shape = useInkStore((state) => state.shapeConfig);
+  const laser = useInkStore((state) => state.laserConfig);
+  const { setShapeConfig, setLaserConfig } = useInkStore.getState();
+  const canMask = shape.shapeKind !== 'line' && shape.shapeKind !== 'arrow';
+  const title = tool === 'shape' ? '图形 / 遮挡胶带' : '激光笔';
+  return <div className="rpw-tool-params">
+    {!hideHeader && <div className="rpw-tool-header">
+      <span className="font-semibold text-[var(--ink-text-primary)]">{title}</span>
+      <button type="button" onClick={onDone} className="rpw-done-pill">完成</button>
+    </div>}
+    <div className="rpw-param-card">
+      {tool === 'shape' ? <>
+        <div className="rpw-tool-section-label">图形类型</div>
+        <div className="rpw-shape-options" role="group" aria-label="图形类型">
+          {shapeKinds.map((kind) => <button key={kind} type="button" aria-pressed={shape.shapeKind === kind}
+            className="rpw-shape-tile"
+            onClick={() => setShapeConfig({ shapeKind: kind, maskReveal: kind !== 'line' && kind !== 'arrow' && shape.maskReveal })}>
+            <svg viewBox="-14 -11 28 22" aria-hidden="true"><ShapeGlyph kind={kind} /></svg>
+            {shapeLabels[kind]}
+          </button>)}
+        </div>
+        <div className="rpw-tool-control-row">
+          <span className="rpw-tool-section-label">图形样式</span>
+          <LiquidSegmented<ShapeFillMode> options={fillModes.map(([value, label]) => ({ value, label }))}
+            value={shape.fillMode} onChange={(fillMode) => setShapeConfig({ fillMode })}
+            compact stretch ariaLabel="图形样式" className="rpw-liquid-segmented" />
+        </div>
+        {canMask && <button type="button" role="switch" aria-checked={Boolean(shape.maskReveal)} className="rpw-mask-switch"
+          onClick={() => setShapeConfig({ maskReveal: !shape.maskReveal, fillMode: !shape.maskReveal && shape.fillMode === 'stroke' ? 'fill' : shape.fillMode })}>
+          刷题遮挡（点击揭晓）<span aria-hidden="true" />
+        </button>}
+        <ToolRange label="线宽" min={0.5} max={20} step={0.1} value={shape.strokeWidth} readout={`${shape.strokeWidth.toFixed(1)} pt`}
+          onChange={(strokeWidth) => setShapeConfig({ strokeWidth })} />
+        <ToolRange label="不透明度" min={0} max={1} step={0.01} value={shape.opacity} readout={`${Math.round(shape.opacity * 100)}%`}
+          onChange={(opacity) => setShapeConfig({ opacity })} />
+        <ToolColor label="描边颜色" color={shape.color} onChange={(color) => setShapeConfig({ color })} />
+        {(shape.fillMode !== 'stroke' || shape.maskReveal) && <ToolColor label="填充颜色" color={shape.fillColor ?? shape.color}
+          onChange={(fillColor) => setShapeConfig({ fillColor })} />}
+      </> : <>
+        <ToolRange label="激光尺寸" min={0.5} max={20} step={0.1} value={laser.size} readout={`${laser.size.toFixed(1)} pt`}
+          onChange={(size) => setLaserConfig({ size })} />
+        <ToolColor label="激光颜色" color={laser.color} onChange={(color) => setLaserConfig({ color })} />
+      </>}
+    </div>
+  </div>;
+}
+
 // ── Slot operations (shared by both pen box styles) ─────────────────────────
 export function penSlotsOf(slots: readonly BrushPreset[]): BrushPreset[] {
   return slots.filter((slot) => slot.kind !== 'eraser');
@@ -218,12 +293,10 @@ export function AttributeSlider({ attribute, controller, label = attributeLabels
   </label>;
 }
 
-/** Color orb + scientific code + 「放射色轮」 trigger + recent colors. */
 export function InkColorRow({ controller }: { controller: PenBoxController }) {
   const recentColors = useInkStore((s) => s.recentColors);
   const { display } = controller;
   const hex = normalizeHex(display.color) ?? display.color;
-  const match = display.mixedColor ? null : findScientificCode(hex);
   return <div className="ink-color-row" data-ink-color-row="">
     <div className="flex items-center gap-2">
       <span className={`ink-color-row-orb${display.mixedColor ? ' is-mixed' : ''}`} aria-hidden="true"
@@ -231,12 +304,12 @@ export function InkColorRow({ controller }: { controller: PenBoxController }) {
       <span className="min-w-0 flex-1 leading-tight">
         <span className="block text-[11px] text-[var(--ink-text-secondary)]">墨水颜色</span>
         <span className="font-mono-tabular block truncate text-[10.5px] text-[var(--ink-text-muted)] uppercase">
-          {display.mixedColor ? '混合颜色' : match ? `${match.code} · ${hex}` : hex}
+          {display.mixedColor ? '混合颜色' : hex}
         </span>
       </span>
       <button type="button" className={`ink-color-row-trigger${controller.colorOpen ? ' is-open' : ''}`} aria-expanded={controller.colorOpen}
-        aria-label="打开放射色轮" title="放射色轮" onClick={() => controller.openColor(!controller.colorOpen)}>
-        <Palette className="h-3.5 w-3.5" />放射色轮
+        aria-label="打开调色板" aria-haspopup="dialog" title="调色板" onClick={() => controller.openColor(!controller.colorOpen)}>
+        <Palette className="h-3.5 w-3.5" />调色板
       </button>
     </div>
     <div className="mt-2 flex items-center gap-1.5" role="group" aria-label="最近使用颜色">

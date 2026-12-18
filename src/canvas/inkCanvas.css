@@ -18,7 +18,7 @@
   cursor: url('data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 20 20"><path d="M10 2 L10 6 M10 14 L10 18 M2 10 L6 10 M14 10 L18 10" stroke="%23ECEDEF" stroke-width="1.5" fill="none" stroke-linecap="round"/><path d="M10 2 L10 6 M10 14 L10 18 M2 10 L6 10 M14 10 L18 10" stroke="%23000" stroke-width="0.6" fill="none" stroke-linecap="round"/></svg>') 10 10, move;
 }
 .ink-canvas-disabled { pointer-events: none; }
-.ink-paper-canvas, .ink-static-canvas, .ink-active-canvas, .ink-object-world {
+.ink-paper-canvas, .ink-static-canvas, .ink-live-canvas, .ink-active-canvas, .ink-object-world {
   position: absolute;
   inset: 0;
   width: 100%;

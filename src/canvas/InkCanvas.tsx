@@ -4,7 +4,8 @@ import { isTauri } from '@tauri-apps/api/core';
 import { recordInkDiagnosticFrame, recordInkDiagnosticInput } from '../runtime/desktopDiagnostics';
 import { useShallow } from 'zustand/react/shallow';
 import { collectLeftExpressionStrokes, detectTrailingEquals, resolveHandwrittenMathPipeline } from '../engine/handwrittenMath';
-import { appendStrokeContactPoint, isValidCoalescedPoint } from '../engine/inkFilter';
+import { appendStrokeContactPoint, filterCoalescedMicroNoise, isValidCoalescedPoint } from '../engine/inkFilter';
+import { buildPredictedStrokePoints } from '../engine/inkPrediction';
 import { getWorkspaceOcrBackend } from '../engine/localOcr';
 import type { MathNoteResult } from '../engine/mathNotes';
 import { learnHandwritingFromAcceptedMath } from '../engine/personalGlyphBank';
@@ -48,6 +49,7 @@ import { applyMatrix, applyStrokeBrushPatch, boxCorners, center, emptySelection,
   pointInPolygon, rotateAround, scaleAround, screen, snapRotationRadians, strokeBounds, transformSelection, translate, world } from './geometry';
 import type { Camera, Matrix, Point } from './geometry';
 import { appendLaserPoint, paintLaserTrails, type LaserTrail } from './laserTrail';
+import { LiveInkLayer } from './liveInk';
 import { computeMathBubblePosition, createComplexMathFallback, createMathAnswer, DismissMathAnswerButton,
   MathAnswerConfirmation, toggleMathAnswerPreview } from './mathAnswerBubble';
 import type { MathAnswer, MathAnswerContext } from './mathAnswerBubble';
@@ -212,6 +214,8 @@ function cropPoint(image: CanvasImage, p: Point): Point {
   return { x: unit(u / image.width), y: unit(v / image.height) };
 }
 
+export { getLowLatency2DContext } from './liveInk';
+
 export const InkCanvas = memo(function InkCanvas(props: Props) {
   return <InkCanvasTarget key={props.targetId} {...props} />;
 });
@@ -341,6 +345,10 @@ function InkCanvasTarget({ targetId, paper, artboard, initialOrigin, onOriginCha
   const rootRect = useRef<DOMRect | null>(null);
   const paperCanvas = useRef<HTMLCanvasElement>(null);
   const staticCanvases = useRef(new Map<string, HTMLCanvasElement>());
+  const liveCanvas = useRef<HTMLCanvasElement>(null);
+  const [liveLayer] = useState(() => new LiveInkLayer());
+  const predicted = useRef<StrokePoint[]>([]);
+  const overlayVisible = useRef(false);
   const activeCanvas = useRef<HTMLCanvasElement>(null);
   const selectionCanvas = useRef<HTMLCanvasElement>(null);
   const nib = useRef<HTMLDivElement>(null);
@@ -505,7 +513,7 @@ function InkCanvasTarget({ targetId, paper, artboard, initialOrigin, onOriginCha
     const counts = previous?.resolveLayer === resolveLayer ? previous.counts : new Map<LayerId, number>();
     const adjust = (stroke: Stroke, amount: number) => {
       const id = resolveLayer(stroke);
-      if (objectOnlyLayerIds.has(id)) counts.set(id, (counts.get(id) ?? 0) + amount);
+      counts.set(id, (counts.get(id) ?? 0) + amount);
     };
     if (previous?.resolveLayer === resolveLayer) {
       const { inserted, removed } = getIncrementalStrokeChanges(previous.strokes, strokes);
@@ -720,8 +728,30 @@ function InkCanvasTarget({ targetId, paper, artboard, initialOrigin, onOriginCha
       for (const shape of active) clearMaskShapePeek(shape);
     }
   }, []);
+  const paintForeground = useCallback((live: readonly Stroke[]) => {
+    const canvas = liveCanvas.current;
+    const current = gesture.current;
+    if (canvas && live.length === 1 && !live[0].shape) {
+      const stroke = live[0];
+      const layer = resolveLayer(stroke);
+      const rank = layerOrder.get(layer) ?? -1;
+      const isAbove = (id: LayerId) => (layerOrder.get(id) ?? -1) > rank && visibleLayers.has(id) &&
+        (layerOpacity.get(id) ?? 1) > 0;
+      const final = current?.kind !== 'draw' || current.stroke !== stroke;
+      const tail = final || stroke.snappedShape ? [] : predicted.current;
+      const higherInk = layers.some(({ id }) => isAbove(id) && (inkLayerCounts.current?.counts.get(id) ?? 0) > 0);
+      const occluded = higherInk && index.queryViewport(strokeBounds(tail.length ? { ...stroke, points: stroke.points.concat(tail) } : stroke))
+        .some((other) => isAbove(resolveLayer(other)));
+      if (!occluded && liveLayer.paint(canvas, stroke, tail, committedCamera.current, viewport.dpr, darkPaper,
+        layerOpacity.get(layer) ?? 1, final)) return noStrokes;
+    }
+    liveLayer.clear(canvas);
+    return live;
+  }, [darkPaper, index, layerOpacity, layerOrder, layers, liveLayer, resolveLayer, viewport.dpr, visibleLayers]);
+
   const paintStatic = useCallback((live: readonly Stroke[], maskOnly = false) => {
     if (offscreenRef.current) return;
+    const overlay = paintForeground(live);
     const current = gesture.current;
     const liveStroke = current?.kind === 'draw' ? current.stroke : undefined;
     for (const entry of stack) {
@@ -738,26 +768,32 @@ function InkCanvasTarget({ targetId, paper, artboard, initialOrigin, onOriginCha
       }
       paintWithMaskPeeks(entry.ids, (peeking) => {
         entry.cache.paint(ctx, committedCamera.current, viewport.dpr, peeking ? -1 : rasterZoom.current, tilesReady,
-          live.filter((stroke) => entry.ids.has(resolveLayer(stroke))), hasSelection ? selectedIds : undefined, liveStroke,
+          overlay.filter((stroke) => entry.ids.has(resolveLayer(stroke))), hasSelection ? selectedIds : undefined, liveStroke,
           [...affected.map(({ stroke }) => stroke.bbox), ...(tileContent.fade?.bounds ?? [])]);
       });
     }
-    if (!maskOnly) paintedLive.current = live.length > 0;
-  }, [viewport.dpr, stack, tilesReady, hasSelection, selectedIds, resolveLayer, tileContent, paintWithMaskPeeks]);
+    if (!maskOnly) {
+      paintedLive.current = live.length > 0;
+      overlayVisible.current = overlay.length > 0;
+    }
+  }, [viewport.dpr, stack, tilesReady, hasSelection, selectedIds, resolveLayer, tileContent, paintWithMaskPeeks, paintForeground]);
 
   const paintLive = useCallback((live: readonly Stroke[]) => {
     if (offscreenRef.current) return;
+    const overlay = paintForeground(live);
+    paintedLive.current = live.length > 0;
+    if (!overlay.length && !overlayVisible.current) return;
+    overlayVisible.current = overlay.length > 0;
     const current = gesture.current;
     const liveStroke = current?.kind === 'draw' ? current.stroke : undefined;
     for (const entry of stack) {
       if (entry.kind !== 'ink') continue;
       const ctx = staticCanvases.current.get(entry.id)?.getContext('2d');
       if (!ctx) continue;
-      if (maskPeeks.current.size) paintWithMaskPeeks(entry.ids, () => entry.cache.paintOverlay(ctx, live, liveStroke));
-      else entry.cache.paintOverlay(ctx, live, liveStroke);
+      if (maskPeeks.current.size) paintWithMaskPeeks(entry.ids, () => entry.cache.paintOverlay(ctx, overlay, liveStroke));
+      else entry.cache.paintOverlay(ctx, overlay, liveStroke);
     }
-    paintedLive.current = live.length > 0;
-  }, [stack, paintWithMaskPeeks]);
+  }, [stack, paintWithMaskPeeks, paintForeground]);
 
   const paintSelection = useCallback(() => {
     if (offscreen) return;
@@ -916,7 +952,11 @@ function InkCanvasTarget({ targetId, paper, artboard, initialOrigin, onOriginCha
       paintActive(now);
       const current = gesture.current;
       if (import.meta.env.VITE_INKOS_DIAGNOSTICS === '1') recordInkDiagnosticFrame(root.current, now, drawStartedAt);
-      if (laserTrails.current.length || (current?.kind === 'draw' && (current.magnetic?.expiresAt ?? 0) > now)) {
+      if (predicted.current.length) {
+        predicted.current = [];
+        activeDirty.current = true;
+      }
+      if (activeDirty.current || laserTrails.current.length || (current?.kind === 'draw' && (current.magnetic?.expiresAt ?? 0) > now)) {
         activeFrame.current = requestAnimationFrame(frame);
       }
     };
@@ -961,9 +1001,9 @@ function InkCanvasTarget({ targetId, paper, artboard, initialOrigin, onOriginCha
     const element = root.current!;
     const resize = () => {
       const { clientWidth: width, clientHeight: height } = element;
-      const pixelBudget = finite ? 3_000_000 : 16_000_000;
-      const canvasCount = Math.max(1, stack.filter((entry) => entry.kind === 'ink').length + 2);
-      const aggregateBudget = finite ? 12_000_000 : 64_000_000;
+      const pixelBudget = finite ? 6_000_000 : 16_000_000;
+      const canvasCount = stack.filter((entry) => entry.kind === 'ink').length + 2 + Number(!!paper);
+      const aggregateBudget = finite ? 24_000_000 : 64_000_000;
       const dpr = Math.min(window.devicePixelRatio || 1, Math.sqrt(pixelBudget / Math.max(1, width * height)),
         Math.sqrt(aggregateBudget / Math.max(1, width * height * canvasCount)),
         8192 / Math.max(1, width, height));
@@ -974,7 +1014,7 @@ function InkCanvasTarget({ targetId, paper, artboard, initialOrigin, onOriginCha
     window.addEventListener('resize', resize);
     resize();
     return () => { observer.disconnect(); window.removeEventListener('resize', resize); };
-  }, [finite, stack]);
+  }, [finite, stack, paper]);
 
   useLayoutEffect(() => {
     const element = root.current;
@@ -1073,7 +1113,7 @@ function InkCanvasTarget({ targetId, paper, artboard, initialOrigin, onOriginCha
         removed: changes.flatMap(({ removed }) => removed), inserted: changes.flatMap(({ inserted }) => inserted),
       };
       if (!delta.removed.length && !delta.inserted.length) return;
-      const live = liveStrokes();
+      const live = paintForeground(liveStrokes());
       const current = gesture.current;
       for (const entry of stack) {
         if (entry.kind !== 'ink') continue;
@@ -1091,7 +1131,7 @@ function InkCanvasTarget({ targetId, paper, artboard, initialOrigin, onOriginCha
         refreshEraseSelection((revision) => revision + 1);
       }
     });
-  }, [canvasStrokes, hasSelection, liveStrokes, paintWithMaskPeeks, previewing, resolveLayer, selectedIds, stack, storedStrokes,
+  }, [canvasStrokes, hasSelection, liveStrokes, paintForeground, paintWithMaskPeeks, previewing, resolveLayer, selectedIds, stack, storedStrokes,
     targetId, tileContent, tilesReady, viewport.dpr]);
 
   useEffect(() => { setBrushDraft(null); }, [targetId, active, selectionIds, disabled]);
@@ -1133,7 +1173,7 @@ function InkCanvasTarget({ targetId, paper, artboard, initialOrigin, onOriginCha
       stopSelectionTracking();
       renderActive();
     }
-    setSelectionIds([], { recordHistory: false });
+    if (selectionIds.length) setSelectionIds([], { recordHistory: false });
     setTransform(null);
     setCrop(null);
     setNoteId(null);
@@ -1141,7 +1181,7 @@ function InkCanvasTarget({ targetId, paper, artboard, initialOrigin, onOriginCha
     activeSideButtonRef.current = null;
     if (nib.current) nib.current.style.visibility = 'hidden';
     if (sidePill.current) sidePill.current.hidden = true;
-  }, [readOnly, dismissMathAnswer, renderActive, sendLiveInk, setSelectionIds, setWriting, stopSelectionTracking, targetId]);
+  }, [readOnly, dismissMathAnswer, renderActive, selectionIds.length, sendLiveInk, setSelectionIds, setWriting, stopSelectionTracking, targetId]);
   const commitTransform = useCallback((ids: readonly string[], next: SelectionTransform) => {
     if (editsBlockedRef.current) return;
     const matrix = next.matrix;
@@ -1407,7 +1447,7 @@ function InkCanvasTarget({ targetId, paper, artboard, initialOrigin, onOriginCha
       accepted.push(item);
     }
     if (latest) motion.current = latest;
-    return accepted;
+    return batch.length > 1 ? filterCoalescedMicroNoise(accepted) : accepted;
   }
 
   function sample(event: PointerEvent, offset: Point): StrokePoint {
@@ -1458,6 +1498,7 @@ function InkCanvasTarget({ targetId, paper, artboard, initialOrigin, onOriginCha
       g.snapped = { shape: fitted, anchor, handle, start, label: start };
       g.stroke.rulerSnap = undefined;
       g.stroke.snappedShape = shape;
+      predicted.current = [];
       g.magnetic = guide && { guide, point: start, expiresAt: performance.now() + holdGuideDuration };
       renderActive();
     }, stylus.holdToSnapDelayMs);
@@ -1661,6 +1702,7 @@ function InkCanvasTarget({ targetId, paper, artboard, initialOrigin, onOriginCha
 
   function finish(end?: Point, cancel = false, strokeComplete = false, event?: PointerEvent): void {
     const current = gesture.current;
+    predicted.current = [];
     const previousIds = current?.kind === 'select' && current.buttonLasso ? buttonLassoPreviousIds.current : undefined;
     gesture.current = null;
     // Awaiting pulls resume in a microtask after this event has committed addStroke.
@@ -1942,7 +1984,7 @@ function InkCanvasTarget({ targetId, paper, artboard, initialOrigin, onOriginCha
     root.current!.focus({ preventScroll: true });
     setActiveTarget(targetId);
     buttonLassoPreviousIds.current = useInkStore.getState().selectionByTarget[targetId] ?? noSelectionIds;
-    setSelectionIds([], { recordHistory: false });
+    if (selectionIds.length) setSelectionIds([], { recordHistory: false });
     motion.current = null;
     readMotion(event);
     lastPointer.current = p;
@@ -1969,7 +2011,7 @@ function InkCanvasTarget({ targetId, paper, artboard, initialOrigin, onOriginCha
       }
       return;
     }
-    if (tool !== 'note' && !isSelect(tool)) setSelectionIds([], { recordHistory: false });
+    if (selectionIds.length && tool !== 'note' && !isSelect(tool)) setSelectionIds([], { recordHistory: false });
     start(e, event, p, offset, action);
   }
 
@@ -2086,6 +2128,7 @@ function InkCanvasTarget({ targetId, paper, artboard, initialOrigin, onOriginCha
         writingLock.recordInkFrame(performance.now(), e.clientX, e.clientY);
       }
       current.shift = e.shiftKey;
+      predicted.current = [];
       if (current.snapped) {
         updateRecognizedShape(current, at);
       } else {
@@ -2093,7 +2136,13 @@ function InkCanvasTarget({ targetId, paper, artboard, initialOrigin, onOriginCha
         for (const item of samples) {
           appendStrokeContactPoint(current.stroke.points, item, () => sample(item, offset));
         }
-        if (current.stroke.points.length > published) sendLiveInk(current.stroke, 'move', current.stroke.points.slice(published));
+        if (current.stroke.points.length > published) {
+          sendLiveInk(current.stroke, 'move', current.stroke.points.slice(published));
+          predicted.current = buildPredictedStrokePoints(current.stroke.points, {
+            event: e.nativeEvent, zoom: liveCamera.current.zoom, project: (item) => sample(item, offset),
+            gesture: current.kind, ruler: current.stroke.brush.smoothing >= rulerSmoothingThreshold,
+          });
+        }
         if (current.stroke.brush.smoothing >= rulerSmoothingThreshold) updateRuler(current, at);
         if (Math.hypot(at.x - current.hold.x, at.y - current.hold.y) * zoom > 8) startHold(current, sample(event, offset));
       }
@@ -2479,7 +2528,8 @@ function InkCanvasTarget({ targetId, paper, artboard, initialOrigin, onOriginCha
         else staticCanvases.current.delete(entry.id);
       }} className="ink-static-canvas" data-layer-id={entry.highlighter ? 'tool:highlighter' : undefined}
       style={entry.highlighter ? { mixBlendMode: darkPaper ? 'screen' : 'multiply' } : undefined} {...canvasProps} />,
-      ...(index === lastInk ? [<canvas key="active" ref={activeCanvas} className="ink-active-canvas" {...canvasProps} />] : [])];
+      ...(index === lastInk ? [<canvas key="live" ref={liveCanvas} className="ink-live-canvas" {...canvasProps} />,
+        <canvas key="active" ref={activeCanvas} className="ink-active-canvas" {...canvasProps} />] : [])];
       const position = index < firstInk ? 'under' : index > lastInk ? 'over' : 'between';
       const writable = canEdit(entry.id);
       const pdf = entry.kind === 'pdf';

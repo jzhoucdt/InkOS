@@ -1,6 +1,6 @@
 import { assignDirtyClusters } from '../engine/cluster';
 import { decimatePointsForZoom } from '../engine/lod';
-import { appendSmoothedPoints, buildStrokeOutline, rulerSmoothingThreshold, smoothPoints } from '../engine/pressure';
+import { appendSmoothedPoints, buildStrokeOutline, isWritingBrush, rulerSmoothingThreshold, smoothPoints } from '../engine/pressure';
 import type { Stroke, StrokePoint } from '../types/ink';
 
 type ClusterStroke = Pick<Stroke, 'bbox' | 'targetId' | 'cluster_id'>;
@@ -29,12 +29,14 @@ export function prepareStrokeGeometry(stroke: Stroke, zoom: number, options?: Pr
 
   // Keep every raw corner at zero and preserve the original arc length and pressure in ruler mode.
   const smoothing = brush.smoothing;
+  const centerline = brush.kind === 'engineering' || brush.kind === 'neon';
+  const adaptive = !centerline && isWritingBrush(brush.kind);
   const samples = smoothing > 0 && smoothing < rulerSmoothingThreshold ? decimatePointsForZoom(points, zoom) : points;
   const smoothed = previous?.points && previous.points.length < points.length && zoom >= .75 &&
-    smoothing > 0 && smoothing <= .75 ? appendSmoothedPoints(points, smoothing, previous.points) :
-    smoothPoints(samples, smoothing, stroke.rulerSnap);
+    smoothing > 0 && smoothing <= .75 ? appendSmoothedPoints(points, smoothing, previous.points, adaptive) :
+    smoothPoints(samples, smoothing, stroke.rulerSnap, adaptive);
   const geometry: PreparedStrokeGeometry = samples !== points || smoothing > 0 ? { points: smoothed } : {};
-  if (brush.kind === 'engineering' || brush.kind === 'neon') geometry.centerline = smoothed;
+  if (centerline) geometry.centerline = smoothed;
   else geometry.outline = buildStrokeOutline(smoothed, brush, stroke.pressureGamma ?? 1, {
     pointerType: stroke.pointerType,
     pressureSamples: points,

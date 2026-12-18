@@ -1,3 +1,5 @@
+import { enterWritingFreeze, exitWritingFreeze } from '../../runtime/writingFreeze';
+
 export const SPRINGS = {
   SNAPPY: { omega: 28, zeta: 0.78 }, SLIDE: { omega: 23, zeta: 0.72 }, DRAG: { omega: 36, zeta: 0.88 },
   FLUID: { omega: 16, zeta: 0.62 }, PRESS: { omega: 18, zeta: 0.6 }, HOVER_X: { omega: 17, zeta: 0.42 },
@@ -138,18 +140,13 @@ export function detectDefaultTier(): 'full' | 'specular' {
   return typeof navigator !== 'undefined' && /Safari/.test(navigator.userAgent) && !chromium ? 'specular' : 'full';
 }
 export type OpticalTier = 'full' | 'specular' | 'satin';
-let requestedOpticalTier: OpticalTier = 'full';
-let opticalTierPinned = false;
-let watchdogDowngraded = false;
 function applyOpticalTier(tier: OpticalTier): void {
   document.documentElement.dataset.opticalTier = tier;
   telemetry.tier = tier;
   emitTelemetry();
 }
-export function setOpticalTier(tier: OpticalTier, options: { source?: 'default' | 'user' } = {}): void {
-  requestedOpticalTier = tier;
-  if (options.source !== 'default') opticalTierPinned = true;
-  watchdogDowngraded = false;
+export function setOpticalTier(tier: OpticalTier, _options: { source?: 'default' | 'user' } = {}): void {
+  void _options;
   applyOpticalTier(tier);
 }
 export function getOpticalTier(): OpticalTier { return (document.documentElement.dataset.opticalTier as OpticalTier) || 'full'; }
@@ -218,28 +215,14 @@ export function clearProximity(): void {
 let unlockTimer: ReturnType<typeof setTimeout> | undefined;
 let motionUnlockTimer: ReturnType<typeof setTimeout> | undefined;
 let motionActive = false;
-let motionBadFrames = 0;
 const MOTION_RELEASE_MS = 210;
-function restoreWatchdogTier(): void {
-  if (!watchdogDowngraded || opticalTierPinned) return;
-  watchdogDowngraded = false;
-  applyOpticalTier(requestedOpticalTier);
-}
 function requestInteractionFrame(): void {
-  if (interactionFrame !== undefined) return;
-  if (!pendingProximity && (opticalTierPinned || getOpticalTier() !== 'full')) return;
-  const requestedAt = performance.now();
-  interactionFrame = scheduleGlassFrame((now) => {
+  if (interactionFrame !== undefined || !pendingProximity) return;
+  interactionFrame = scheduleGlassFrame(() => {
     interactionFrame = undefined;
     const next = pendingProximity;
     pendingProximity = null;
     if (next) applyProximity(next.clientX, next.clientY);
-    if (!motionActive || opticalTierPinned || getOpticalTier() !== 'full') return;
-    motionBadFrames = now - requestedAt >= 42 ? motionBadFrames + 1 : 0;
-    if (motionBadFrames >= 4) {
-      watchdogDowngraded = true;
-      applyOpticalTier('satin');
-    }
   });
 }
 export function enterMotionLock(): void {
@@ -260,11 +243,10 @@ export function exitMotionLock(): void {
     delete document.documentElement.dataset.glassMotion;
     motionUnlockTimer = undefined;
     cancelInteractionFrame();
-    motionBadFrames = 0;
-    restoreWatchdogTier();
   }, MOTION_RELEASE_MS);
 }
 export function enterWritingLock(clientX?: number, clientY?: number): void {
+  enterWritingFreeze();
   clearTimeout(unlockTimer);
   unlockTimer = undefined;
   enterMotionLock();
@@ -284,6 +266,7 @@ export function recordInkFrame(now: number, clientX?: number, clientY?: number):
 }
 export function exitWritingLock(): void {
   if (!telemetry.writing || unlockTimer !== undefined) return;
+  exitWritingFreeze();
   cancelInteractionFrame();
   exitMotionLock();
   unlockTimer = setTimeout(() => {
