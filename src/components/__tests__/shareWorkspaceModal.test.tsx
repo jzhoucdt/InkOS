@@ -489,10 +489,7 @@ describe('ShareWorkspaceModal', () => {
     expect(control('follower-count')).toBeNull();
     expect(useCollabStore.getState().followingClientId).toBe(participant.clientId);
     await act(() => control('follow-exit').click());
-    await act(() => buttonByLabel('更多操作').click());
-    const shareMenuItem = Array.from(mount.querySelectorAll<HTMLButtonElement>('button[data-menu-item]'))
-      .find((item) => item.textContent?.trim() === '分享 · 1')!;
-    await act(() => shareMenuItem.click());
+    await act(() => buttonByLabel('分享 · 1').click());
     expect(mount.querySelector('dialog[open]')?.textContent).toContain('分享工作区');
   });
 });

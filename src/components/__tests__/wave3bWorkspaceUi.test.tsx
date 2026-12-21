@@ -674,6 +674,7 @@ describe('Wave 3B workspace UI', () => {
     await act(() => returnPill()!.click());
     expect(returnPill()).toBeNull();
 
+    await act(() => button('更多操作').click());
     const refTrigger = mount.querySelector<HTMLButtonElement>('[data-references-trigger]')!;
     expect(refTrigger).not.toBeNull();
     await act(() => refTrigger.click());
@@ -691,6 +692,7 @@ describe('Wave 3B workspace UI', () => {
 
     const drawerSelector = '[role="dialog"][aria-label="版本时光机"]';
     expect(mount.querySelector(drawerSelector)).toBeNull();
+    await act(() => button('更多操作').click());
     await act(() => button('时光机').click());
     expect(useInkStore.getState().timeMachineOpen).toBe(true);
     const drawer = mount.querySelector(drawerSelector)!;

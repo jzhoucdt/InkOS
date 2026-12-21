@@ -33,15 +33,34 @@
   letter-spacing: -0.015em;
 }
 
-.settings-rail-nav { display: flex; flex-direction: column; gap: 3px; }
+.settings-rail-nav {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 2px;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+
+.settings-rail-group-label {
+  padding: 8px 10px 3px;
+  color: var(--ink-text-muted);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+}
+
+.settings-rail-group-label:first-of-type { padding-top: 2px; }
+
 .settings-tab-btn {
   position: relative;
   z-index: 2;
   display: flex;
   align-items: center;
   gap: 10px;
-  min-height: 38px;
-  padding: 7px 10px;
+  min-height: 33px;
+  padding: 6px 10px;
   border: 0;
   border-radius: 12px;
   color: var(--ink-text-primary);
@@ -287,6 +306,7 @@
   .settings-rail { padding: 10px 12px; border-inline-end: 0; border-bottom: 0.5px solid var(--ink-hairline); }
   .settings-rail-title { padding-block: 0; }
   .settings-rail-nav { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .settings-rail-group-label { grid-column: 1 / -1; }
   .settings-tab-btn { min-height: 34px; padding: 6px; gap: 6px; font-size: var(--ink-fs-sm); }
   .settings-rail-version { padding-block: 2px 0; }
   .settings-header { padding: 12px 16px; }
@@ -333,6 +353,43 @@
 .settings-sync-mode-radio { width: 16px; height: 16px; flex: 0 0 16px; border: 1px solid var(--fv-border-hair); border-radius: 50%; }
 .settings-sync-mode[aria-checked="true"] .settings-sync-mode-radio { border: 5px solid var(--fv-accent-fill, #0a0a0a); }
 
+
+.settings-inline-confirm {
+  display: grid;
+  gap: 10px;
+  margin: 0 12px 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--set-divider);
+  border-radius: 12px;
+  background: var(--lg-well-bg);
+}
+
+.settings-inline-confirm-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink-text-primary);
+}
+
+.settings-inline-confirm-desc {
+  margin: 0;
+  font-size: var(--ink-fs-xs);
+  color: var(--ink-text-secondary);
+  line-height: 1.5;
+}
+
+.settings-inline-confirm-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: var(--ink-fs-xs);
+  color: var(--ink-text-primary);
+  cursor: pointer;
+}
+
+.settings-inline-confirm-check input {
+  margin-top: 2px;
+}
 
 .settings-rail-nav > .lg-sel-lens-prominent {
   --lg-prominent-bg: var(--fv-accent-fill);

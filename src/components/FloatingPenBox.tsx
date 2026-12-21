@@ -16,6 +16,7 @@ import {
   addPenSlot, brushIcons, brushLabels, isPen, penSlotsOf, topSafeEdge, useDarkPenSurface, type PenKind,
 } from './penBoxShared';
 import { usePenBoxController } from './usePenBoxController';
+import { useRegisterPenBoxVisible } from './penBoxVisibility';
 import './floatingPenBox.css';
 
 const utilities: { tool: InkTool; icon: LucideIcon; label: string }[] = [
@@ -28,6 +29,7 @@ const utilities: { tool: InkTool; icon: LucideIcon; label: string }[] = [
 
 /** Unified host: the radial pen wheel or the classic capsule dock, per `penBoxStyle`. */
 export function FloatingPenBox({ historyTarget, clipAvailable = false }: { historyTarget?: CanvasTargetId; clipAvailable?: boolean }) {
+  useRegisterPenBoxVisible(true);
   const style = useInkStore((s) => s.penBoxStyle);
   return style === 'capsule'
     ? <CapsulePenDock historyTarget={historyTarget} clipAvailable={clipAvailable} />

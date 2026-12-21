@@ -91,9 +91,9 @@ it('opens directly into cloud settings and persists both preferences locally and
     trash_bytes: 0, max_file_bytes: 500 * 1024 ** 2, workspaces: [],
   }) : Response.json({}));
   render(<SettingsModal initialTab="cloud" onClose={noop} />);
-  const cloudTab = screen.getByRole('tab', { name: '云同步与服务器' });
-  expect(cloudTab.getAttribute('aria-selected')).toBe('true');
-  expect(cloudTab.textContent).toBe('云同步与服务器');
+  const syncTab = screen.getByRole('tab', { name: '同步与账号' });
+  expect(syncTab.getAttribute('aria-selected')).toBe('true');
+  fireEvent.click(screen.getByRole('tab', { name: '存储与备份' }));
   fireEvent.click(screen.getByRole('radio', { name: '默认仅保存在本机，按需手动上云' }));
   fireEvent.click(screen.getByRole('radio', { name: '始终打开书架' }));
   expect(useInkStore.getState().workspaceSettings.defaultSyncMode).toBe('local');

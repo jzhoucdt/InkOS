@@ -47,18 +47,22 @@ it('offers local, official cloud and self-hosted modes equally with local select
   expect(fetcher).not.toHaveBeenCalled();
 });
 
-it('opens the safe offline wizard from the connected local choice and explicit disconnect action', async () => {
+it('opens inline disconnect confirmation from the connected local choice and explicit disconnect action', async () => {
   useInkStore.setState({ workspaceSettings: { ...defaultWorkspaceSettings, syncEnabled: true, serverUrl: 'https://sync.example.test', authToken: 'saved-token' } });
   const documents = useInkStore.getState().documents;
   const request = vi.fn();
   window.addEventListener('inkos:request-offline-detach', request);
   render(<SettingsModal initialTab="sync" onClose={vi.fn()} />);
   fireEvent.click(screen.getByRole('radio', { name: /仅本机离线/ }));
-  expect(request).toHaveBeenCalledOnce();
+  expect(request).not.toHaveBeenCalled();
+  expect(screen.getByRole('region', { name: '确认断开同步' })).toBeTruthy();
   expect(useInkStore.getState().workspaceSettings).toMatchObject({ syncEnabled: true, serverUrl: 'https://sync.example.test', authToken: 'saved-token' });
   expect(useInkStore.getState().documents).toBe(documents);
+  fireEvent.click(screen.getByRole('button', { name: '取消' }));
+  expect(screen.queryByRole('region', { name: '确认断开同步' })).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: '断开同步，退回仅本机模式' }));
-  expect(request).toHaveBeenCalledTimes(2);
+  expect(screen.getByRole('region', { name: '确认断开同步' })).toBeTruthy();
+  expect(request).not.toHaveBeenCalled();
   window.removeEventListener('inkos:request-offline-detach', request);
 });
 

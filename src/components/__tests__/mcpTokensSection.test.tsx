@@ -40,7 +40,7 @@ afterEach(async () => {
 
 function showSettings(syncMode: 'local' | 'cloud' | 'self-hosted', syncEnabled: boolean, authToken = 'session') {
   useInkStore.setState({ workspaceSettings: { ...defaultWorkspaceSettings, syncMode, syncEnabled, serverUrl: 'https://ink.example.test', authToken } });
-  return render(<SettingsModal initialTab="sync" onClose={vi.fn()} />);
+  return render(<SettingsModal initialTab="integrations" onClose={vi.fn()} />);
 }
 
 describe('MCP token manager', () => {

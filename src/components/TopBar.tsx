@@ -1,7 +1,7 @@
 import {
-  ChevronLeft, ChevronRight, CircleHelp, Columns2, Download, Expand,
-  FilePlus2, History, Layers, Maximize2, Minimize2, Minus, MoreHorizontal,
-  PanelLeftClose, PanelLeftOpen, PanelsTopLeft, Plus, Redo2, ScanSearch, ScanLine, Search, Settings, Share2, SlidersHorizontal, Trash2, Undo2,
+  ChevronLeft, ChevronRight, CircleHelp, Columns2, Copy, Download, Expand,
+  FilePlus2, History, Layers, Maximize2, Minimize2, Minus, Monitor, MoreHorizontal,
+  PanelLeftClose, PanelLeftOpen, PanelsTopLeft, Plus, Redo2, ScanLine, Search, Settings, Share2, SlidersHorizontal, Trash2, Undo2, X,
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from 'react';
 import { useCollabStore } from '../store/collabStore';
@@ -26,7 +26,8 @@ import { WorkspaceReferencesPopover } from './WorkspaceReferencesPopover';
 import { WindowControls, WindowDragRegion } from './WindowControls';
 import type { FocusedContext } from '../store/focusedContext';
 import { runtimeAdapter } from '../runtime/adapter';
-import { buildDesktopDeepLinkUrl } from '../runtime/deepLink';
+import { launchDesktopDeepLink, type DesktopDeepLinkFallbackInfo } from '../runtime/deepLink';
+import { usePenBoxVisible } from './penBoxVisibility';
 
 interface TopBarProps {
   zoom: number;
@@ -58,6 +59,8 @@ interface TopBarProps {
   onCreateBlockDoc?(): void;
   onDeleteQuickPdf?(): void;
   collaborationTabs?: ReactNode;
+  /** Override whether RadialPenWheel or FloatingPenBox is visible (defaults to reactive mount state). */
+  penBoxVisible?: boolean;
 }
 
 const layoutPresets: { id: DockLayoutPreset; label: string }[] = [
@@ -126,7 +129,8 @@ const documentPillClass = (active: boolean) => `ws-tool-pill flex h-7 shrink-0 i
 
 export function TopBar({ zoom, onZoomChange, onFit, onOpen, onSettings, onCloudAuth, onAbout, historyTarget, document: doc,
   workspaceStage = Boolean(doc), activeReader, focusedContext, onExport, onCommand, onScratchpad, syncStatus, syncDiagnostic, syncProgress,
-  onSync, onCancelSync, onSyncForShare, onAttachResource, onConvertQuickPdf, onCreateCanvas, onCreateBlockDoc, onDeleteQuickPdf, collaborationTabs }: TopBarProps) {
+  onSync, onCancelSync, onSyncForShare, onAttachResource, onConvertQuickPdf, onCreateCanvas, onCreateBlockDoc, onDeleteQuickPdf,
+  collaborationTabs, penBoxVisible }: TopBarProps) {
   const zen = useInkStore((state) => state.zenMode && Boolean(state.activeTabId));
   const setZen = useInkStore((state) => state.setZenMode);
   const zenHoverReadyAt = useRef(Infinity);
@@ -151,6 +155,11 @@ export function TopBar({ zoom, onZoomChange, onFit, onOpen, onSettings, onCloudA
   const following = useCollabStore((state) => state.workspaceId === doc?.id && state.followingClientId !== null);
   const pauseFollow = useCollabStore((state) => state.pauseFollow);
   const [shareOpen, setShareOpen] = useState(false);
+  const [desktopFallback, setDesktopFallback] = useState<DesktopDeepLinkFallbackInfo | null>(null);
+  const [copiedFallbackUrl, setCopiedFallbackUrl] = useState(false);
+  const cancelDeepLinkRef = useRef<(() => void) | null>(null);
+  const mountedPenBoxVisible = usePenBoxVisible();
+  const showUndoRedo = !(penBoxVisible ?? mountedPenBoxVisible);
   const focusedDocId = focusedContext?.readerDoc?.id ?? (focusedContext?.kind === 'companion'
     ? focusedContext.ownerDoc?.id : focusedContext?.kind === 'canvas' || focusedContext?.kind === 'empty'
       ? undefined : doc?.workspace?.focusedDocId ?? doc?.id);
@@ -194,11 +203,25 @@ export function TopBar({ zoom, onZoomChange, onFit, onOpen, onSettings, onCloudA
   }, [zen]);
 
   useEffect(() => { setShareOpen(false); }, [doc?.id]);
+  useEffect(() => () => { cancelDeepLinkRef.current?.(); }, []);
 
   if (!doc) return null;
   const store = useInkStore.getState();
   const onlineCount = share?.activeCount ?? 0;
   const shareLabel = onlineCount ? `分享 · ${onlineCount}` : '分享';
+  const showOpenInDesktop = runtimeAdapter.platform !== 'tauri' && window.location.pathname.startsWith('/w/');
+  const openInDesktop = () => {
+    cancelDeepLinkRef.current?.();
+    setDesktopFallback(null);
+    setCopiedFallbackUrl(false);
+    cancelDeepLinkRef.current = launchDesktopDeepLink({
+      targetUrl: window.location.href,
+      onFallback: (info) => {
+        cancelDeepLinkRef.current = null;
+        setDesktopFallback(info);
+      },
+    });
+  };
   const goToPage = (next: number) => {
     pauseFollow();
     if (marginDocument) store.requestPdfJump(Math.max(1, Math.min(pageCount, next)), undefined, marginDocument.id, focusedContext?.groupId ?? undefined);
@@ -309,9 +332,11 @@ export function TopBar({ zoom, onZoomChange, onFit, onOpen, onSettings, onCloudA
           {workspaceTabs}
         </div>
       </Popover>
-      {divider}
-      <IconButton label="撤销 (Ctrl+Z)" disabled={!canUndo} onClick={() => store.undo(historyTarget, doc.id)}><Undo2 className={icon} strokeWidth={1.5} /></IconButton>
-      <IconButton label="重做 (Ctrl+Y)" disabled={!canRedo} onClick={() => store.redo(historyTarget, doc.id)}><Redo2 className={icon} strokeWidth={1.5} /></IconButton>
+      {showUndoRedo && <>
+        {divider}
+        <IconButton label="撤销 (Ctrl+Z)" disabled={!canUndo} onClick={() => store.undo(historyTarget, doc.id)}><Undo2 className={icon} strokeWidth={1.5} /></IconButton>
+        <IconButton label="重做 (Ctrl+Y)" disabled={!canRedo} onClick={() => store.redo(historyTarget, doc.id)}><Redo2 className={icon} strokeWidth={1.5} /></IconButton>
+      </>}
     </div>
 
     {focusedContext?.kind !== 'empty' && <div className="ws-capsule ws-capsule-center workspace-glass"
@@ -333,26 +358,17 @@ export function TopBar({ zoom, onZoomChange, onFit, onOpen, onSettings, onCloudA
 
     <div className="ws-capsule ws-capsule-right ink-topbar-actions workspace-glass"
       data-lg-proximity-target="true">
-      {runtimeAdapter.platform !== 'tauri' && window.location.pathname.startsWith('/w/') &&
-        <LiquidPillButton size="sm" onClick={() => { window.location.href = buildDesktopDeepLinkUrl(window.location.href); }}>在桌面端打开</LiquidPillButton>}
-      {onAttachResource && <IconButton label="添加资料" title="向当前工作区添加资料" className="ws-desktop-action" onClick={onAttachResource}>
-        <Plus className={icon} strokeWidth={1.5} />
-      </IconButton>}
-      <IconButton label="时光机" title="时光机 — 历史快照" active={timeMachineOpen} className="ws-desktop-action"
-        onClick={() => setTimeMachineOpen(!timeMachineOpen)}><History className={icon} strokeWidth={1.5} /></IconButton>
       <IconButton label="搜索 (Ctrl+K / Ctrl+F)" onClick={onCommand}><Search className={icon} strokeWidth={1.5} /></IconButton>
-      {!onConvertQuickPdf && <WorkspaceReferencesPopover key={doc.id} doc={doc} />}
       <button type="button" aria-label={shareLabel} title="分享工作区" aria-haspopup="dialog" onClick={() => setShareOpen(true)}
-        className={`${documentPillClass(Boolean(share))} ws-desktop-action ws-share-button`}>
+        className={`${documentPillClass(Boolean(share))} ws-share-button`}>
         <Share2 className="h-3.5 w-3.5 shrink-0" strokeWidth={1.5} />
         {onlineCount > 0 && <span className="collab-live-dot" aria-hidden="true" />}
       </button>
-      <IconButton label="导出" className="ws-compact-action" onClick={onExport}><Download className={icon} strokeWidth={1.5} /></IconButton>
       <div className="ws-system-status"><CollabPresence workspaceId={doc.id} /></div>
       <TransferStatusPill pdfOpenError={pdfOpenError} syncStatus={syncStatus} syncDiagnostic={syncDiagnostic} syncProgress={syncProgress}
         onSync={onSync} onCancelSync={onCancelSync} />
       <div className="ws-system-status ink-topbar-account">{account}</div>
-      <IconButton label="设置" onClick={onSettings} className="ws-compact-action"><Settings className={icon} strokeWidth={1.5} /></IconButton>
+      <IconButton label="设置" onClick={onSettings}><Settings className={icon} strokeWidth={1.5} /></IconButton>
       <Popover label="更多操作" className="ws-more-actions" trigger={<MoreHorizontal className={icon} strokeWidth={1.5} />} align="end" closeOnSelect>
         <div className="grid w-56 max-w-full gap-0.5">
           <div className="ws-compact-system-status">
@@ -364,24 +380,38 @@ export function TopBar({ zoom, onZoomChange, onFit, onOpen, onSettings, onCloudA
           {onCreateCanvas && <MenuRow icon={Plus} label="新建画布" onClick={onCreateCanvas} />}
           {onDeleteQuickPdf && <MenuRow icon={Trash2} label="删除 PDF" onClick={onDeleteQuickPdf} />}
           <MenuRow icon={History} label={timeMachineOpen ? '关闭时光机' : '时光机'} onClick={() => setTimeMachineOpen(!timeMachineOpen)} />
-          <MenuRow icon={Share2} label={shareLabel} onClick={() => setShareOpen(true)}
-            indicator={onlineCount > 0 && <span className="collab-live-dot mr-1.5" aria-hidden="true" />} />
+          {!onConvertQuickPdf && <WorkspaceReferencesPopover key={doc.id} doc={doc} menuRow />}
           {exportAllowed && <MenuRow icon={Download} label="导出" onClick={onExport} />}
           <MenuRow icon={FilePlus2} label="导入 PDF / DOCX / .inkos" onClick={onOpen} />
-          <MenuRow icon={ScanSearch} label="搜索与命令" hint="Ctrl K" onClick={onCommand} />
-          <MenuRow icon={Settings} label="设置" onClick={onSettings} />
-          <RecentDropdown />
+          <div className="ws-more-actions-divider" role="separator" />
+          {showOpenInDesktop && <MenuRow icon={Monitor} label="在桌面端打开" onClick={openInDesktop} />}
           <MenuRow icon={Maximize2} label="禅模式" hint="Tab" onClick={() => setZen(true)} />
+          <RecentDropdown menuRow />
           <MenuRow icon={CircleHelp} label="关于与开源致谢" onClick={onAbout} />
         </div>
       </Popover>
-      <button type="button" onClick={() => setZen(true)} title="禅模式 (Tab)" aria-label="禅模式"
-        className="ws-icon-button ws-compact-action grid h-7 w-7 shrink-0 place-items-center">
-        <Maximize2 className={icon} strokeWidth={1.5} />
-      </button>
     </div>
     <WindowControls className="ws-window-controls workspace-glass" />
     <CollabFollowStatus workspaceId={doc.id} />
+    {desktopFallback && <LiquidSurface tier="control" bucket="lg-refract-pill-sm" className="ws-desktop-fallback-notice" role="status">
+      <span>未检测到素幅桌面端，请确认已安装或复制链接后在桌面端打开。</span>
+      <div className="ws-desktop-fallback-actions">
+        <LiquidPillButton size="sm" onClick={() => {
+          void navigator.clipboard?.writeText(desktopFallback.targetUrl).then(() => setCopiedFallbackUrl(true)).catch(() => undefined);
+        }}>
+          <Copy size={12} strokeWidth={1.6} aria-hidden="true" />
+          {copiedFallbackUrl ? '已复制' : '复制链接'}
+        </LiquidPillButton>
+        <a href={desktopFallback.downloadUrl} target="_blank" rel="noopener noreferrer"
+          className="inline-flex h-7 items-center rounded-full bg-[var(--accent)] px-2.5 text-[11.5px] font-medium text-white no-underline hover:opacity-90">
+          下载桌面端
+        </a>
+        <button type="button" aria-label="关闭桌面端打开提示" onClick={() => setDesktopFallback(null)}
+          className="flex h-6 w-6 items-center justify-center rounded-full text-[var(--ink-text-muted)] hover:bg-[var(--ink-subtle)] hover:text-[var(--ink-text-primary)]">
+          <X size={13} strokeWidth={1.6} />
+        </button>
+      </div>
+    </LiquidSurface>}
     {shareOpen && <ShareWorkspaceModal key={doc.id} workspaceId={doc.id} resourceKind="workspace" unified title={doc.title}
       config={syncEnabled && serverUrl.trim() ? { serverUrl, authToken } : null}
       onClose={() => setShareOpen(false)} onSync={onSyncForShare}
