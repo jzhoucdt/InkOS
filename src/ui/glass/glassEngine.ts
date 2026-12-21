@@ -226,7 +226,8 @@ const scheduleGlassFrame = (callback: FrameRequestCallback): number => typeof re
   : window.setTimeout(() => callback(performance.now()), 16);
 const cancelGlassFrame = (frame: number): void => {
   if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(frame);
-  else window.clearTimeout(frame);
+  else if (typeof window !== 'undefined') window.clearTimeout(frame);
+  else clearTimeout(frame);
 };
 function cacheProximityRects(): void {
   cachedProximityTargets = [...document.querySelectorAll<HTMLElement>('[data-lg-proximity-target], .rpw-root, .compass-root, .ws-capsule')]
@@ -256,7 +257,9 @@ export function clearProximity(): void {
   cancelInteractionFrame();
   const targets = cachedProximityTargets.length
     ? cachedProximityTargets.map(({ element }) => element)
-    : [...document.querySelectorAll<HTMLElement>('.is-proximity-faded')];
+    : typeof document !== 'undefined'
+      ? [...document.querySelectorAll<HTMLElement>('.is-proximity-faded')]
+      : [];
   targets.forEach((element) => element.classList.remove('is-proximity-faded'));
   telemetry.proximityActive = false;
 }
@@ -288,7 +291,7 @@ export function exitMotionLock(): void {
   clearTimeout(motionUnlockTimer);
   motionUnlockTimer = setTimeout(() => {
     motionActive = false;
-    delete document.documentElement.dataset.glassMotion;
+    if (typeof document !== 'undefined') delete document.documentElement.dataset.glassMotion;
     motionUnlockTimer = undefined;
     cancelInteractionFrame();
   }, MOTION_RELEASE_MS);
@@ -325,11 +328,11 @@ export function exitWritingLock(): void {
     telemetry.frameMs = 0;
     lastFrame = 0;
     frameSamples.length = 0;
-    delete document.documentElement.dataset.inkLock;
-    window.removeEventListener('resize', cacheProximityRects);
+    if (typeof document !== 'undefined') delete document.documentElement.dataset.inkLock;
+    if (typeof window !== 'undefined') window.removeEventListener('resize', cacheProximityRects);
     clearProximity();
     cachedProximityTargets = [];
-    computeBlurCoveragePct();
+    if (typeof document !== 'undefined') computeBlurCoveragePct();
     emitTelemetry();
   }, 200);
 }

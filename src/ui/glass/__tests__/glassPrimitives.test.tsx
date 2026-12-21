@@ -372,4 +372,17 @@ describe('Liquid Glass optical primitives', () => {
     expect(document.documentElement.classList.contains('is-kbd-nav')).toBe(false);
     removeGuard();
   });
+
+  it('does not throw when writing and motion lock release timers fire after DOM teardown', () => {
+    vi.useFakeTimers();
+    enterWritingLock();
+    exitWritingLock();
+    vi.stubGlobal('document', undefined);
+    vi.stubGlobal('window', undefined);
+    try {
+      expect(() => vi.advanceTimersByTime(250)).not.toThrow();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });
