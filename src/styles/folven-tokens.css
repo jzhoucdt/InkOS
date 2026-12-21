@@ -22,7 +22,9 @@
   --fv-accent-fill-hover: #27272A;
   --fv-accent-text-on: #FFFFFF;
   --fv-accent-soft: rgba(10, 10, 10, 0.07);
-  --fv-focus-ring: rgba(10, 10, 10, 0.28);
+  --fv-focus-outer: #0A0A0A;
+  --fv-focus-inner: #FFFFFF;
+  --fv-focus-ring: #0A0A0A;
   --fv-ok: #2D7A4F;
   --fv-ok-bg: rgba(45, 122, 79, 0.09);
   --fv-ok-border: rgba(45, 122, 79, 0.32);
@@ -95,7 +97,9 @@
   --fv-accent-fill-hover: #FFFFFF;
   --fv-accent-text-on: #0F1012;
   --fv-accent-soft: rgba(236, 237, 239, 0.12);
-  --fv-focus-ring: rgba(236, 237, 239, 0.36);
+  --fv-focus-outer: #ECEDEF;
+  --fv-focus-inner: #0F1012;
+  --fv-focus-ring: #ECEDEF;
   --fv-ok: #3DAD6B;
   --fv-ok-bg: rgba(61, 173, 107, 0.14);
   --fv-ok-border: rgba(61, 173, 107, 0.38);

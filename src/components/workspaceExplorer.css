@@ -434,7 +434,6 @@
   border-radius: 6px;
   background: var(--lg-well-bg);
   color: var(--ink-text-primary);
-  outline: none;
   user-select: text;
 }
 
@@ -443,7 +442,6 @@
   inset-block: 10px;
   inset-inline-end: -6px;
   width: 10px;
-  outline: none;
   cursor: col-resize;
   touch-action: none;
 }

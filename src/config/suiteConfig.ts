@@ -78,9 +78,9 @@ export function effectiveAccent(mode: 'light' | 'dark', color: string): string {
 }
 
 /** Custom-property names that an accent preset overrides on `document.documentElement`. */
-export const ACCENT_PROPERTIES = ['--accent', '--accent-hover', '--accent-soft', '--accent-ring'] as const;
+export const ACCENT_PROPERTIES = ['--accent', '--accent-hover', '--accent-soft'] as const;
 
-/** Resolves the accent preset to the prototype's four accent tokens, or `null` to keep the stylesheet defaults. */
+/** Resolves the accent preset to the prototype's three accent tokens, or `null` to keep the stylesheet defaults. */
 export function accentTokens(mode: 'light' | 'dark', color: string): Record<(typeof ACCENT_PROPERTIES)[number], string> | null {
   if (!isHexColor(color) || legacyDefaultAccents.includes(color.toUpperCase())) return null;
   const dark = mode === 'dark';
@@ -88,7 +88,6 @@ export function accentTokens(mode: 'light' | 'dark', color: string): Record<(typ
     '--accent': color,
     '--accent-hover': `color-mix(in srgb, ${color} 86%, ${dark ? 'white' : 'black'})`,
     '--accent-soft': `color-mix(in srgb, ${color} ${dark ? 14 : 10}%, transparent)`,
-    '--accent-ring': `color-mix(in srgb, ${color} ${dark ? 34 : 28}%, transparent)`,
   };
 }
 
@@ -129,6 +128,7 @@ export function useAppTheme(followSystemTheme = false): void {
     root.dataset.uiScale = String(uiScalePct);
 
     // Legacy names set by earlier builds.
+    root.style.removeProperty('--accent-ring');
     root.style.removeProperty('--accent-strong');
     root.style.removeProperty('--accent-muted');
     return () => systemTheme?.removeEventListener('change', applyMode);

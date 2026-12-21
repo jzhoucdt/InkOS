@@ -113,7 +113,11 @@
 
 }
 
-html.is-kbd-nav :focus-visible { outline: 2.5px solid var(--accent-ring); outline-offset: 2px; }
+:focus-visible {
+  outline: 2px solid var(--fv-focus-outer);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 2px var(--fv-focus-inner);
+}
 
 .font-display {
   font-family: 'Plus Jakarta Sans Variable', 'Plus Jakarta Sans', Inter, -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei UI', 'Microsoft YaHei', 'Segoe UI', sans-serif;

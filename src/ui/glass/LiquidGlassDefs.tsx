@@ -1,5 +1,5 @@
 import { useEffect } from 'react';
-import { detectDefaultTier, installCursorLight, installGlassMotionListeners, installKeyboardFocusGuard, mountRefractionFilters, setOpticalTier } from './glassEngine';
+import { detectDefaultTier, installCursorLight, installGlassMotionListeners, mountRefractionFilters, setOpticalTier } from './glassEngine';
 
 let mounted = false;
 export function LiquidGlassDefs() {
@@ -9,11 +9,9 @@ export function LiquidGlassDefs() {
       mountRefractionFilters();
       setOpticalTier(detectDefaultTier(), { source: 'default' });
     }
-    const removeKeyboardGuard = installKeyboardFocusGuard();
     const removeCursorLight = installCursorLight();
     const removeMotionListeners = installGlassMotionListeners();
     return () => {
-      removeKeyboardGuard();
       removeCursorLight();
       removeMotionListeners();
       mounted = false;
