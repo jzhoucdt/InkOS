@@ -1,5 +1,6 @@
 import { ArrowUpRight, Camera, Cloud, CloudOff, Download, Maximize, Minimize, MonitorPlay, Pause, Play, Repeat2, RotateCcw, Volume2, VolumeX, X } from 'lucide-react';
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { allowsSingleKeyShortcuts, isShortcutBlocked } from '../canvas/canvasInteraction';
 import { suiteConfig } from '../config/suiteConfig';
 import { buildDesktopDeepLinkUrl } from '../runtime/deepLink';
 import { openExternalUrl } from '../runtime/externalUrl';
@@ -573,10 +574,9 @@ function VideoPlayer({ workspaceId, paneId, resource, readOnly, getCanvasCenter,
         void exitFullscreen();
         return;
       }
-      const target = event.target;
-      const editable = target instanceof HTMLElement && (target.isContentEditable
-        || Boolean(target.closest('input, textarea, select, [contenteditable=""], [contenteditable="true"]')));
-      if (event.key.toLowerCase() !== 'f' || event.ctrlKey || event.metaKey || event.altKey || editable) return;
+      if (event.key.toLowerCase() !== 'f' || event.ctrlKey || event.metaKey || event.altKey
+        || isShortcutBlocked(event)
+        || !allowsSingleKeyShortcuts(useInkStore.getState().workspaceSettings)) return;
       event.preventDefault();
       if (fullscreenRef.current) void exitFullscreen();
       else void enterFullscreen();

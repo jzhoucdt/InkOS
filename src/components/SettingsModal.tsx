@@ -1,6 +1,7 @@
 import { liveQuery } from 'dexie';
 import { Check, Cpu, Database, Info, LogIn, LogOut, Moon, PenLine, RotateCcw, ScanText, Sun, Palette, X } from 'lucide-react';
 import { useEffect, useId, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react';
+import { allowsSingleKeyShortcuts } from '../canvas/canvasInteraction';
 import { PAPER_TONE_PRESETS, paperColors, paperLineColors, resolvePaperBackground, resolvePaperLineColor, resolvePaperTone } from '../canvas/paperRenderer';
 import { clearTileCaches, getTileCacheStats } from '../canvas/tileCache';
 import { DEFAULT_ACCENT, effectiveAccent, suiteConfig } from '../config/suiteConfig';
@@ -326,6 +327,11 @@ function InputSettings({ hudOpen, onToggleHud }: { hudOpen?: boolean; onToggleHu
       <Toggle label="拷贝选区保留纸张背景"
         desc="Ctrl+C 粘贴到外部应用时自动附带当前纸张底色与留白；素幅内部粘贴仍保持透明矢量"
         checked={settings.copyWithPaperBackground !== false} change={(copyWithPaperBackground) => setSettings({ copyWithPaperBackground })} />
+    </Section>
+    <Section title="键盘快捷键">
+      <Toggle label="启用单键快捷键"
+        desc="关闭后将停用 T、=、+、-、0、F 等无修饰键的快捷键，避免语音输入或键盘导航时误触（Ctrl/Cmd 组合键不受影响）"
+        checked={allowsSingleKeyShortcuts(settings)} change={(singleKeyShortcutsEnabled) => setSettings({ singleKeyShortcutsEnabled })} />
     </Section>
     <Section title="压感曲线">
       <Row label="压感预设" desc="γ 小于 1 更轻柔，大于 1 需要更大力度">
@@ -700,7 +706,7 @@ function OcrSettings() {
   </div>;
 }
 const shortcuts = [
-  [['Ctrl', 'K'], '打开搜索与命令'], [['Ctrl', 'F'], '全文搜索'], [['Tab'], '切换禅模式'], [['Esc'], '退出当前模式或取消选择'],
+  [['Ctrl', 'K'], '打开搜索与命令'], [['Ctrl', 'F'], '全文搜索'], [['Ctrl', 'Shift', '\\'], '切换禅模式'], [['Esc'], '退出当前模式或取消选择'],
   [['Space', '拖动'], '平移画布'], [['Ctrl', '滚轮'], '缩放画布或文档'],
   [['Ctrl', 'Z'], '撤销'], [['Ctrl', 'Shift', 'Z'], '重做（也可用 Ctrl + Y）'],
   [['Ctrl', 'C'], '复制选中内容'], [['Ctrl', 'V'], '粘贴内容'], [['Ctrl', 'D'], '复制选区'],
