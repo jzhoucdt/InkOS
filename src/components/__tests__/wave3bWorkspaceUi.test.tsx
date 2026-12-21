@@ -853,7 +853,7 @@ describe('Wave 3B workspace UI', () => {
     const second = new File(['second'], '进阶.pdf');
     const folderDrop = folderTransfer(['精读核心', first], ['第三批', second]);
     await act(() => {
-      mount.querySelector('.ink-app main main')!.dispatchEvent(dragEvent('drop', folderDrop.transfer));
+      mount.querySelector('.ink-app main .lib-fullbleed-stage')!.dispatchEvent(dragEvent('drop', folderDrop.transfer));
       for (const capture of folderDrop.captures) expect(capture).toHaveBeenCalledOnce();
     });
     await waitForSummary('已导入 2 份资料至 2 个文件夹');

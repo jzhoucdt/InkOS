@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 import type { CSSProperties, ReactNode } from 'react';
 import { LiquidSurface } from './LiquidSurface';
+import './liquidModal.css';
 
 export interface LiquidModalProps {
   open: boolean;
@@ -22,22 +23,21 @@ export function LiquidModal({ open, onClose, children, scrim = true, ariaLabel, 
   const scrimStyle: CSSProperties = {
     position: 'fixed', inset: 0, zIndex: 1000, display: 'grid', placeItems: 'center',
     padding: 24, background: scrim ? 'var(--lg-scrim)' : 'transparent',
-    opacity: 1, animation: 'lg-modal-scrim-in 180ms ease both',
+    opacity: 1,
   };
   const panelStyle: CSSProperties = {
     width: 'min(100%, 520px)', maxHeight: 'min(90vh, 760px)', overflow: 'auto',
-    padding: 24, borderRadius: 'var(--r-modal, 22px)', animation: 'lg-modal-panel-in 220ms cubic-bezier(.22,1,.36,1) both',
+    padding: 24, borderRadius: 'var(--r-modal, 22px)',
   };
   return (
-    <div style={scrimStyle} onMouseDown={(event) => { if (scrim && event.target === event.currentTarget) onClose(); }}>
-      <style>{`@keyframes lg-modal-scrim-in { from { opacity: 0; } to { opacity: 1; } } @keyframes lg-modal-panel-in { from { opacity: 0; transform: translateY(8px) scale(.985); } to { opacity: 1; transform: translateY(0) scale(1); } }`}</style>
+    <div className="lg-modal-scrim" style={scrimStyle} onMouseDown={(event) => { if (scrim && event.target === event.currentTarget) onClose(); }}>
       <LiquidSurface
         tier="modal"
         bucket="lg-refract-card"
         role="dialog"
         aria-modal="true"
         aria-label={ariaLabel}
-        className={className}
+        className={className ? `lg-modal-panel ${className}` : 'lg-modal-panel'}
         style={panelStyle}
       >
         {children}

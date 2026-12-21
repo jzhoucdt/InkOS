@@ -13,7 +13,8 @@ import { CloudAccessNoticeBanner } from './components/CloudAccessNoticeBanner';
 import { PdfImportDialog, rememberedPdfMode, savePdfMode, type PdfImportMode } from './components/PdfImportDialog';
 import { DocRefDestinationDialog } from './components/DocRefDestinationDialog';
 import { FloatingPenBox } from './components/FloatingPenBox';
-import { InkMark, LibraryView, type LibraryFilter } from './components/LibraryView';
+import { getLibraryFilterTitle, InkMark, LibraryView, type LibraryFilter } from './components/LibraryView';
+import { announceLiveMessage, LiveAnnouncer } from './components/LiveAnnouncer';
 import { MobileReaderCapture, useMobileReader } from './components/MobileReaderCapture';
 import { PopoutWindowView } from './components/PopoutWindowView';
 import { StudyWorkspaceView } from './components/StudyWorkspaceView';
@@ -42,6 +43,7 @@ import { restoreHandwritingFont } from './runtime/handwritingFont';
 import { deferDuringWritingFreeze, isWritingFrozen } from './runtime/writingFreeze';
 import { subscribeMainPopoutLifecycle } from './runtime/popoutTabs';
 import { useDesktopUpdater } from './runtime/useDesktopUpdater';
+import { useDocumentTitle } from './runtime/useDocumentTitle';
 import { parsePopoutParams } from './runtime/windowManager';
 import { useCollabStore } from './store/collabStore';
 import { findGroup, listAllGroups } from './store/dockLayout';
@@ -242,6 +244,7 @@ function AppWorkspace({ onImport, prepareSource, pptxToast, onDismissPptxToast, 
   const [mobileReader, showDesktop] = useMobileReader();
   const [databaseUpgradeBlocked, setDatabaseUpgradeBlocked] = useState(false);
   const documents = useInkStore((state) => state.documents);
+  const folders = useInkStore((state) => state.folders);
   const settings = useInkStore((state) => state.workspaceSettings);
   const canonicalOriginProbes = useRef(new Set<string>());
   const quotaNotice = useCloudQuotaNotice((state) => state.notice);
@@ -252,6 +255,14 @@ function AppWorkspace({ onImport, prepareSource, pptxToast, onDismissPptxToast, 
   const error = useInkStore((state) => state.persistenceError);
   const { setActiveTarget, status, fitCanvas, getActiveTarget, getCanvasCamera, getCanvasCenter, zoomCanvas, getSelection,
     notify, revealSearchResult } = useCanvasInteraction();
+  const pageTitle = !libraryReady ? null : doc ? doc.title : getLibraryFilterTitle(filter, folders);
+  useDocumentTitle(pageTitle);
+  useEffect(() => {
+    if (status) announceLiveMessage(status, 'polite');
+  }, [status]);
+  useEffect(() => {
+    if (error) announceLiveMessage(`无法保存工作区 · ${error}`, 'assertive');
+  }, [error]);
   const [modal, setModal] = useState<'settings' | 'about' | 'command' | null>(null);
   const [settingsTab, setSettingsTab] = useState<'sync' | undefined>();
   useEffect(() => {
@@ -1375,9 +1386,16 @@ function AppWorkspace({ onImport, prepareSource, pptxToast, onDismissPptxToast, 
 
 export function App({ pathname = typeof window === 'undefined' ? '' : window.location.pathname }: { pathname?: string } = {}) {
   const route = parsePathname(pathname);
-  if (route.kind === 'share') return <PublicShare token={route.token} />;
-  const popout = typeof window !== 'undefined' ? parsePopoutParams(window.location.search) : null;
-  return <AccountSessionBoundary>{popout ? <PopoutWindowView params={popout} /> : <PersonalApp initialPathname={pathname} />}</AccountSessionBoundary>;
+  const content = route.kind === 'share'
+    ? <PublicShare token={route.token} />
+    : (() => {
+      const popout = typeof window !== 'undefined' ? parsePopoutParams(window.location.search) : null;
+      return <AccountSessionBoundary>{popout ? <PopoutWindowView params={popout} /> : <PersonalApp initialPathname={pathname} />}</AccountSessionBoundary>;
+    })();
+  return <>
+    <LiveAnnouncer />
+    {content}
+  </>;
 }
 
 function PublicShare({ token }: { token: string }) {
@@ -1427,8 +1445,8 @@ function AccountSessionBoundary({ children }: { children: ReactNode }) {
       <CloudAuthModal onClose={() => setLogin(false)} onSuccess={() => { setLogin(false); finishAccountLogin(); }} />
     </Suspense>}
   </>;
-  if (!started || guard === 'signing-out') return <main className="ink-launch-overlay" role="status">
-    {guard === 'signing-out' ? '正在退出账号…' : '正在载入本机工作区…'}
+  if (!started || guard === 'signing-out') return <main className="ink-launch-overlay">
+    <span role="status">{guard === 'signing-out' ? '正在退出账号…' : '正在载入本机工作区…'}</span>
   </main>;
   return children;
 }

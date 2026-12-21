@@ -1,0 +1,30 @@
+@keyframes lg-modal-scrim-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes lg-modal-panel-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.lg-modal-scrim {
+  animation: lg-modal-scrim-in 180ms ease both;
+}
+
+.lg-modal-panel {
+  animation: lg-modal-panel-in 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lg-modal-scrim,
+  .lg-modal-panel {
+    animation: none;
+  }
+}

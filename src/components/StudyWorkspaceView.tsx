@@ -1285,6 +1285,7 @@ export const StudyWorkspaceView = memo(function StudyWorkspaceView({ doc: rootDo
         event.stopPropagation();
         void onImportFolders(extractFolderDrop(captured));
       }}>
+      {!guest && <h1 className="sr-only">{doc.title.trim() || '未命名工作区'}</h1>}
       {following && <>
         <div data-testid="follow-border" className="collab-follow-border" aria-hidden="true" style={collabStyle(followColor)} />
         <FollowDockTarget workspaceId={doc.id} peerId={following} workspaceDocIds={workspaceDocIds}
