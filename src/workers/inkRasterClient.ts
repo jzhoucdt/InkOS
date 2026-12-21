@@ -1,4 +1,4 @@
-import { packRasterStrokes, trimRasterCache } from './inkRaster';
+import { maxCachedRasterStrokes, packRasterStrokes, trimRasterCache } from './inkRaster';
 import type { InkRasterMessage, InkRasterRequest, InkRasterResponse, InkRasterTileRequest } from './inkRaster';
 import type { Stroke } from '../types/ink';
 
@@ -39,6 +39,16 @@ function disableWorker(...errors: InkRasterDegradeReason[]): void {
   pending.clear();
 }
 
+function trimSyncedStrokes(): void {
+  if (syncedStrokes.size <= maxCachedRasterStrokes) return;
+  const protectedIds = new Set<string>();
+  for (const operation of pending.values()) {
+    if (typeof operation === 'function') continue;
+    for (const stroke of operation.request.strokes) protectedIds.add(stroke.id);
+  }
+  trimRasterCache(syncedStrokes, protectedIds);
+}
+
 function capabilityErrors(): InkRasterDegradeReason[] {
   const errors: InkRasterDegradeReason[] = [];
   if (typeof Worker !== 'function') errors.push('worker-unavailable');
@@ -67,11 +77,10 @@ function getWorker(): Worker | null {
         const operation = pending.get(data.id);
         if (!operation || typeof operation === 'function') return;
         pending.delete(data.id);
-        if (operation.request.strokes.some((stroke) => syncedStrokes.get(stroke.id) !== stroke)) {
+        if (operation.request.strokes.some((stroke) => syncedStrokes.get(stroke.id) !== stroke) ||
+          operation.attempts >= 2 || !data.strokeIds?.length) {
           operation.resolve(undefined);
-        } else if (operation.attempts >= 2 || !data.strokeIds?.length) {
-          operation.resolve(undefined);
-          disableWorker('rasterization-failed');
+          trimSyncedStrokes();
         } else {
           operation.attempts++;
           sendIncremental(operation, new Set(data.strokeIds));
@@ -98,6 +107,7 @@ function getWorker(): Worker | null {
         }
       }
       else data.bitmap.close();
+      trimSyncedStrokes();
     };
     worker.onerror = (event) => {
       event.preventDefault();
@@ -160,7 +170,7 @@ function sendIncremental(operation: PendingIncremental, missing?: ReadonlySet<st
     syncedStrokes.delete(stroke.id);
     syncedStrokes.set(stroke.id, stroke);
   }
-  trimRasterCache(syncedStrokes);
+  trimSyncedStrokes();
   try {
     const delta = changed.length ? packRasterStrokes(changed) : undefined;
     worker.postMessage({ kind: 'render', id, tile, strokeIds, delta } satisfies InkRasterMessage,
