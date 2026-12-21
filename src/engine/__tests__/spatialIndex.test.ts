@@ -1,6 +1,9 @@
-import { describe, expect, it } from 'vitest';
+import RBush from 'rbush';
+import { describe, expect, it, vi } from 'vitest';
 import type { Stroke, StrokePoint } from '../../types/ink';
-import { computePointsBBox, sliceStrokeByEraser, StrokeSpatialIndex } from '../spatialIndex';
+import {
+  computePointsBBox, createEraserSegmentIndex, sliceStrokeByEraser, sliceStrokeByEraserBatch, StrokeSpatialIndex,
+} from '../spatialIndex';
 
 function point(x: number, y: number, pressure = 0.5, timestamp = 0): StrokePoint {
   return { x, y, pressure, timestamp, tiltX: 0, tiltY: 0 };
@@ -123,5 +126,48 @@ describe('sliceStrokeByEraser', () => {
     expect(points.at(-1)).toMatchObject({ x: 3, y: 0 });
     expect(points.filter(({ x, y }) => x % 10 === 0 && y % 10 === 0).map(({ x, y }) => [x, y]))
       .toEqual([[10, 0], [10, 10], [0, 10], [0, 0]]);
+  });
+
+  it('reuses a single EraserSegmentIndex across strokes with varying effective radii and builds RBush at most once', () => {
+    const longEraser = Array.from({ length: 24 }, (_, index) => ({
+      x: 10 + index * 4,
+      y: index % 2 === 0 ? -8 : 8,
+    }));
+    const loadSpy = vi.spyOn(RBush.prototype, 'load');
+    const batch = createEraserSegmentIndex(longEraser);
+    expect(loadSpy).toHaveBeenCalledTimes(1);
+
+    const candidates = Array.from({ length: 30 }, (_, index) => {
+      const s = stroke(`s-${index}`, [point(0, index * 0.5), point(120, index * 0.5)]);
+      s.brush = { ...s.brush, size: 2 + (index % 5) * 4 };
+      s.bbox = computePointsBBox(s.points, s.brush.size / 2);
+      return s;
+    });
+
+    for (const candidate of candidates) {
+      const effectiveRadius = 5 + candidate.brush.size * 0.25;
+      const batched = sliceStrokeByEraserBatch(candidate, batch, effectiveRadius);
+      const direct = sliceStrokeByEraser(candidate, longEraser, effectiveRadius);
+      expect(batched.map((f) => f.points)).toEqual(direct.map((f) => f.points));
+    }
+    // 1 load for the hoisted batch + 30 loads from the direct reference calls (none from sliceStrokeByEraserBatch)
+    expect(loadSpy).toHaveBeenCalledTimes(1 + candidates.length);
+    loadSpy.mockRestore();
+  });
+
+  it('handles short eraser batches without allocating RBush and matches sliceStrokeByEraser for dots and polylines', () => {
+    const shortEraser = [{ x: 25, y: -10 }, { x: 25, y: 10 }, { x: 75, y: 10 }, { x: 75, y: -10 }];
+    const loadSpy = vi.spyOn(RBush.prototype, 'load');
+    const batch = createEraserSegmentIndex(shortEraser);
+    expect(batch.tree).toBeNull();
+    expect(loadSpy).not.toHaveBeenCalled();
+
+    const fragments = sliceStrokeByEraserBatch(original, batch, 5);
+    expect(fragments.map(xBounds)).toEqual([[0, 20], [30, 70], [80, 100]]);
+    expect(sliceStrokeByEraserBatch(stroke('dot-hit', [point(25, 0)]), batch, 2)).toEqual([]);
+    const missedDot = stroke('dot-miss', [point(50, 0)]);
+    expect(sliceStrokeByEraserBatch(missedDot, batch, 2)).toEqual([missedDot]);
+    expect(loadSpy).not.toHaveBeenCalled();
+    loadSpy.mockRestore();
   });
 });

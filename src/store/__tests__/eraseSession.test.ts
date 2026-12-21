@@ -1,10 +1,10 @@
 import 'fake-indexeddb/auto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { inkDb } from '../../db/inkDb';
-import { computePointsBBox } from '../../engine/spatialIndex';
+import { computePointsBBox, StrokeSpatialIndex } from '../../engine/spatialIndex';
 import type { CanvasImage, MarkdownNote, PdfClipCard, Stroke, StrokePoint } from '../../types/ink';
 import { newDocument } from '../library';
-import { strokesWithErasePreview, useInkStore, type ErasePreviewChange } from '../useInkStore';
+import { applyChanges, strokesWithErasePreview, useInkStore, type ErasePreviewChange } from '../useInkStore';
 
 const target = 'pdf-page:erase-test:1';
 const otherPage = 'pdf-page:erase-test:2';
@@ -333,5 +333,164 @@ describe('live stroke erase sessions', () => {
     expect(readLiveStrokes()).toEqual([first, second]);
     expect(state().undoByTarget[target]).toBeUndefined();
     unsubscribe();
+  });
+
+  it('reuses cached target StrokeSpatialIndex with zero full rebuilds across repeated erase sessions, commits, adds, undo, and redo', () => {
+    const initial = Array.from({ length: 200 }, (_, index) => line(`s-${index}`, index * 15));
+    useInkStore.setState({ strokesByTarget: { [target]: initial } });
+
+    const loadSpy = vi.spyOn(StrokeSpatialIndex.prototype, 'load');
+    const { beginEraseSession, applyLiveErase, commitEraseSession, cancelEraseSession, addStroke, undo, redo } = state();
+
+    // First session builds the target index once.
+    beginEraseSession(target);
+    expect(loadSpy).toHaveBeenCalledTimes(1);
+    cancelEraseSession(target);
+
+    // Second session on unchanged source reuses the cached index with zero rebuilds.
+    beginEraseSession(target);
+    expect(loadSpy).toHaveBeenCalledTimes(1);
+    applyLiveErase(target, [{ x: 50, y: 0 }], 5, 'partial');
+    commitEraseSession(target);
+
+    // Third session after commit skips rebuild and hits newly committed fragments, not removed original.
+    beginEraseSession(target);
+    expect(loadSpy).toHaveBeenCalledTimes(1);
+    applyLiveErase(target, [{ x: 10, y: 0 }], 5, 'stroke');
+    const afterFragmentErase = readLiveStrokes();
+    expect(afterFragmentErase.filter((s) => s.points[0].y === 0)).toHaveLength(1);
+    commitEraseSession(target);
+
+    // Incremental addStroke, undo, and redo also sync incrementally with zero full rebuilds.
+    const added = line('added-after', -40);
+    addStroke(added);
+    beginEraseSession(target);
+    expect(loadSpy).toHaveBeenCalledTimes(1);
+    applyLiveErase(target, [{ x: 50, y: -40 }], 5, 'stroke');
+    expect(readLiveStrokes()).not.toContain(added);
+    cancelEraseSession(target);
+
+    undo(target);
+    beginEraseSession(target);
+    expect(loadSpy).toHaveBeenCalledTimes(1);
+    cancelEraseSession(target);
+
+    redo(target);
+    beginEraseSession(target);
+    expect(loadSpy).toHaveBeenCalledTimes(1);
+    applyLiveErase(target, [{ x: 50, y: -40 }], 5, 'stroke');
+    expect(readLiveStrokes()).not.toContain(added);
+    cancelEraseSession(target);
+  });
+
+  it('reverts temporary preview fragments on cancelEraseSession so the next session hits restored originals with no ghost hits', () => {
+    const first = line('first', 0);
+    useInkStore.setState({ strokesByTarget: { [target]: [first] } });
+    const { beginEraseSession, applyLiveErase, cancelEraseSession, commitEraseSession } = state();
+
+    // Cut the middle of `first` into [0..44] and [56..100], then cancel.
+    beginEraseSession(target);
+    applyLiveErase(target, [{ x: 50, y: 0 }], 5, 'partial');
+    expect(readLiveStrokes()).toHaveLength(2);
+    cancelEraseSession(target);
+    expect(readStrokes()).toEqual([first]);
+
+    // A new session erasing at x=50 (the gap of the canceled preview) must hit the restored original stroke.
+    beginEraseSession(target);
+    applyLiveErase(target, [{ x: 50, y: 0 }], 4, 'stroke');
+    expect(readLiveStrokes()).toEqual([]);
+    commitEraseSession(target);
+    expect(readStrokes()).toEqual([]);
+  });
+
+  it('clears cached target spatial indexes on evictWorkspaceFromMemory and clearAccountWorkspaceMemory', async () => {
+    const doc = newDocument('pdf', 'Evict test', 'evict-doc');
+    const evictTarget = `pdf-page:${doc.id}:1` as const;
+    const strokeOnEvict = { ...line('evict-stroke', 0), targetId: evictTarget };
+    useInkStore.setState({
+      documents: [doc],
+      hydratedWorkspaceIds: [doc.id],
+      strokesByTarget: { [evictTarget]: [strokeOnEvict] },
+    });
+
+    const loadSpy = vi.spyOn(StrokeSpatialIndex.prototype, 'load');
+    const { beginEraseSession, cancelEraseSession, evictWorkspaceFromMemory, clearAccountWorkspaceMemory } = state();
+
+    beginEraseSession(evictTarget);
+    cancelEraseSession(evictTarget);
+    expect(loadSpy).toHaveBeenCalledTimes(1);
+
+    // Evicting the workspace removes its cached target index.
+    await evictWorkspaceFromMemory(doc.id, { deleted: true });
+    useInkStore.setState({ strokesByTarget: { [evictTarget]: [strokeOnEvict] } });
+    beginEraseSession(evictTarget);
+    cancelEraseSession(evictTarget);
+    expect(loadSpy).toHaveBeenCalledTimes(2);
+
+    // Clearing account workspace memory clears all cached target indexes.
+    clearAccountWorkspaceMemory();
+    useInkStore.setState({ strokesByTarget: { [evictTarget]: [strokeOnEvict] } });
+    beginEraseSession(evictTarget);
+    cancelEraseSession(evictTarget);
+    expect(loadSpy).toHaveBeenCalledTimes(3);
+  });
+
+  it('produces identical output from linear applyChanges compared to splice across erase, insert, undo, redo, and edge cases', () => {
+    function referenceSplice<T extends { id: string }>(
+      items: T[] | undefined,
+      removed: { entity: T; index: number }[],
+      inserted: { entity: T; index: number }[],
+    ): T[] {
+      const replacedIds = new Set([...removed, ...inserted].map(({ entity }) => entity.id));
+      const next = (items ?? []).filter(({ id }) => !replacedIds.has(id));
+      for (const { entity, index } of inserted) next.splice(index, 0, entity);
+      return next;
+    }
+
+    type Item = { id: string; v: number };
+    const mk = (id: string, v = 0): Item => ({ id, v });
+    const base = Array.from({ length: 10 }, (_, i) => mk(`i-${i}`, i));
+
+    const cases: { items: Item[] | undefined; removed: { entity: Item; index: number }[]; inserted: { entity: Item; index: number }[] }[] = [
+      { items: undefined, removed: [], inserted: [{ entity: mk('a'), index: 0 }] },
+      { items: base, removed: [{ entity: base[2], index: 2 }, { entity: base[5], index: 5 }], inserted: [] },
+      {
+        items: base,
+        removed: [{ entity: base[1], index: 1 }, { entity: base[4], index: 4 }, { entity: base[9], index: 9 }],
+        inserted: [
+          { entity: mk('f1a'), index: 1 }, { entity: mk('f1b'), index: 2 },
+          { entity: mk('f4a'), index: 5 }, { entity: mk('f9a'), index: 10 }, { entity: mk('f9b'), index: 11 },
+        ],
+      },
+      // Appends past end
+      { items: base, removed: [], inserted: [{ entity: mk('end1'), index: 50 }, { entity: mk('end2'), index: 100 }] },
+      // Duplicate indices (fallback path)
+      { items: base, removed: [], inserted: [{ entity: mk('dup1'), index: 2 }, { entity: mk('dup2'), index: 2 }] },
+      // Out-of-order indices (fallback path)
+      { items: base, removed: [{ entity: base[3], index: 3 }], inserted: [{ entity: mk('o1'), index: 6 }, { entity: mk('o2'), index: 1 }] },
+    ];
+
+    for (const c of cases) {
+      expect(applyChanges(c.items, c.removed, c.inserted)).toEqual(referenceSplice(c.items, c.removed, c.inserted));
+    }
+
+    // Large monotonic erase + undo round-trip parity (S=2000, K=500)
+    const large = Array.from({ length: 2000 }, (_, i) => mk(`s-${i}`, i));
+    const removed: { entity: Item; index: number }[] = [];
+    const inserted: { entity: Item; index: number }[] = [];
+    let next = 0;
+    for (let i = 0; i < large.length; i += 1) {
+      if (i % 8 === 0) {
+        removed.push({ entity: large[i], index: i });
+        inserted.push({ entity: mk(`frag-a-${i}`), index: next++ });
+        inserted.push({ entity: mk(`frag-b-${i}`), index: next++ });
+      } else {
+        next += 1;
+      }
+    }
+    const forward = applyChanges(large, removed, inserted);
+    expect(forward).toEqual(referenceSplice(large, removed, inserted));
+    const undone = applyChanges(forward, inserted, removed);
+    expect(undone).toEqual(large);
   });
 });
