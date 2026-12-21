@@ -8,6 +8,7 @@ import type { WorkspaceTransfer } from '../store/workspaceTransfer';
 import { documentIdForTarget } from '../sync/syncClient';
 import type { InkDocument, InkSelection, LayerMeta, PaperConfig, SpatialAnchor, SpatialLink } from '../types/ink';
 import { sha256Bytes } from '../utils/folderDropImport';
+import { sha256Hex } from '../utils/sha256';
 
 export interface InkOSBackup {
   document: InkDocument;
@@ -248,8 +249,7 @@ export async function readInkOSPackage(input: Blob | ArrayBuffer | Uint8Array): 
     const source = zip.file(`source/${document.sourceSha256}.${document.kind}`);
     if (!source) throw new Error('备份缺少原始文档文件');
     sourceBytes = await source.async('uint8array') as Uint8Array<ArrayBuffer>;
-    const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', sourceBytes));
-    if (Array.from(hash, (byte) => byte.toString(16).padStart(2, '0')).join('') !== document.sourceSha256) {
+    if (await sha256Hex(sourceBytes) !== document.sourceSha256) {
       throw new Error('备份中的原始文档校验失败');
     }
   }

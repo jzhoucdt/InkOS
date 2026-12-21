@@ -21,7 +21,31 @@ const discardTags = new Set(['SCRIPT', 'STYLE', 'IFRAME', 'OBJECT', 'EMBED', 'SV
 const rasterType = /^image\/(?:png|jpe?g|gif|webp|bmp)$/i;
 const rasterUrl = /^data:image\/(?:png|jpe?g|gif|webp|bmp);base64,[A-Za-z0-9+/=\s]+$/i;
 const pageBreakClass = 'ink-docx-break';
-const segmenter = new Intl.Segmenter(undefined, { granularity: 'word' });
+let wordSegmenter: Intl.Segmenter | null | undefined;
+
+function getWordSegmenter(): Intl.Segmenter | null {
+  if (typeof Intl === 'undefined' || typeof Intl.Segmenter !== 'function') return null;
+  if (wordSegmenter === undefined) {
+    try {
+      wordSegmenter = new Intl.Segmenter(undefined, { granularity: 'word' });
+    } catch {
+      wordSegmenter = null;
+    }
+  }
+  return wordSegmenter;
+}
+
+function segmentWords(text: string): Array<{ index: number; segment: string }> {
+  const segmenter = getWordSegmenter();
+  if (segmenter) return [...segmenter.segment(text)];
+  const segments: Array<{ index: number; segment: string }> = [];
+  const pattern = /\s+|\S+/g;
+  let match: RegExpExecArray | null;
+  while ((match = pattern.exec(text)) !== null) {
+    segments.push({ index: match.index, segment: match[0] });
+  }
+  return segments;
+}
 
 function safeAttribute(element: Element, attribute: Attr): boolean {
   const { name, value } = attribute;
@@ -116,7 +140,7 @@ function flowBreakpoints(block: HTMLElement): Breakpoint[] {
   const walker = document.createTreeWalker(block, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT);
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
     if (node instanceof Text) {
-      for (const { index, segment } of segmenter.segment(node.data)) {
+      for (const { index, segment } of segmentWords(node.data)) {
         // A long unbroken run still wraps in the page and needs possible split points.
         for (let offset = 64; offset < segment.length; offset += 64) {
           if (!/[\uDC00-\uDFFF]/u.test(segment[offset])) candidates.push({ node, offset: index + offset });

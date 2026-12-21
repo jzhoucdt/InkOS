@@ -59,18 +59,37 @@ function destroyInstance(instance?: CaptchaInstance) {
   try { instance?.destroy?.(); } catch { /* The SDK may have torn down the popup. */ }
 }
 
+function isDialogOpen(dialog: HTMLDialogElement): boolean {
+  return Boolean(dialog.open || dialog.hasAttribute('open'));
+}
+
+function closeDialog(dialog: HTMLDialogElement) {
+  if (typeof dialog.close === 'function') dialog.close();
+  else dialog.removeAttribute('open');
+}
+
+function showDialog(dialog: HTMLDialogElement) {
+  if (typeof dialog.show === 'function') dialog.show();
+  else dialog.setAttribute('open', '');
+}
+
+function showModalDialog(dialog: HTMLDialogElement) {
+  if (typeof dialog.showModal === 'function') dialog.showModal();
+  else dialog.setAttribute('open', '');
+}
+
 function suspendDialog(dialog: HTMLDialogElement | null) {
-  if (!dialog?.open) return () => undefined;
+  if (!dialog || !isDialogOpen(dialog)) return () => undefined;
   const activeElement = document.activeElement;
   // The SDK mounts its popup in the document body, outside the native dialog's top layer.
-  dialog.close();
+  closeDialog(dialog);
   dialog.dataset.cloudCaptcha = '';
-  dialog.show();
+  showDialog(dialog);
   return () => {
     delete dialog.dataset.cloudCaptcha;
-    if (!dialog.isConnected || !dialog.open) return;
-    dialog.close();
-    dialog.showModal();
+    if (!dialog.isConnected || !isDialogOpen(dialog)) return;
+    closeDialog(dialog);
+    showModalDialog(dialog);
     if (activeElement instanceof HTMLElement && dialog.contains(activeElement)) activeElement.focus();
   };
 }

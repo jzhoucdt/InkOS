@@ -119,6 +119,7 @@ export function ImageWorkspace({ workspaceId, paneId, resource, readOnly, getCan
       setViewport({ width, height });
     };
     measure();
+    if (typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver(measure);
     observer.observe(node);
     return () => observer.disconnect();

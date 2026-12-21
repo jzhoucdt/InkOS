@@ -33,6 +33,7 @@ import {
 } from './syncClient';
 import { compactPendingSyncOps, putCoalescedSyncOps, readLatestPendingSyncOps } from './pendingSyncOps';
 import { registerLocalDevice, updateDeviceRecord } from './deviceSyncState';
+import { sha256Hex } from '../utils/sha256';
 import { stripSyncOperationLegacyPayload } from './legacySyncPayload';
 import { WorkspacePullPreview } from './workspaceSyncUiState';
 import { blockedSyncDocumentIds, cleanDocumentForSync, cloudDocumentSources, hasLocalCoverSources, isBlobUploadBlocked,
@@ -150,9 +151,8 @@ function sourceHash(value: unknown): string | undefined {
   return typeof hash === 'string' && blobKeyPattern.test(hash) ? hash : undefined;
 }
 
-async function sha256(bytes: ArrayBuffer): Promise<string> {
-  const hash = await crypto.subtle.digest('SHA-256', bytes);
-  return Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, '0')).join('');
+function sha256(bytes: ArrayBuffer): Promise<string> {
+  return sha256Hex(bytes);
 }
 
 function scopeFor(config: SyncConfig): Promise<string> {
