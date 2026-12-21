@@ -5,6 +5,9 @@ import { App } from './App';
 import { LiquidGlassDefs } from './ui/glass/LiquidGlassDefs';
 import { GlassLabPage } from './ui/glass/GlassLabPage';
 import { installDesktopDiagnostics } from './runtime/desktopDiagnostics';
+import { initializeI18n } from './i18n';
+
+initializeI18n();
 
 const root = document.getElementById('root');
 

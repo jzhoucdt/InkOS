@@ -1,4 +1,5 @@
 import { inkDb } from '../db/inkDb';
+import { t } from '../i18n';
 import { createSyncClient, SyncHttpError, type SyncConfig } from '../sync/syncClient';
 import { configuredCloudSync } from '../sync/workspaceCloudState';
 import { cancelTrashWorkspaceTransfers, deleteForever, flushLibrary } from './library';
@@ -9,7 +10,7 @@ export const TRASH_RETENTION_MS = TRASH_RETENTION_DAYS * 86_400_000;
 export function getTrashCountdown(trashedAt: number, now = Date.now()) {
   const remainingDays = Math.max(0, Math.ceil((trashedAt + TRASH_RETENTION_MS - now) / 86_400_000));
   return { remainingDays, expired: now - trashedAt >= TRASH_RETENTION_MS, urgent: remainingDays <= 3,
-    label: remainingDays <= 0 ? '今日自动永久清理' : `${remainingDays} 天后自动永久清理` };
+    label: remainingDays <= 0 ? t('trash.purgeToday') : t('trash.purgeDays', { days: remainingDays }) };
 }
 
 export async function purgeTrashWorkspaces(workspaceIds: string[], config?: SyncConfig, all = false): Promise<void> {

@@ -4,6 +4,7 @@ import type { AliyunCaptchaConfig } from '../auth/useAliyunCaptcha';
 import type { SuiteExtensionConfig } from '../config/suiteConfig';
 import { isTauriLocalOrigin, remoteHttpServerUrl } from '../config/tauriOrigin';
 import { revokeAccountSession } from '../db/accountSessionGuard';
+import { isLanguagePreference, normalizeLanguageHint, useI18nStore, type LanguagePreference } from '../i18n';
 import { deferDuringWritingFreeze, isWritingFrozen } from '../runtime/writingFreeze';
 import { useInkStore } from '../store/useInkStore';
 import { isMissingSyncEndpoint, normalizeSyncUrl, SyncHttpError, type AuthSession } from './syncClient';
@@ -18,6 +19,8 @@ export interface SuiteProfile {
   lightAccentColor?: string;
   darkAccentColor?: string;
   themeMode?: 'light' | 'dark' | 'system';
+  language?: LanguagePreference;
+  languageUpdatedAt?: number | null;
 }
 
 function safeAvatar(value: unknown, base?: string): string | undefined {
@@ -43,9 +46,16 @@ export function parseSuiteProfile(value: unknown, base?: string): SuiteProfile |
   const data = fields(outer.data);
   const user = fields(data.user ?? outer.user);
   const record = { ...outer, ...data, ...user, ...fields(user.profile), ...fields(data.profile ?? outer.profile) };
+  const prefs = { ...fields(record.preferences), ...fields(record.prefs_json), ...fields(user.preferences), ...fields(user.prefs_json) };
   const string = (entry: unknown) => typeof entry === 'string' ? entry.trim() || undefined : undefined;
   const color = (entry: unknown) => typeof entry === 'string' && /^#[0-9a-f]{6}$/i.test(entry) ? entry : undefined;
   const themeMode = record.themeMode;
+  const rawLanguage = record.language ?? prefs.language;
+  const language = isLanguagePreference(rawLanguage) ? rawLanguage : normalizeLanguageHint(rawLanguage);
+  const rawLangUpdatedAt = record.languageUpdatedAt ?? record.language_updated_at ?? prefs.languageUpdatedAt ?? prefs.language_updated_at;
+  const parsedLangUpdatedAt = typeof rawLangUpdatedAt === 'number' ? rawLangUpdatedAt
+    : typeof rawLangUpdatedAt === 'string' ? Date.parse(rawLangUpdatedAt) : NaN;
+  const languageUpdatedAt = Number.isFinite(parsedLangUpdatedAt) ? parsedLangUpdatedAt : null;
   const avatar = [record.avatarUrl, record.avatar_url, record.avatar].find((value) => value !== undefined);
   const avatarUrl = safeAvatar(string(avatar), base);
   const removeAvatar = avatar === null || (typeof avatar === 'string' && !avatar.trim());
@@ -56,6 +66,7 @@ export function parseSuiteProfile(value: unknown, base?: string): SuiteProfile |
     ...(avatarUrl || removeAvatar ? { avatarUrl } : {}), accentColor: color(record.accentColor),
     lightAccentColor: color(record.lightAccentColor), darkAccentColor: color(record.darkAccentColor),
     themeMode: themeMode === 'light' || themeMode === 'dark' || themeMode === 'system' ? themeMode : undefined,
+    ...(language ? { language, languageUpdatedAt } : {}),
   };
 }
 
@@ -154,6 +165,18 @@ function publish(profile: SuiteProfile | undefined): void {
   for (const listener of listeners) listener();
 }
 
+function applyProfileLanguage(profile: SuiteProfile): void {
+  if (!profile.language) return;
+  const scope = profile.accountId ?? activeSession?.accountId ?? activeSession?.serverUrl;
+  if (!scope) return;
+  const i18n = useI18nStore.getState();
+  i18n.selectScope(scope);
+  useI18nStore.getState().acceptCloudLanguage(scope, {
+    preference: profile.language,
+    updatedAt: profile.languageUpdatedAt ?? null,
+  });
+}
+
 function applyProfileTheme(config: SuiteExtensionConfig, profile: SuiteProfile): void {
   if (!config.sso?.themeSyncEnabled) return;
   const { themeMode, accentColor, lightAccentColor, darkAccentColor } = profile;
@@ -190,6 +213,7 @@ export function applyVerifiedAccount(account: { accountId: string }, token: stri
 export function clearActiveSuiteProfile(): void {
   resetRefresh();
   activeSession = undefined;
+  useI18nStore.getState().selectScope(null);
   publish(undefined);
 }
 
@@ -206,7 +230,10 @@ export function refreshActiveSuiteProfile(config: SuiteExtensionConfig, token?: 
   }
   const source = JSON.stringify([config.sso.endpoint, config.sso.profilePath, config.cloud?.defaultServerUrl]);
   if (lastAttempt && lastAttempt.source !== source) resetRefresh();
-  if (activeProfile) applyProfileTheme(config, activeProfile);
+  if (activeProfile) {
+    applyProfileTheme(config, activeProfile);
+    applyProfileLanguage(activeProfile);
+  }
   if (currentRequest) return currentRequest.promise;
   const startedAt = Date.now();
   if (lastAttempt && startedAt - lastAttempt.startedAt < profileCooldownMs) return Promise.resolve();
@@ -221,7 +248,10 @@ export function refreshActiveSuiteProfile(config: SuiteExtensionConfig, token?: 
     const { avatarUrl, ...details } = profile;
     remoteProfile = details;
     publish(mergeProfiles(activeProfile, profile, { accountId: verifiedId }));
-    if (activeProfile) applyProfileTheme(config, activeProfile);
+    if (activeProfile) {
+      applyProfileTheme(config, activeProfile);
+      applyProfileLanguage(activeProfile);
+    }
   }).catch((error: unknown) => {
     if (!controller.signal.aborted) revokeAccountSession(error, { authToken: token, accountId });
   }).finally(() => {

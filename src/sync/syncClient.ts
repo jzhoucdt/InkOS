@@ -1,3 +1,4 @@
+import type { LanguagePreference } from '../i18n/types';
 import type {
   CanvasImage, CanvasPageFrame, CanvasTargetId, DocRefCard, Folder, InkDocument, MarkdownNote, PdfClipCard, RemoteSessionState,
   SnapshotKind, SnapshotSummary, SpatialLink, Stroke, ToolSet, WorkspaceSnapshotPayload,
@@ -107,6 +108,8 @@ export function isCloudQuotaError(error: unknown): error is CloudQuotaError {
 export interface AccountPreferences {
   inkos_startup_behavior?: 'restore_last' | 'always_bookshelf';
   inkos_default_sync_mode?: 'cloud' | 'local';
+  language?: LanguagePreference;
+  language_updated_at?: string;
 }
 
 export interface StorageWorkspaceItem {

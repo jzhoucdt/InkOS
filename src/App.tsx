@@ -22,6 +22,8 @@ import { TopBar } from './components/TopBar';
 import { VersionUpdateBanner } from './components/VersionUpdateBanner';
 import { bindWorkspaceSidebarShortcut, hasWorkspaceFileDrag } from './components/WorkspaceExplorer';
 import { suiteConfig, useAppTheme } from './config/suiteConfig';
+import { t as translate, useI18n, useI18nStore } from './i18n';
+import { startLanguageSync } from './i18n/languageSync';
 import { boardTarget, CanvasInteractionProvider, isEditing, useCanvasInteraction } from './canvas/canvasInteraction';
 import { installGlobalWheelRouter } from './canvas/wheelRouter';
 import { inkDb } from './db/inkDb';
@@ -1381,8 +1383,9 @@ export function App({ pathname = typeof window === 'undefined' ? '' : window.loc
 }
 
 function PublicShare({ token }: { token: string }) {
+  const { t } = useI18n();
   useAppTheme();
-  return <Suspense fallback={<p role="status">正在载入协作房间…</p>}>
+  return <Suspense fallback={<p role="status">{t('app.loadingCollab')}</p>}>
     <SharedWorkspaceView token={token}
       onOpenWorkspace={(workspaceId) => window.location.assign(routeToPathname({ kind: 'workspace', workspaceId }))} />
     <IdbQuotaToast />
@@ -1390,13 +1393,15 @@ function PublicShare({ token }: { token: string }) {
 }
 
 function IdbQuotaToast() {
+  const { t } = useI18n();
   const message = useIdbQuotaNotice((state) => state.message);
   return message ? <LiquidSurface tier="control" className="ink-workspace-status" role="status">
-    <span>{message}</span><LiquidPillButton size="sm" onClick={useIdbQuotaNotice.getState().dismiss}>关闭</LiquidPillButton>
+    <span>{message}</span><LiquidPillButton size="sm" onClick={useIdbQuotaNotice.getState().dismiss}>{t('app.close')}</LiquidPillButton>
   </LiquidSurface> : null;
 }
 
 function AccountSessionBoundary({ children }: { children: ReactNode }) {
+  const { t } = useI18n();
   useAppTheme();
   const guard = useSyncExternalStore(subscribeAccountGuard, getAccountGuardState, getAccountGuardState);
   const [started, setStarted] = useState(() => !accountSessionGuardNeedsRestore());
@@ -1411,14 +1416,14 @@ function AccountSessionBoundary({ children }: { children: ReactNode }) {
       await abortAccountWorkspaceSync();
     });
     void restoreAccountSessionGuard().catch(() => {
-      if (active) setProblem('无法清除本机账号缓存，请重试。');
+      if (active) setProblem(translate('app.clearCacheError'));
     }).finally(() => { if (active) setStarted(true); });
     return () => { active = false; unsubscribe(); stopErrors(); unregisterSync(); };
   }, []);
 
   const showLogin = () => {
     void restoreAccountSessionGuard().then(() => { setProblem(''); setLogin(true); })
-      .catch(() => setProblem('无法清除本机账号缓存，请重试。'));
+      .catch(() => setProblem(translate('app.clearCacheError')));
   };
   if (guard === 'revoked' || problem) return <>
     <SessionRevokedGate onLogin={showLogin} />
@@ -1428,18 +1433,31 @@ function AccountSessionBoundary({ children }: { children: ReactNode }) {
     </Suspense>}
   </>;
   if (!started || guard === 'signing-out') return <main className="ink-launch-overlay" role="status">
-    {guard === 'signing-out' ? '正在退出账号…' : '正在载入本机工作区…'}
+    {guard === 'signing-out' ? t('app.signingOut') : t('app.loadingWorkspace')}
   </main>;
   return children;
 }
 
 function PersonalApp({ initialPathname }: { initialPathname: string }) {
+  const { t } = useI18n();
   const navigation = useAppNavigation(initialPathname);
   const [joinOpen, setJoinOpen] = useState(false);
+  const serverUrl = useInkStore((state) => state.workspaceSettings.serverUrl);
   const authToken = useInkStore((state) => state.workspaceSettings.authToken);
   const accountId = useInkStore((state) => state.workspaceSettings.accountId);
   const syncEnabled = useInkStore((state) => state.workspaceSettings.syncEnabled);
   useSuiteProfile(suiteConfig, syncEnabled ? authToken || undefined : undefined);
+  useEffect(() => {
+    const trimmedServer = serverUrl.trim();
+    const trimmedToken = authToken.trim();
+    if (!syncEnabled || !trimmedServer || !trimmedToken) {
+      useI18nStore.getState().selectScope(null);
+      return;
+    }
+    const client = createSyncClient({ serverUrl: trimmedServer, authToken: trimmedToken }, { notifyQuota: false, reportAuthErrors: false });
+    const scope = accountId?.trim() || trimmedServer;
+    return startLanguageSync(client, scope);
+  }, [syncEnabled, serverUrl, authToken, accountId]);
   useEffect(installGlobalWheelRouter, []);
   useEffect(subscribeMainPopoutLifecycle, []);
   useEffect(subscribeMultiWindowPersistence, []);
@@ -1504,29 +1522,29 @@ function PersonalApp({ initialPathname }: { initialPathname: string }) {
       if (!options && source.sourceType === 'pptx' && activeDoc && isTopLevelWorkspace(activeDoc)) await addResourceToWorkspace(activeDoc.id, source);
       else await addSource(source.kind, source.title, source.blob, undefined, source.sourceType, source.originalSourceSha256, options);
     })().catch((error: unknown) => {
-      const message = `无法导入 ${file.name} · ${error instanceof Error ? error.message : String(error)}`;
+      const message = translate('app.importFailed', { name: file.name, reason: error instanceof Error ? error.message : String(error) });
       if (/\.pptx?$/i.test(file.name) && !useInkStore.getState().activeTabId) setPptxToast({ kind: 'error', message });
       else setImportError(message);
     });
   }, [prepareSource]);
-  const collaborationTabs = <div className="ink-collab-tabs" role="tablist" aria-label="协作标签页">
+  const collaborationTabs = <div className="ink-collab-tabs" role="tablist" aria-label={t('app.collabTabsAria')}>
     {navigation.tabs.map((tab) => <div key={tab.id} className={`ink-collab-tab${navigation.activeShare?.id === tab.id ? ' is-active' : ''}`}>
       <button type="button" role="tab" aria-selected={navigation.activeShare?.id === tab.id}
-        onClick={() => { void navigation.navigate({ kind: 'share', token: tab.token }, { serverUrl: tab.serverUrl }); }}>协作 · {tab.token}</button>
-      <button type="button" aria-label={`关闭协作 ${tab.token}`} onClick={() => { void navigation.closeShare(tab.id); }}><X size={13} /></button>
+        onClick={() => { void navigation.navigate({ kind: 'share', token: tab.token }, { serverUrl: tab.serverUrl }); }}>{t('app.collabTab', { token: tab.token })}</button>
+      <button type="button" aria-label={t('app.closeCollab', { token: tab.token })} onClick={() => { void navigation.closeShare(tab.id); }}><X size={13} /></button>
     </div>)}
   </div>;
   return <CanvasInteractionProvider onOpenPdf={importFile}>
     {navigation.activeShare || navigation.switching ? <div className="ink-collab-shell">
       <LiquidSurface tier="control" className="ink-collab-shell-bar">
-        <LiquidPillButton size="sm" onClick={() => navigation.navigateLibrary({ kind: 'all' })}>书架</LiquidPillButton>
+        <LiquidPillButton size="sm" onClick={() => navigation.navigateLibrary({ kind: 'all' })}>{t('app.library')}</LiquidPillButton>
         {navigation.localTabs.map((tab) => <LiquidPillButton size="sm" key={tab.id}
           onClick={() => { void navigation.navigate({ kind: 'workspace', workspaceId: tab.id }); }}>{tab.title}</LiquidPillButton>)}
         {collaborationTabs}
-        <LiquidPillButton size="sm" onClick={() => setJoinOpen(true)}>加入协作</LiquidPillButton>
+        <LiquidPillButton size="sm" onClick={() => setJoinOpen(true)}>{t('app.joinCollab')}</LiquidPillButton>
       </LiquidSurface>
       <div className="ink-collab-shell-content">
-        {navigation.activeShare && <Suspense fallback={<p role="status">正在载入协作房间…</p>}>
+        {navigation.activeShare && <Suspense fallback={<p role="status">{t('app.loadingCollab')}</p>}>
           <SharedWorkspaceView key={navigation.activeShare.id} token={navigation.activeShare.token} serverUrl={navigation.activeShare.serverUrl} embedded
             onOpenWorkspace={(workspaceId) => { void navigation.navigate({ kind: 'workspace', workspaceId }); }} />
         </Suspense>}
@@ -1536,7 +1554,7 @@ function PersonalApp({ initialPathname }: { initialPathname: string }) {
       onJoinLink={navigation.join} collaborationTabs={collaborationTabs} />}
     {joinOpen && <JoinCollabModal onClose={() => setJoinOpen(false)} onJoin={navigation.join} />}
     {navigation.issue && <LiquidSurface tier="control" className="ink-workspace-status" role="alert">
-      <span>{navigation.issue}</span><LiquidPillButton size="sm" onClick={navigation.dismissIssue}>关闭</LiquidPillButton>
+      <span>{navigation.issue}</span><LiquidPillButton size="sm" onClick={navigation.dismissIssue}>{t('app.close')}</LiquidPillButton>
     </LiquidSurface>}
     {importError && <LiquidSurface tier="control" bucket="lg-refract-pill-sm" className="ink-workspace-status" role="alert">
       <button type="button" onClick={() => setImportError('')}>

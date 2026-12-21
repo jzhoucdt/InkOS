@@ -10,6 +10,7 @@ import { createPortal } from 'react-dom';
 import { useCanvasInteraction } from '../canvas/canvasInteraction';
 import { suiteConfig } from '../config/suiteConfig';
 import { inkDb } from '../db/inkDb';
+import { getIntlLocale, t as translate, useI18n, type MessageKey, type ResolvedLocale } from '../i18n';
 import { cacheCoverDataUrl, coverSyncConnection, fetchCoverThumbnail, readLocalCoverThumbnail } from '../services/coverThumbnailSync';
 import { DOC_REF_MIME } from '../store/docRefCards';
 import { useInkStore } from '../store/useInkStore';
@@ -36,7 +37,7 @@ import { DocRefDestinationDialog, insertDocRefOnWorkspaceCanvas } from './DocRef
 import { DocumentBacklinksDialog } from './DocumentBacklinksDialog';
 import { BetaBadge } from './BetaBadge';
 import { FolderImportInput, FolderImportPicker, type ImportFolders } from './FolderImportPicker';
-import { libraryWelcomeCopy, resolveLibrarySidebarStatus, resolveLibraryWelcomeLocale, resolveLibraryWelcomeState } from './libraryWelcomeState';
+import { libraryWelcomeCopy, resolveLibrarySidebarStatus, resolveLibraryWelcomeState } from './libraryWelcomeState';
 import { MarginControl } from './MarginControl';
 import { Popover } from './Popover';
 import { AccountBadge, AppSwitcher, openFolvenAccountSettings } from './SuiteControls';
@@ -51,20 +52,23 @@ export type LibraryFilter =
   | { kind: 'folder' | 'tag'; value: string };
 
 export type LibrarySort = 'recent' | 'updated' | 'created' | 'title';
-const sortOptions = [
-  { value: 'recent', label: '最近打开' }, { value: 'updated', label: '最近修改' },
-  { value: 'created', label: '创建时间' }, { value: 'title', label: '名称' },
+const sortOptionKeys: readonly { value: LibrarySort; labelKey: MessageKey }[] = [
+  { value: 'recent', labelKey: 'library.sort.recent' },
+  { value: 'updated', labelKey: 'library.sort.updated' },
+  { value: 'created', labelKey: 'library.sort.created' },
+  { value: 'title', labelKey: 'library.sort.title' },
+];
+const viewOptionKeys = [
+  { value: 'grid', labelKey: 'library.view.grid', icon: LayoutGrid },
+  { value: 'list', labelKey: 'library.view.list', icon: List },
 ] as const;
-const viewOptions = [
-  { value: 'grid', label: '网格', icon: LayoutGrid }, { value: 'list', label: '列表', icon: List },
+const workspaceFilterKeys = [
+  { id: 'all', labelKey: 'library.filter.all' },
+  { id: 'workspace', labelKey: 'library.filter.workspace' },
+  { id: 'boards', labelKey: 'library.filter.boards' },
+  { id: 'pdf', labelKey: 'library.filter.pdf' },
 ] as const;
-const workspaceFilters = [
-  { id: 'all', label: '全部' },
-  { id: 'workspace', label: '工作区' },
-  { id: 'boards', label: '纯画布' },
-  { id: 'pdf', label: 'PDF' },
-] as const;
-type WorkspaceFilter = typeof workspaceFilters[number]['id'];
+type WorkspaceFilter = typeof workspaceFilterKeys[number]['id'];
 
 function describeWorkspace(doc: InkDocument, children: InkDocument[]) {
   const config = resolveStudyWorkspace(doc, children);
@@ -77,8 +81,11 @@ function describeWorkspace(doc: InkDocument, children: InkDocument[]) {
   const members = [doc, ...children.filter(({ trashedAt }) => trashedAt === null)];
   const reader = standalone ? members.find(({ id }) => id === (sources[0]?.docId ?? sources[0]?.id)) : undefined;
   const hasCover = (member: InkDocument) => !!member.coverDataUrl || isCoverBlobHash(member.coverBlobSha256);
-  const badge = [sources.length && `${sources.length} 资料`, groupCount && `${groupCount} 分组`,
-    canvases.length && `${canvases.length} 画布`].filter(Boolean).join(' · ');
+  const badge = [
+    sources.length && translate('library.card.badgeSources', { count: sources.length }),
+    groupCount && translate('library.card.badgeGroups', { count: groupCount }),
+    canvases.length && translate('library.card.badgeCanvases', { count: canvases.length }),
+  ].filter(Boolean).join(' · ');
   return { category, sources, reader, badge, paneCount: listAllGroups(config.dockRoot).length,
     artboard: canvases[0]?.artboard ?? doc.artboard, relatedDocIds: members.map(({ id }) => id),
     hashes: members.flatMap(({ sourceSha256 }) => sourceSha256 ? [sourceSha256] : []),
@@ -122,48 +129,59 @@ export function recentDocuments(documents: InkDocument[], ids: string[]): InkDoc
     .sort((a, b) => Number(b.pinned) - Number(a.pinned) || positions.get(a.id)! - positions.get(b.id)!);
 }
 
-export function sortDocuments(documents: InkDocument[], sort: LibrarySort): InkDocument[] {
+export function sortDocuments(documents: InkDocument[], sort: LibrarySort, locale: string = getIntlLocale()): InkDocument[] {
   const pinned = (a: InkDocument, b: InkDocument) => Number(b.pinned) - Number(a.pinned);
   const compare: Record<LibrarySort, (a: InkDocument, b: InkDocument) => number> = {
     recent: documentOrder,
     updated: (a, b) => pinned(a, b) || b.updatedAt - a.updatedAt,
     created: (a, b) => pinned(a, b) || b.createdAt - a.createdAt,
-    title: (a, b) => pinned(a, b) || a.title.localeCompare(b.title, 'zh-CN'),
+    title: (a, b) => pinned(a, b) || a.title.localeCompare(b.title, locale),
   };
   return [...documents].sort(compare[sort]);
 }
 
-const relativeTime = new Intl.RelativeTimeFormat('zh-CN', { numeric: 'auto' });
-export function formatRelative(time: number, now = Date.now()): string {
+const relativeTimeCache = new Map<string, Intl.RelativeTimeFormat>();
+function getRelativeTimeFormatter(locale: string): Intl.RelativeTimeFormat {
+  let formatter = relativeTimeCache.get(locale);
+  if (!formatter) {
+    formatter = new Intl.RelativeTimeFormat(locale, { numeric: 'auto' });
+    relativeTimeCache.set(locale, formatter);
+  }
+  return formatter;
+}
+
+export function formatRelative(time: number, now = Date.now(), locale: ResolvedLocale = getIntlLocale()): string {
   if (!Number.isFinite(time) || time <= 0) return '—';
+  const formatter = getRelativeTimeFormatter(locale);
   const seconds = Math.round((time - now) / 1000);
   const steps: [Intl.RelativeTimeFormatUnit, number][] = [['second', 60], ['minute', 60], ['hour', 24], ['day', 7], ['week', 4.35], ['month', 12]];
   let value = seconds;
   for (const [unit, size] of steps) {
-    if (Math.abs(value) < size) return unit === 'second' ? '刚刚' : relativeTime.format(Math.round(value), unit);
+    if (Math.abs(value) < size) return unit === 'second' ? (locale === 'en-US' ? 'just now' : '刚刚') : formatter.format(Math.round(value), unit);
     value /= size;
   }
-  return relativeTime.format(Math.round(value), 'year');
+  return formatter.format(Math.round(value), 'year');
 }
 
 export function RecentDropdown() {
+  const { t } = useI18n();
   const documents = useInkStore((state) => state.documents);
   const ids = useInkStore((state) => state.recentIds);
   const recent = recentDocuments(documents, ids);
-  return <Popover label="最近打开" trigger={<Clock className="h-[15px] w-[15px]" strokeWidth={1.5} />} align="end">
+  return <Popover label={t('library.recent')} trigger={<Clock className="h-[15px] w-[15px]" strokeWidth={1.5} />} align="end">
     <div className="grid w-[260px] gap-0.5">
-      <div className="px-2 pb-1 text-[11px] font-medium text-[var(--ink-text-muted)]">最近打开</div>
+      <div className="px-2 pb-1 text-[11px] font-medium text-[var(--ink-text-muted)]">{t('library.recent')}</div>
       {recent.map((doc) => <div key={doc.id} className="group flex items-center gap-0.5 rounded-[7px] hover:bg-[var(--ink-subtle)]">
         <button type="button" onClick={() => openTab(doc.id)}
           className="min-w-0 flex-1 truncate px-2 py-1.5 text-left text-[12.5px] text-[var(--ink-text-primary)]">{doc.title}</button>
-        <MiniIcon label={doc.pinned ? '取消固定' : '固定'} pressed={doc.pinned} onClick={() => void updateDocument(doc.id, { pinned: !doc.pinned })}>
+        <MiniIcon label={doc.pinned ? t('library.unpin') : t('library.pin')} pressed={doc.pinned} onClick={() => void updateDocument(doc.id, { pinned: !doc.pinned })}>
           <Pin className="h-3 w-3" strokeWidth={1.5} /></MiniIcon>
-        <MiniIcon label="移出最近打开" onClick={() => removeRecent(doc.id)}><X className="h-3 w-3" strokeWidth={1.5} /></MiniIcon>
+        <MiniIcon label={t('library.removeRecent')} onClick={() => removeRecent(doc.id)}><X className="h-3 w-3" strokeWidth={1.5} /></MiniIcon>
       </div>)}
-      {!recent.length && <p className="m-0 px-2 py-3 text-[12px] text-[var(--ink-text-muted)]">暂无最近打开的文档</p>}
+      {!recent.length && <p className="m-0 px-2 py-3 text-[12px] text-[var(--ink-text-muted)]">{t('library.noRecent')}</p>}
       {recent.some((doc) => !doc.pinned) && <button type="button" onClick={() => removeRecent()}
         className="mt-1 rounded-[7px] border-t border-[var(--ink-border)] px-2 pt-2 pb-1 text-left text-[11.5px] text-[var(--ink-text-secondary)] hover:text-[var(--ink-text-primary)]">
-        清除未固定历史</button>}
+        {t('library.clearUnpinned')}</button>}
     </div>
   </Popover>;
 }
@@ -178,10 +196,11 @@ function MiniIcon({ label, pressed, onClick, children }: { label: string; presse
 
 /** Document tabs for the editor top bar; drag to reorder. */
 export function WorkspaceTabs() {
+  const { t, locale } = useI18n();
   const openIds = useInkStore((state) => state.openTabIds);
   const active = useInkStore((state) => state.activeTabId);
   const documents = useInkStore((state) => state.documents);
-  const summaries = useMemo(() => shelfSummaries(documents, openIds), [documents, openIds]);
+  const summaries = useMemo(() => shelfSummaries(documents, openIds), [documents, openIds, locale]);
   const strip = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const list = strip.current;
@@ -194,7 +213,7 @@ export function WorkspaceTabs() {
     observer.observe(list);
     return () => observer.disconnect();
   }, [active, openIds]);
-  return <div ref={strip} className="ink-workspace-tabs flex min-w-0 items-center gap-1 overflow-x-auto" role="tablist" aria-label="工作区标签页">
+  return <div ref={strip} className="ink-workspace-tabs flex min-w-0 items-center gap-1 overflow-x-auto" role="tablist" aria-label={t('library.tabsAria')}>
     {openIds.map((id) => {
       const doc = documents.find((item) => item.id === id);
       if (!doc) return null;
@@ -216,7 +235,7 @@ export function WorkspaceTabs() {
           <Icon className="h-3 w-3 shrink-0 text-[var(--accent)]" strokeWidth={1.5} />
           <span className="ink-workspace-tab-title min-w-0 truncate">{doc.title}</span>
         </button>
-        <button type="button" onClick={() => closeTab(id)} aria-label={`关闭 ${doc.title}`} title="关闭标签页"
+        <button type="button" onClick={() => closeTab(id)} aria-label={t('library.closeTabItem', { title: doc.title })} title={t('library.closeTab')}
           className={`flex h-4 w-4 shrink-0 items-center justify-center rounded text-[var(--ink-text-muted)] transition-opacity hover:bg-black/5 hover:text-[var(--ink-text-primary)] focus-visible:opacity-100 dark:hover:bg-white/10 ${selected ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'}`}>
           <X className="h-2.5 w-2.5" strokeWidth={1.5} />
         </button>
@@ -244,6 +263,7 @@ function GlassAction({ variant = 'subtle', size = 'sm', style, ...props }: Glass
 function EditLibrary({ edit, folders, close, onFolderDeleted }: {
   edit: Edit; folders: Folder[]; close(): void; onFolderDeleted(folder: Folder): void;
 }) {
+  const { t, locale } = useI18n();
   const [value, setValue] = useState(() => {
     if (edit.kind === 'rename') return edit.doc.title;
     if (edit.kind === 'tags') return edit.doc.tags.join(', ');
@@ -252,8 +272,12 @@ function EditLibrary({ edit, folders, close, onFolderDeleted }: {
     return '';
   });
   const labels = {
-    rename: '重命名文档', tags: '编辑标签', move: '移动到文件夹', folder: edit.kind === 'folder' && edit.folder ? '重命名文件夹' : '新建文件夹',
-    delete: '永久删除', 'delete-folder': '删除文件夹',
+    rename: t('library.edit.renameTitle'),
+    tags: t('library.edit.tagsTitle'),
+    move: t('library.edit.moveTitle'),
+    folder: edit.kind === 'folder' && edit.folder ? t('library.edit.renameFolderTitle') : t('library.edit.newFolderTitle'),
+    delete: t('library.edit.deleteTitle'),
+    'delete-folder': t('library.edit.deleteFolderTitle'),
   };
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
@@ -281,31 +305,31 @@ function EditLibrary({ edit, folders, close, onFolderDeleted }: {
   return <Dialog title={labels[edit.kind]} onClose={close} className="ink-compact-dialog">
     <form className="grid gap-3 py-4" onSubmit={(event) => { event.preventDefault(); void submit(); }}>
       {(edit.kind === 'rename' || edit.kind === 'tags' || edit.kind === 'folder') && <label className="block">
-        <span className="mb-1 block text-[11.5px] text-[var(--ink-text-secondary)]">{edit.kind === 'tags' ? '标签（以逗号分隔）' : '名称'}</span>
+        <span className="mb-1 block text-[11.5px] text-[var(--ink-text-secondary)]">{edit.kind === 'tags' ? t('library.edit.tagsLabel') : t('library.edit.nameLabel')}</span>
         <input className={fieldClass} autoFocus required={edit.kind !== 'tags'} value={value} onChange={(event) => setValue(event.currentTarget.value)} />
       </label>}
       {edit.kind === 'move' && <div className="block">
-        <span className="mb-1 block text-[11.5px] text-[var(--ink-text-secondary)]">文件夹</span>
-        <LiquidSelect fullWidth ariaLabel="文件夹" value={value} onChange={setValue} options={[
-          { value: '', label: '书架根目录' },
-          ...folderRows(folders).map(({ folder, depth }) => ({ value: folder.id, label: `${'　'.repeat(depth)}${folder.name}` })),
+        <span className="mb-1 block text-[11.5px] text-[var(--ink-text-secondary)]">{t('library.edit.folderLabel')}</span>
+        <LiquidSelect fullWidth ariaLabel={t('library.edit.folderLabel')} value={value} onChange={setValue} options={[
+          { value: '', label: t('library.rootFolderFull') },
+          ...folderRows(folders, locale).map(({ folder, depth }) => ({ value: folder.id, label: `${'　'.repeat(depth)}${folder.name}` })),
         ]} />
       </div>}
-      {edit.kind === 'delete' && <p className="m-0 text-[13px] text-[var(--ink-text-secondary)]">永久删除 {edit.ids.length} 份文档及其批注？此操作无法撤销。</p>}
-      {edit.kind === 'delete-folder' && <p className="m-0 text-[13px] text-[var(--ink-text-secondary)]">删除「{edit.folder.name}」？文档和子文件夹会移到上一级。</p>}
+      {edit.kind === 'delete' && <p className="m-0 text-[13px] text-[var(--ink-text-secondary)]">{t('library.edit.deleteConfirm', { count: edit.ids.length })}</p>}
+      {edit.kind === 'delete-folder' && <p className="m-0 text-[13px] text-[var(--ink-text-secondary)]">{t('library.edit.deleteFolderConfirm', { name: edit.folder.name })}</p>}
       {error && <p role="alert" className="m-0 text-[12px] text-red-600 dark:text-red-400">{error}</p>}
       <div className="flex justify-end gap-2 pt-1">
-        <GlassAction onClick={close}>取消</GlassAction>
-        {destructive ? <GlassAction variant="danger" type="submit" disabled={saving}>删除</GlassAction>
-          : <LiquidPillButton variant="prominent" size="sm" type="submit" disabled={saving}>保存</LiquidPillButton>}
+        <GlassAction onClick={close}>{t('app.cancel')}</GlassAction>
+        {destructive ? <GlassAction variant="danger" type="submit" disabled={saving}>{t('app.delete')}</GlassAction>
+          : <LiquidPillButton variant="prominent" size="sm" type="submit" disabled={saving}>{t('app.save')}</LiquidPillButton>}
       </div>
     </form>
   </Dialog>;
 }
-function folderRows(folders: Folder[]) {
+function folderRows(folders: Folder[], locale: string = getIntlLocale()) {
   const seen = new Set<string>();
   const known = new Set(folders.map((folder) => folder.id));
-  const ordered = [...folders].sort((a, b) => a.name.localeCompare(b.name));
+  const ordered = [...folders].sort((a, b) => a.name.localeCompare(b.name, locale));
   const children = new Map<string | null, Folder[]>();
   for (const folder of ordered) {
     const parent = folder.parentId && known.has(folder.parentId) ? folder.parentId : null;
@@ -502,6 +526,7 @@ function DocumentCard({ doc, view, selecting, selected, syncEnabled, cloudOnly, 
   onDocRefDrop(docId: string): void;
   onViewBacklinks(): void;
 }) {
+  const { t, locale } = useI18n();
   const trashed = doc.trashedAt !== null;
   const settings = useInkStore((state) => state.workspaceSettings);
   const [cloudActionBusy, setCloudActionBusy] = useState(false);
@@ -556,10 +581,10 @@ function DocumentCard({ doc, view, selecting, selected, syncEnabled, cloudOnly, 
     },
   } : {};
   const dropBadge = dropKind && <span className="ink-library-file-drop-badge">
-    {dropKind === 'doc-ref' ? '松手插入文档引用卡' : '松手追加资料到此专题'}
+    {dropKind === 'doc-ref' ? t('library.card.dropDocRef') : t('library.card.dropFiles')}
   </span>;
   const previews = trashed || summary.category === 'pdf' ? [] : summary.sources;
-  const resourcePreview = previews.length > 0 && <div className="ink-library-resource-preview" aria-label="附加资料">
+  const resourcePreview = previews.length > 0 && <div className="ink-library-resource-preview" aria-label={t('library.card.attachedResourcesAria')}>
     {previews.slice(0, 3).map((resource) => <span key={resource.id} title={resource.label}>
       <FileText size={11} aria-hidden="true" strokeWidth={1.5} /><span>{resource.label}</span>
     </span>)}
@@ -571,85 +596,85 @@ function DocumentCard({ doc, view, selecting, selected, syncEnabled, cloudOnly, 
     [transferItems, doc.id, relatedDocIds]);
   const workspaceBadge = trashed || summary.category === 'pdf' ? null : summary.badge;
   const duplicate = async () => {
-    const copy = await duplicateWorkspace(doc, { title: `${doc.title} 副本`, folderId: doc.folderId });
+    const copy = await duplicateWorkspace(doc, { title: t('library.copySuffix', { title: doc.title }), folderId: doc.folderId });
     openTab(copy.id);
   };
   const activate = () => { if (selecting) toggle(); else if (!trashed) openTab(doc.id); };
   const items: MenuItem[] = trashed ? [
-    { label: '还原', icon: RotateCcw, run: () => void updateDocument(doc.id, { trashedAt: null }).catch(reportError) },
-    { label: '导出', icon: Download, run: exportDocument },
-    { label: '永久删除', icon: Trash2, danger: true, run: () => edit({ kind: 'delete', ids: [doc.id] }) },
+    { label: t('library.card.restore'), icon: RotateCcw, run: () => void updateDocument(doc.id, { trashedAt: null }).catch(reportError) },
+    { label: t('library.card.export'), icon: Download, run: exportDocument },
+    { label: t('library.card.deleteForever'), icon: Trash2, danger: true, run: () => edit({ kind: 'delete', ids: [doc.id] }) },
   ] : [
-    { label: '打开', icon: BookOpen, run: () => openTab(doc.id) },
-    ...(attach && !doc.parentWorkspaceId ? [{ label: '+ 添加资料', icon: FilePlus2, run: attach }] : []),
-    { label: '插入文档引用卡', icon: Link2, run: onInsertDocRef },
-    { label: '查看引用', icon: Link2, run: onViewBacklinks },
-    { label: '重命名', icon: Pencil, run: () => edit({ kind: 'rename', doc }) },
-    { label: '复制文档', icon: Copy, run: () => void duplicate().catch(reportError) },
-    { label: '导出', icon: Download, run: exportDocument },
-    { label: '移动到文件夹', icon: FolderInput, run: () => edit({ kind: 'move', doc }) },
-    { label: '编辑标签', icon: Tag, run: () => edit({ kind: 'tags', doc }) },
-    { label: doc.pinned ? '取消固定' : '固定到顶部', icon: Pin, run: () => void updateDocument(doc.id, { pinned: !doc.pinned }).catch(reportError) },
-    { label: '仅存本地', icon: HardDrive, disabled: cloudActionBusy || doc.syncState === 'local-only',
+    { label: t('library.card.open'), icon: BookOpen, run: () => openTab(doc.id) },
+    ...(attach && !doc.parentWorkspaceId ? [{ label: t('library.card.addResource'), icon: FilePlus2, run: attach }] : []),
+    { label: t('library.card.insertDocRef'), icon: Link2, run: onInsertDocRef },
+    { label: t('library.card.viewBacklinks'), icon: Link2, run: onViewBacklinks },
+    { label: t('library.rename'), icon: Pencil, run: () => edit({ kind: 'rename', doc }) },
+    { label: t('library.card.duplicate'), icon: Copy, run: () => void duplicate().catch(reportError) },
+    { label: t('library.card.export'), icon: Download, run: exportDocument },
+    { label: t('library.card.moveToFolder'), icon: FolderInput, run: () => edit({ kind: 'move', doc }) },
+    { label: t('library.card.editTags'), icon: Tag, run: () => edit({ kind: 'tags', doc }) },
+    { label: doc.pinned ? t('library.unpin') : t('library.pinToTop'), icon: Pin, run: () => void updateDocument(doc.id, { pinned: !doc.pinned }).catch(reportError) },
+    { label: t('library.card.localOnly'), icon: HardDrive, disabled: cloudActionBusy || doc.syncState === 'local-only',
       run: () => void runCloudAction(() => setWorkspaceLocalOnly(doc.id, config)) },
-    { label: '上传至云端', icon: Upload, disabled: cloudActionBusy || !config || doc.syncState === 'synced' || doc.syncState === 'pinned-offline',
+    { label: t('library.card.uploadToCloud'), icon: Upload, disabled: cloudActionBusy || !config || doc.syncState === 'synced' || doc.syncState === 'pinned-offline',
       run: () => void runCloudAction(() => uploadWorkspaceToCloud(doc.id, config)) },
-    { label: '释放本机空间（仅留云端）', icon: Cloud, disabled: cloudActionBusy || !['synced', 'pinned-offline'].includes(doc.syncState),
+    { label: t('library.card.evictLocal'), icon: Cloud, disabled: cloudActionBusy || !['synced', 'pinned-offline'].includes(doc.syncState),
       run: () => void runCloudAction(() => evictWorkspaceLocalBlobs(doc.id)) },
-    { label: '下载到本地离线保存（固定本机）', icon: CloudDownload,
+    { label: t('library.card.pinOffline'), icon: CloudDownload,
       disabled: cloudActionBusy || !config || doc.syncState === 'local-only' || doc.syncState === 'pinned-offline',
       run: () => void runCloudAction(() => pinWorkspaceOffline(doc.id, config)) },
-    { label: '移到回收站', icon: Trash2, danger: true, run: () => void updateDocument(doc.id, { trashedAt: Date.now() }).catch(reportError) },
+    { label: t('library.card.moveToTrash'), icon: Trash2, danger: true, run: () => void updateDocument(doc.id, { trashedAt: Date.now() }).catch(reportError) },
   ];
-  const subtitle = summary.category === 'pdf' ? 'PDF' : `工作区 · ${summary.paneCount} 栏`;
-  const updated = formatRelative(Math.max(doc.updatedAt, doc.lastOpenedAt, doc.createdAt));
+  const subtitle = summary.category === 'pdf' ? 'PDF' : t('library.card.workspaceSubtitle', { count: summary.paneCount });
+  const updated = formatRelative(Math.max(doc.updatedAt, doc.lastOpenedAt, doc.createdAt), Date.now(), locale);
   const progress = reader && reader.pageCount > 1 ? Math.round(Math.min(1, reader.readingState.page / reader.pageCount) * 100) : null;
-  const meta = summary.category === 'boards' ? (artboard && artboard.preset !== 'infinite' ? artboard.preset.toUpperCase() : '无限画布')
+  const meta = summary.category === 'boards' ? (artboard && artboard.preset !== 'infinite' ? artboard.preset.toUpperCase() : t('library.card.infiniteCanvas'))
     : reader && reader.pageCount > 0 ? `P.${Math.min(reader.readingState.page, reader.pageCount)} / ${reader.pageCount}` : '';
   const uploadPercent = uploadProgress ? Math.round(uploadProgress.percent) : 0;
   const uploadBytes = uploadProgress && [formatTransferBytes(uploadProgress.loadedBytes),
     ...(uploadProgress.totalBytes > 0 ? [formatTransferBytes(uploadProgress.totalBytes)] : [])].join(' / ');
-  const uploadTrack = uploadProgress && <span role="progressbar" aria-label={`上传 ${doc.title}`}
+  const uploadTrack = uploadProgress && <span role="progressbar" aria-label={t('library.card.uploadAria', { title: doc.title })}
     aria-valuenow={uploadProgress.totalBytes > 0 ? uploadPercent : undefined}
     className="block h-[3px] w-full overflow-hidden rounded-full bg-[var(--ink-subtle)]">
     <span className="block h-full rounded-full bg-[var(--accent)] transition-[width] duration-300 motion-reduce:transition-none"
       style={{ width: `${uploadProgress.percent}%` }} />
   </span>;
   const uploadLabel = uploadProgress && <span className="inline-flex shrink-0 items-center gap-1">
-    <ArrowUp className="h-[11px] w-[11px] text-[var(--accent)]" aria-hidden="true" strokeWidth={1.5} />上传中
+    <ArrowUp className="h-[11px] w-[11px] text-[var(--accent)]" aria-hidden="true" strokeWidth={1.5} />{t('library.card.uploading')}
     <span className="font-mono-tabular">{uploadPercent}%</span>
   </span>;
   const countdown = trashed ? getTrashCountdown(doc.trashedAt!) : undefined;
   const cloudState = doc.pinnedOffline || doc.syncState === 'pinned-offline' ? 'pinned-offline'
     : doc.syncState === 'local-only' || (!syncEnabled && doc.syncState === 'unsynced') ? 'local-only'
     : doc.syncState === 'cloud-only' || cloudOnly ? 'cloud-only' : doc.syncState;
-  const statePresentation = cloudState === 'local-only' ? { icon: HardDrive, label: '仅存本地' }
-    : cloudState === 'pinned-offline' ? { icon: Pin, label: '固定离线' }
-    : cloudState === 'cloud-only' ? { icon: CloudDownload, label: '仅留云端' }
-    : cloudState === 'synced' ? { icon: CloudCheck, label: '已同步' }
-    : cloudState === 'syncing' ? { icon: Upload, label: '同步中' }
-    : cloudState === 'error' ? { icon: AlertCircle, label: '同步失败' } : { icon: Cloud, label: '待同步' };
+  const statePresentation = cloudState === 'local-only' ? { icon: HardDrive, label: t('library.card.stateLocalOnly') }
+    : cloudState === 'pinned-offline' ? { icon: Pin, label: t('library.card.statePinnedOffline') }
+    : cloudState === 'cloud-only' ? { icon: CloudDownload, label: t('library.card.stateCloudOnly') }
+    : cloudState === 'synced' ? { icon: CloudCheck, label: t('library.card.stateSynced') }
+    : cloudState === 'syncing' ? { icon: Upload, label: t('library.card.stateSyncing') }
+    : cloudState === 'error' ? { icon: AlertCircle, label: t('library.card.stateError') } : { icon: Cloud, label: t('library.card.statePending') };
   const StateIcon = countdown ? Clock : statePresentation.icon;
   const cloudBadge = <span className={`lib-cloud-state-badge${countdown ? ' is-trash-countdown' : ''}${countdown?.urgent ? ' is-urgent' : ''}`}
     data-sync-state={trashed ? undefined : cloudState} title={countdown?.label ?? statePresentation.label}>
     <StateIcon size={11} aria-hidden="true" strokeWidth={1.5} />{countdown?.label ?? statePresentation.label}
   </span>;
   const syncBadge = syncEnabled && (doc.syncState === 'syncing'
-    ? <span title="正在同步" className="flex h-5 w-5 items-center justify-center rounded-full bg-[var(--ink-surface)]/90 text-[var(--ink-text-secondary)] shadow-xs">
+    ? <span title={t('library.card.syncingTitle')} className="flex h-5 w-5 items-center justify-center rounded-full bg-[var(--ink-surface)]/90 text-[var(--ink-text-secondary)] shadow-xs">
       <ArrowUp className="animate-sync-arrow h-3 w-3" strokeWidth={1.5} /></span>
     : doc.syncState === 'error'
-      ? <button type="button" title={`${doc.syncError || '同步失败'} · 点击重试`} aria-label={`重试同步 ${doc.title}`} onClick={(event) => { event.stopPropagation(); retry(); }}
+      ? <button type="button" title={t('library.card.retrySyncTitle', { error: doc.syncError || t('library.card.stateError') })} aria-label={t('library.card.retrySyncAria', { title: doc.title })} onClick={(event) => { event.stopPropagation(); retry(); }}
         className="flex h-5 w-5 items-center justify-center rounded-full bg-amber-500/15 text-amber-600 dark:text-amber-400"><AlertCircle className="h-3.5 w-3.5" strokeWidth={1.5} /></button>
       : null);
   const favorite = !trashed && <button type="button" onClick={() => void updateDocument(doc.id, { starred: !doc.starred }).catch(reportError)}
-    aria-label={doc.starred ? `取消收藏 ${doc.title}` : `收藏 ${doc.title}`} aria-pressed={doc.starred}
+    aria-label={doc.starred ? t('library.card.unstarAria', { title: doc.title }) : t('library.card.starAria', { title: doc.title })} aria-pressed={doc.starred}
     style={doc.starred ? { color: 'var(--warn, #F59E0B)' } : undefined}
     className={`shrink-0 rounded p-0.5 transition-colors ${doc.starred ? 'text-amber-500'
       : 'text-[var(--ink-text-muted)] opacity-0 group-hover:opacity-100 hover:text-[var(--ink-text-primary)] focus-visible:opacity-100'}`}>
     <Star className="h-3.5 w-3.5" fill={doc.starred ? 'currentColor' : 'none'} strokeWidth={1.5} />
   </button>;
   const attachAction = attach && !trashed && !selecting && !doc.parentWorkspaceId && <button type="button" onClick={attach}
-    aria-label={`为 ${doc.title} 添加资料`} title="添加资料 · 导入 PDF、PPTX 或 DOCX 到此工作区" data-library-attach={doc.id}
+    aria-label={t('library.card.attachAria', { title: doc.title })} title={t('library.card.attachTitle')} data-library-attach={doc.id}
     className="flex h-6 w-6 shrink-0 items-center justify-center rounded-[6px] text-[var(--ink-text-muted)] opacity-0 transition-colors group-hover:opacity-100 hover:bg-[var(--lg-well-bg)] hover:text-[var(--accent)] focus-visible:opacity-100">
     <FilePlus2 className="h-3.5 w-3.5" strokeWidth={1.5} />
   </button>;
@@ -661,13 +686,13 @@ function DocumentCard({ doc, view, selecting, selected, syncEnabled, cloudOnly, 
   if (view === 'list') {
     return <LiquidSurface tier="surface" bucket="lg-refract-card" {...dropProps} {...contextProps} draggable={!selecting} onDragStart={startDrag} onDragEnd={endDrag} className={frame}>
       {dropBadge}
-      <button type="button" onClick={activate} aria-label={selecting ? `选择 ${doc.title}` : `打开 ${doc.title}`} aria-pressed={selecting ? selected : undefined}
+      <button type="button" onClick={activate} aria-label={selecting ? t('library.card.selectAria', { title: doc.title }) : t('library.card.openAria', { title: doc.title })} aria-pressed={selecting ? selected : undefined}
         className="lib-card-open lib-cover-frame">
         <DocumentCover doc={summary.cover} />{check}
       </button>
       <button type="button" onClick={activate} className="min-w-0 flex-1 text-left" tabIndex={-1}>
         <div className="flex items-center gap-1.5">
-          {doc.pinned && <Pin className="h-3 w-3 shrink-0 text-[var(--accent)]" aria-label="已固定" strokeWidth={1.5} />}
+          {doc.pinned && <Pin className="h-3 w-3 shrink-0 text-[var(--accent)]" aria-label={t('library.pinned')} strokeWidth={1.5} />}
           <span className="truncate text-[13px] font-medium text-[var(--ink-text-primary)]">{doc.title}</span>
         </div>
         <div className="mt-0.5 flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5 text-[11.5px] text-[var(--ink-text-muted)]">
@@ -682,13 +707,13 @@ function DocumentCard({ doc, view, selecting, selected, syncEnabled, cloudOnly, 
         {uploadLabel}{uploadTrack}
       </span>}
       {cloudBadge}{syncBadge}{attachAction}{favorite}
-      {!selecting && <CardMenu label={`文档操作 ${doc.title}`} items={items} contextPoint={contextPoint} closeContext={closeContext} />}
+      {!selecting && <CardMenu label={t('library.card.actionsAria', { title: doc.title })} items={items} contextPoint={contextPoint} closeContext={closeContext} />}
     </LiquidSurface>;
   }
 
   return <LiquidSurface tier="surface" bucket="lg-refract-card" {...dropProps} {...contextProps} draggable={!selecting} onDragStart={startDrag} onDragEnd={endDrag} className={frame}>
     {dropBadge}
-    <button type="button" onClick={activate} aria-label={selecting ? `选择 ${doc.title}` : `打开 ${doc.title}`} aria-pressed={selecting ? selected : undefined}
+    <button type="button" onClick={activate} aria-label={selecting ? t('library.card.selectAria', { title: doc.title }) : t('library.card.openAria', { title: doc.title })} aria-pressed={selecting ? selected : undefined}
       className={`lib-card-open lib-cover-frame${trashed ? ' opacity-60' : ''}`}>
       <DocumentCover doc={summary.cover} />
       {check}
@@ -699,10 +724,10 @@ function DocumentCard({ doc, view, selecting, selected, syncEnabled, cloudOnly, 
       <div className="flex items-start justify-between gap-2">
         <button type="button" onClick={activate} tabIndex={-1}
           className="line-clamp-2 text-left text-[13.5px] leading-snug font-medium text-[var(--ink-text-primary)] hover:text-[var(--accent)]">
-          {doc.pinned && <Pin className="mr-1 inline h-3 w-3 -translate-y-px text-[var(--accent)]" aria-label="已固定" strokeWidth={1.5} />}{doc.title}
+          {doc.pinned && <Pin className="mr-1 inline h-3 w-3 -translate-y-px text-[var(--accent)]" aria-label={t('library.pinned')} strokeWidth={1.5} />}{doc.title}
         </button>
         <div className="-mt-0.5 -mr-1 flex shrink-0 items-center">
-          {attachAction}{favorite}{!selecting && <CardMenu label={`文档操作 ${doc.title}`} items={items} contextPoint={contextPoint} closeContext={closeContext} />}</div>
+          {attachAction}{favorite}{!selecting && <CardMenu label={t('library.card.actionsAria', { title: doc.title })} items={items} contextPoint={contextPoint} closeContext={closeContext} />}</div>
       </div>
       <div className="mt-3">
         <div className="flex items-baseline justify-between gap-2 text-[11.5px] text-[var(--ink-text-muted)]">
@@ -740,11 +765,12 @@ function SidebarNavButton({ icon: Icon, label, count, active, onClick, dot, dept
   onContextMenu?: (event: MouseEvent<HTMLButtonElement>) => void;
   onKeyDown?: (event: ReactKeyboardEvent<HTMLButtonElement>) => void;
 }) {
+  const { t } = useI18n();
   const dropping = drop?.['data-drop-active'];
   return <div className={`lib-nav-row${disclosure ? ' is-folder' : ''}`}>
     {disclosure && (disclosure.hasChildren ? <button type="button" className="lib-folder-chevron"
       style={{ insetInlineStart: 8 + Math.min(depth, 6) * 12 }}
-      aria-expanded={!disclosure.collapsed} aria-label={`${disclosure.collapsed ? '展开' : '收起'} ${label}`}
+      aria-expanded={!disclosure.collapsed} aria-label={disclosure.collapsed ? t('library.expandFolder', { name: label }) : t('library.collapseFolder', { name: label })}
       onClick={(event) => { event.stopPropagation(); disclosure.toggle(); }}>
       {disclosure.collapsed ? <ChevronRight size={12} strokeWidth={1.6} aria-hidden="true" />
         : <ChevronDown size={12} strokeWidth={1.6} aria-hidden="true" />}
@@ -791,6 +817,7 @@ function FolderContextMenu({ state, items, close }: {
   items: MenuItem[];
   close(): void;
 }) {
+  const { t } = useI18n();
   const root = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -824,7 +851,7 @@ function FolderContextMenu({ state, items, close }: {
   }
 
   return createPortal(<LiquidSurface tier="modal" bucket="lg-refract-card" role="menu"
-    aria-label={`${state.folder.name} 文件夹操作`} className="lib-folder-context-menu"
+    aria-label={t('library.folderActionsAria', { name: state.folder.name })} className="lib-folder-context-menu"
     ref={root} onKeyDown={navigateMenu} style={{ left: state.x, top: state.y }}>
     {items.map(({ label, icon: Icon, run, danger, disabled }) => <GlassAction key={label} role="menuitem"
       disabled={disabled} tabIndex={-1} variant={danger ? 'danger' : 'subtle'}
@@ -856,6 +883,10 @@ export function LibraryView({ filter, onFilter, onOpen, onExport, onSync, onCanc
   onImportFolders?: ImportFolders;
   onSettings?(): void; onCloudAuth(): void; onAbout?(): void; onCommand?(): void;
 }) {
+  const { t, locale, isEn } = useI18n();
+  const sortOptions = sortOptionKeys.map(({ value, labelKey }) => ({ value, label: t(labelKey) }));
+  const viewOptions = viewOptionKeys.map(({ value, labelKey, icon }) => ({ value, label: t(labelKey), icon }));
+  const workspaceFilters = workspaceFilterKeys.map(({ id, labelKey }) => ({ id, label: t(labelKey) }));
   const [welcomeDismissed, setWelcomeDismissed] = useState(() => {
     try { return localStorage.getItem('folven-canvas-welcome-dismissed') === 'true'; }
     catch { return false; }
@@ -865,7 +896,7 @@ export function LibraryView({ filter, onFilter, onOpen, onExport, onSync, onCanc
     try { localStorage.setItem('folven-canvas-welcome-dismissed', 'true'); } catch { /* The welcome remains dismissed for this session. */ }
   };
   const allDocuments = useInkStore((state) => state.documents);
-  const summaries = useMemo(() => shelfSummaries(allDocuments), [allDocuments]);
+  const summaries = useMemo(() => shelfSummaries(allDocuments), [allDocuments, locale]);
   const documents = useMemo(() => allDocuments.filter((doc) => !doc.parentWorkspaceId), [allDocuments]);
   const folders = useInkStore((state) => state.folders);
   const recentIds = useInkStore((state) => state.recentIds);
@@ -885,8 +916,8 @@ export function LibraryView({ filter, onFilter, onOpen, onExport, onSync, onCanc
       return next;
     });
   }, [activeFolderId, folders, collapsedFolders]);
-  const sidebarFolderRows = useMemo(() => folderRows(folders).filter(({ folder }) =>
-    !folderAncestorIds(folder.id, folders).some((id) => collapsedFolders.has(id))), [folders, collapsedFolders]);
+  const sidebarFolderRows = useMemo(() => folderRows(folders, locale).filter(({ folder }) =>
+    !folderAncestorIds(folder.id, folders).some((id) => collapsedFolders.has(id))), [folders, collapsedFolders, locale]);
   const parentFolderIds = useMemo(() => new Set(folders.flatMap(({ parentId }) => parentId ? [parentId] : [])), [folders]);
   const toggleFolder = (id: string) => setCollapsedFolders((before) => {
     const next = new Set(before);
@@ -1029,7 +1060,7 @@ export function LibraryView({ filter, onFilter, onOpen, onExport, onSync, onCanc
     if (ids.length > 1) {
       const badge = document.createElement('span');
       badge.className = 'ink-library-drag-count';
-      badge.textContent = `${ids.length} 个文档`;
+      badge.textContent = t('library.dragCount', { count: ids.length });
       event.currentTarget.appendChild(badge);
       event.dataTransfer.setDragImage(badge, 12, 14);
       requestAnimationFrame(() => badge.remove());
@@ -1047,7 +1078,7 @@ export function LibraryView({ filter, onFilter, onOpen, onExport, onSync, onCanc
     const moving = useInkStore.getState().documents.filter((doc) => wanted.has(doc.id));
     setError('');
     void Promise.allSettled(moving.map(async (doc) => {
-      if (copy) await duplicateWorkspace(doc, { title: `${doc.title} 副本`, folderId });
+      if (copy) await duplicateWorkspace(doc, { title: t('library.copySuffix', { title: doc.title }), folderId });
       else await updateDocument(doc.id, { folderId });
       return doc.id;
     })).then((results) => {
@@ -1058,7 +1089,7 @@ export function LibraryView({ filter, onFilter, onOpen, onExport, onSync, onCanc
           completed.forEach((id) => next.delete(id));
           return next;
         });
-        notify(`已${copy ? '复制' : '移动'} ${completed.length} 个文档到 ${folderName}`);
+        notify(t(copy ? 'library.copiedNotice' : 'library.movedNotice', { count: completed.length, folder: folderName }));
       }
       const failure = results.find((result) => result.status === 'rejected');
       if (failure) reportError(failure.reason);
@@ -1114,8 +1145,8 @@ export function LibraryView({ filter, onFilter, onOpen, onExport, onSync, onCanc
       if (filter.kind === 'trash') return doc.trashedAt !== null;
       return doc.trashedAt === null && (filter.kind === 'all' || (filter.kind === 'starred' && doc.starred) ||
         (filter.kind === 'folder' && doc.folderId === filter.value) || (filter.kind === 'tag' && doc.tags.includes(filter.value)));
-    }), sort);
-  }, [documents, filter, recentIds, sort]);
+    }), sort, locale);
+  }, [documents, filter, recentIds, sort, locale]);
   const visible = useMemo(() => {
     const needle = query.normalize('NFKC').toLowerCase().trim();
     return inScope.filter((doc) => {
@@ -1133,19 +1164,19 @@ export function LibraryView({ filter, onFilter, onOpen, onExport, onSync, onCanc
   const folderSearch = query.normalize('NFKC').toLowerCase().trim();
   const childFolders = activeFolder ? folders.filter((folder) => folder.parentId === activeFolder.id
     && (!folderSearch || folder.name.normalize('NFKC').toLowerCase().includes(folderSearch)))
-    .sort((a, b) => a.name.localeCompare(b.name)) : [];
+    .sort((a, b) => a.name.localeCompare(b.name, locale)) : [];
   const folderMenuItems = (folder: Folder): MenuItem[] => {
     const contents = collectFolderDocuments(folder, folders, live);
     return [
-      { label: '打开文件夹', icon: BookOpen, run: () => switchFilter({ kind: 'folder', value: folder.id }) },
-      { label: '新建子文件夹', icon: FolderPlus, run: () => setEdit({ kind: 'folder', parentId: folder.id }) },
-      { label: '重命名', icon: Pencil, run: () => setEdit({ kind: 'folder', folder, parentId: folder.parentId }) },
-      { label: '导出文件夹', icon: Download, disabled: contents.length === 0, run: () => onExport(contents, folder.name) },
-      { label: '删除文件夹', icon: Trash2, danger: true, run: () => setEdit({ kind: 'delete-folder', folder }) },
+      { label: t('library.openFolder'), icon: BookOpen, run: () => switchFilter({ kind: 'folder', value: folder.id }) },
+      { label: t('library.newSubfolder'), icon: FolderPlus, run: () => setEdit({ kind: 'folder', parentId: folder.id }) },
+      { label: t('library.rename'), icon: Pencil, run: () => setEdit({ kind: 'folder', folder, parentId: folder.parentId }) },
+      { label: t('library.exportFolder'), icon: Download, disabled: contents.length === 0, run: () => onExport(contents, folder.name) },
+      { label: t('library.deleteFolder'), icon: Trash2, danger: true, run: () => setEdit({ kind: 'delete-folder', folder }) },
     ];
   };
-  const title = filter.kind === 'folder' ? activeFolder?.name ?? '文件夹' : filter.kind === 'tag' ? `#${filter.value}` :
-    filter.kind === 'recent' ? '最近打开' : filter.kind === 'starred' ? '收藏' : filter.kind === 'trash' ? '回收站' : filter.kind === 'shared' ? '与我共享' : '全部文档';
+  const title = filter.kind === 'folder' ? activeFolder?.name ?? t('library.folderFallback') : filter.kind === 'tag' ? `#${filter.value}` :
+    filter.kind === 'recent' ? t('library.recent') : filter.kind === 'starred' ? t('library.favorites') : filter.kind === 'trash' ? t('library.trash') : filter.kind === 'shared' ? t('library.shared') : t('library.allDocuments');
   const sharedVisible = sharedItems.filter((item) => `${item.title} ${item.owner_name ?? ''}`.normalize('NFKC').toLowerCase().includes(query.normalize('NFKC').toLowerCase().trim()));
   const trashCount = documents.length - live.length;
   const toggle = (id: string) => setSelectedDocIds((before) => {
@@ -1154,8 +1185,8 @@ export function LibraryView({ filter, onFilter, onOpen, onExport, onSync, onCanc
     return next;
   });
 
-  const createWorkspace = () => void createStudyWorkspace('未命名工作区', activeFolder?.id).catch(reportError);
-  const welcomeLocale = resolveLibraryWelcomeLocale(document.documentElement.lang || navigator.language);
+  const createWorkspace = () => void createStudyWorkspace(t('library.untitledWorkspace'), activeFolder?.id).catch(reportError);
+  const welcomeLocale = isEn ? 'en' : 'zh';
   const welcome = libraryWelcomeCopy[welcomeLocale];
   const welcomeState = resolveLibraryWelcomeState({ syncEnabled, syncMode, serverUrl, isInitialCloudHydrating,
     syncStatus, officialServerUrl: suiteConfig.cloud?.defaultServerUrl, origin: window.location.origin });
@@ -1169,16 +1200,16 @@ export function LibraryView({ filter, onFilter, onOpen, onExport, onSync, onCanc
     || (filter.kind === 'recent' && visible.some((doc) => !doc.pinned));
 
   return <div className="lib-screen">
-    <LiquidSurface as="aside" tier="surface" bucket="lg-refract-sidebar" id="library-sidebar" aria-label="书架筛选"
+    <LiquidSurface as="aside" tier="surface" bucket="lg-refract-sidebar" id="library-sidebar" aria-label={t('library.sidebarAria')}
       className={`lib-sidebar${sidebarOpen ? ' is-open' : ''}`}>
       <div className="lib-sidebar-brand">
         <div className="lib-brand-group"><AppSwitcher onSettings={onSettings} /><BetaBadge /></div>
         <div className="flex items-center gap-1.5">
-          {onSettings && <GlassAction iconOnly bucket="lg-refract-pill-sm" aria-label="设置" title="设置" onClick={onSettings}>
+          {onSettings && <GlassAction iconOnly bucket="lg-refract-pill-sm" aria-label={t('suite.settings')} title={t('suite.settings')} onClick={onSettings}>
             <Settings className="h-3.5 w-3.5" strokeWidth={1.5} />
           </GlassAction>}
           <span className="lib-mobile-only">
-            <GlassAction iconOnly bucket="lg-refract-pill-sm" aria-label="收起侧栏" title="收起侧栏" onClick={() => setSidebarOpen(false)}>
+            <GlassAction iconOnly bucket="lg-refract-pill-sm" aria-label={t('library.collapseSidebar')} title={t('library.collapseSidebar')} onClick={() => setSidebarOpen(false)}>
               <X className="h-3.5 w-3.5" strokeWidth={1.5} />
             </GlassAction>
           </span>
@@ -1188,19 +1219,19 @@ export function LibraryView({ filter, onFilter, onOpen, onExport, onSync, onCanc
         <span ref={navLensRef} className="lib-nav-lens lg-sel-lens lg-sel-lens-nav" aria-hidden="true">
           <span className="lg-refract-backdrop" data-refract-bucket="lens" />
         </span>
-        <nav className="lib-nav-section" aria-label="智能视图">
-          <SidebarNavButton icon={Layers} label="全部文档" count={live.length} active={filter.kind === 'all'}
-            onClick={() => switchFilter({ kind: 'all' })} drop={folderDropTarget(null, '根目录')} />
-          <SidebarNavButton icon={Clock} label="最近打开" active={filter.kind === 'recent'} onClick={() => switchFilter({ kind: 'recent' })} />
-          <SidebarNavButton icon={Star} label="收藏" count={live.filter((doc) => doc.starred).length} active={filter.kind === 'starred'}
+        <nav className="lib-nav-section" aria-label={t('library.smartViewsAria')}>
+          <SidebarNavButton icon={Layers} label={t('library.allDocuments')} count={live.length} active={filter.kind === 'all'}
+            onClick={() => switchFilter({ kind: 'all' })} drop={folderDropTarget(null, t('library.rootFolder'))} />
+          <SidebarNavButton icon={Clock} label={t('library.recent')} active={filter.kind === 'recent'} onClick={() => switchFilter({ kind: 'recent' })} />
+          <SidebarNavButton icon={Star} label={t('library.favorites')} count={live.filter((doc) => doc.starred).length} active={filter.kind === 'starred'}
             onClick={() => switchFilter({ kind: 'starred' })} />
-          <SidebarNavButton icon={Users} label="与我共享" active={filter.kind === 'shared'} onClick={() => switchFilter({ kind: 'shared' })} />
+          <SidebarNavButton icon={Users} label={t('library.shared')} active={filter.kind === 'shared'} onClick={() => switchFilter({ kind: 'shared' })} />
         </nav>
         <div className="lib-nav-section">
           <div className="lib-nav-heading">
-            <span>文件夹</span>
-            {dragging ? <span className="text-[10px] font-medium text-[var(--accent)]">拖放以移动 · Ctrl/⌘ 复制</span>
-              : <GlassAction iconOnly bucket="lg-refract-pill-sm" aria-label="新建文件夹" title="新建文件夹"
+            <span>{t('library.folders')}</span>
+            {dragging ? <span className="text-[10px] font-medium text-[var(--accent)]">{t('library.dragHint')}</span>
+              : <GlassAction iconOnly bucket="lg-refract-pill-sm" aria-label={t('library.newFolder')} title={t('library.newFolder')}
                 onClick={() => setEdit({ kind: 'folder', parentId: activeFolder?.id ?? null })}>
                 <FolderPlus className="h-3.5 w-3.5" strokeWidth={1.5} />
               </GlassAction>}
@@ -1213,19 +1244,19 @@ export function LibraryView({ filter, onFilter, onOpen, onExport, onSync, onCanc
             onKeyDown={(event) => handleFolderContextKeyDown(event, folder)}
             drop={folderDropTarget(folder.id, folder.name)}
             trailing={<>
-              <GlassAction iconOnly aria-label={`重命名 ${folder.name}`} title={`重命名 ${folder.name}`}
+              <GlassAction iconOnly aria-label={t('library.renameFolder', { name: folder.name })} title={t('library.renameFolder', { name: folder.name })}
                 onClick={() => setEdit({ kind: 'folder', folder, parentId: folder.parentId })}>
                 <Pencil className="h-3 w-3" strokeWidth={1.5} />
               </GlassAction>
-              <GlassAction iconOnly variant="danger" aria-label={`删除 ${folder.name}`} title={`删除 ${folder.name}`}
+              <GlassAction iconOnly variant="danger" aria-label={t('library.deleteFolderItem', { name: folder.name })} title={t('library.deleteFolderItem', { name: folder.name })}
                 onClick={() => setEdit({ kind: 'delete-folder', folder })}>
                 <Trash2 className="h-3 w-3" strokeWidth={1.5} />
               </GlassAction>
             </>} />)}
-          {!folders.length && <p className="m-0 px-2.5 text-[11.5px] text-[var(--ink-text-muted)]">暂无文件夹</p>}
+          {!folders.length && <p className="m-0 px-2.5 text-[11.5px] text-[var(--ink-text-muted)]">{t('library.noFolders')}</p>}
         </div>
         {tags.length > 0 && <div className="lib-nav-section">
-          <div className="lib-nav-heading">标签</div>
+          <div className="lib-nav-heading">{t('library.tags')}</div>
           <div className="lib-tag-list">
             {tags.map((tag) => {
               const active = filter.kind === 'tag' && filter.value === tag;
@@ -1237,7 +1268,7 @@ export function LibraryView({ filter, onFilter, onOpen, onExport, onSync, onCanc
           </div>
         </div>}
         <div className="lib-nav-section">
-          <SidebarNavButton icon={Trash2} label="回收站" count={trashCount || undefined} active={filter.kind === 'trash'}
+          <SidebarNavButton icon={Trash2} label={t('library.trash')} count={trashCount || undefined} active={filter.kind === 'trash'}
             onClick={() => switchFilter({ kind: 'trash' })} />
         </div>
       </div>
@@ -1257,10 +1288,10 @@ export function LibraryView({ filter, onFilter, onOpen, onExport, onSync, onCanc
       <div className="lib-sidebar-footer">
         <GlassAction bucket="lg-refract-pill-sm" onClick={() => setTheme({ mode: themeMode === 'dark' ? 'light' : 'dark' })}>
           {themeMode === 'dark' ? <Sun className="h-3.5 w-3.5 shrink-0" strokeWidth={1.5} /> : <Moon className="h-3.5 w-3.5 shrink-0" strokeWidth={1.5} />}
-          <span>{themeMode === 'dark' ? '浅色外观' : '深色外观'}</span>
+          <span>{themeMode === 'dark' ? t('library.lightMode') : t('library.darkMode')}</span>
         </GlassAction>
-        {onAbout && <GlassAction bucket="lg-refract-pill-sm" onClick={onAbout} aria-label="关于与开源致谢" title="关于与开源致谢">
-          <CircleHelp className="h-3.5 w-3.5 shrink-0" strokeWidth={1.5} /><span>关于</span>
+        {onAbout && <GlassAction bucket="lg-refract-pill-sm" onClick={onAbout} aria-label={t('library.aboutTitle')} title={t('library.aboutTitle')}>
+          <CircleHelp className="h-3.5 w-3.5 shrink-0" strokeWidth={1.5} /><span>{t('library.about')}</span>
         </GlassAction>}
       </div>
     </LiquidSurface>
@@ -1279,14 +1310,14 @@ export function LibraryView({ filter, onFilter, onOpen, onExport, onSync, onCanc
         <header className="lib-mobile-topbar">
           <WindowDragRegion />
           <div className="lib-mobile-topbar-start">
-            <button className="lib-mobile-icon" type="button" aria-label="打开侧栏" aria-controls="library-sidebar"
+            <button className="lib-mobile-icon" type="button" aria-label={t('library.openSidebar')} aria-controls="library-sidebar"
               aria-expanded={sidebarOpen} onClick={() => setSidebarOpen(true)}>
               <Menu size={20} strokeWidth={1.6} aria-hidden="true" />
             </button>
             <div className="lib-brand-group fv-mobile-suite"><AppSwitcher onSettings={onSettings} /><BetaBadge /></div>
           </div>
           <div className="lib-mobile-topbar-end">
-            <button className="lib-mobile-icon" type="button" aria-label="搜索" aria-controls={mobileSearchId}
+            <button className="lib-mobile-icon" type="button" aria-label={t('library.search')} aria-controls={mobileSearchId}
               aria-expanded={mobileSearchOpen} onClick={() => {
                 if (mobileSearchOpen) setQuery('');
                 setMobileSearchOpen(!mobileSearchOpen);
@@ -1294,7 +1325,7 @@ export function LibraryView({ filter, onFilter, onOpen, onExport, onSync, onCanc
               <Search size={19} strokeWidth={1.7} aria-hidden="true" />
             </button>
             <button className="lib-mobile-create" type="button" onClick={createWorkspace}>
-              <Plus size={14} strokeWidth={1.8} aria-hidden="true" />新建
+              <Plus size={14} strokeWidth={1.8} aria-hidden="true" />{t('library.newShort')}
             </button>
           </div>
           <WindowControls />
@@ -1305,10 +1336,10 @@ export function LibraryView({ filter, onFilter, onOpen, onExport, onSync, onCanc
             <div className="lib-mobile-search-bar">
               <Search size={16} strokeWidth={1.5} aria-hidden="true" />
               <input ref={mobileSearch} type="search" value={query} onChange={(event) => setQuery(event.currentTarget.value)}
-                aria-label="筛选书架" placeholder="筛选书架…" />
-              <button className="lib-mobile-icon" type="button" aria-label="清除搜索" disabled={!query}
+                aria-label={t('library.filterAria')} placeholder={t('library.filterPlaceholder')} />
+              <button className="lib-mobile-icon" type="button" aria-label={t('library.clearSearch')} disabled={!query}
                 onClick={() => { setQuery(''); mobileSearch.current?.focus(); }}><X size={15} strokeWidth={1.7} aria-hidden="true" /></button>
-              {onCommand && <button type="button" className="lib-mobile-global-search" onClick={onCommand}>全局搜索</button>}
+              {onCommand && <button type="button" className="lib-mobile-global-search" onClick={onCommand}>{t('library.globalSearch')}</button>}
             </div>
           </div>
         </div>
@@ -1318,31 +1349,31 @@ export function LibraryView({ filter, onFilter, onOpen, onExport, onSync, onCanc
         <LiquidSurface tier="control" bucket="lg-refract-pill-lg" className="lib-search-pill">
           <Search className="lib-search-icon h-3.5 w-3.5 shrink-0" strokeWidth={1.5} aria-hidden="true" />
           <input type="search" value={query} onChange={(event) => setQuery(event.currentTarget.value)}
-            aria-label="筛选书架" placeholder="筛选书架…" />
-          {onCommand && <GlassAction className="lib-search-command" onClick={onCommand} aria-label="全局搜索"
-            title="全文搜索 PDF 正文、笔记与手写 (Ctrl+K)">
+            aria-label={t('library.filterAria')} placeholder={t('library.filterPlaceholder')} />
+          {onCommand && <GlassAction className="lib-search-command" onClick={onCommand} aria-label={t('library.globalSearch')}
+            title={t('library.globalSearchTitle')}>
             <Search className="h-3.5 w-3.5 shrink-0" strokeWidth={1.5} aria-hidden="true" />
-            <span>全局搜索</span><kbd className="font-mono-tabular">Ctrl K</kbd>
+            <span>{t('library.globalSearch')}</span><kbd className="font-mono-tabular">Ctrl K</kbd>
           </GlassAction>}
         </LiquidSurface>
         <div className="lib-topbar-actions">
           <div className="lib-primary-actions">
-            {onJoinCollab && <GlassAction size="md" onClick={onJoinCollab} aria-label="加入协作 / 打开链接" title="加入协作 / 打开链接">
-              <Users size={14} strokeWidth={1.5} />加入协作
+            {onJoinCollab && <GlassAction size="md" onClick={onJoinCollab} aria-label={t('library.joinCollabTitle')} title={t('library.joinCollabTitle')}>
+              <Users size={14} strokeWidth={1.5} />{t('library.joinCollab')}
             </GlassAction>}
             {onResetPdfMode && <GlassAction size="md" iconOnly onClick={onResetPdfMode}
-              aria-label="重置 PDF 打开方式" title="重置 PDF 打开方式">
+              aria-label={t('library.resetPdfMode')} title={t('library.resetPdfMode')}>
               <RotateCcw size={14} strokeWidth={1.5} />
             </GlassAction>}
-            <GlassAction size="md" bucket="lg-refract-pill-sm" onClick={onOpen} title="导入 PDF、PPTX、DOCX 或 .inkos 备份">
-              <FilePlus2 className="h-3.5 w-3.5 shrink-0" strokeWidth={1.5} />导入资料
+            <GlassAction size="md" bucket="lg-refract-pill-sm" onClick={onOpen} title={t('library.importFilesTitle')}>
+              <FilePlus2 className="h-3.5 w-3.5 shrink-0" strokeWidth={1.5} />{t('library.importFiles')}
             </GlassAction>
             {canImportFolders && <FolderImportPicker className={secondaryButtonClass} onImport={canImportFolders} />}
             <LiquidPillButton variant="prominent" size="md" className="lib-create-workspace" onClick={createWorkspace}>
-              <Plus className="h-3.5 w-3.5 shrink-0" strokeWidth={1.5} />新建工作区
+              <Plus className="h-3.5 w-3.5 shrink-0" strokeWidth={1.5} />{t('library.newWorkspace')}
             </LiquidPillButton>
             <GlassAction size="md" bucket="lg-refract-pill-sm" active={selecting} onClick={toggleSelecting}>
-              <CheckSquare className="h-3.5 w-3.5 shrink-0" strokeWidth={1.5} />{selecting ? '完成' : '选择'}
+              <CheckSquare className="h-3.5 w-3.5 shrink-0" strokeWidth={1.5} />{selecting ? t('library.done') : t('library.select')}
             </GlassAction>
           </div>
           <LiquidSurface tier="control" bucket="lg-refract-pill-sm" className="lib-utility-capsule">
@@ -1360,32 +1391,32 @@ export function LibraryView({ filter, onFilter, onOpen, onExport, onSync, onCanc
             <div className="lib-filter-bar">
               <div className="lib-heading">
                 <h1>{title}</h1>
-                <span className="lib-heading-count font-mono-tabular">{filter.kind === 'shared' ? sharedVisible.length : visible.length + childFolders.length} 项</span>
+                <span className="lib-heading-count font-mono-tabular">{t('library.itemsCount', { count: filter.kind === 'shared' ? sharedVisible.length : visible.length + childFolders.length })}</span>
               </div>
-              <Popover label="更多操作" align="end" className="lib-mobile-more" triggerClassName="lib-mobile-icon"
+              <Popover label={t('library.moreActions')} align="end" className="lib-mobile-more" triggerClassName="lib-mobile-icon"
                 triggerTestId="mobile-library-more-btn" closeOnSelect trigger={<MoreHorizontal size={20} strokeWidth={1.7} aria-hidden="true" />}>
-                <button type="button" data-menu-item onClick={onOpen}><FilePlus2 size={15} aria-hidden="true" />导入资料</button>
+                <button type="button" data-menu-item onClick={onOpen}><FilePlus2 size={15} aria-hidden="true" />{t('library.importFiles')}</button>
                 {canImportFolders && <button type="button" data-menu-item onClick={() => mobileFolderImport.current?.click()}>
-                  <FolderInput size={15} aria-hidden="true" />导入文件夹
+                  <FolderInput size={15} aria-hidden="true" />{t('library.importFolder')}
                 </button>}
                 {onJoinCollab && <button type="button" data-menu-item onClick={onJoinCollab}>
-                  <Users size={15} aria-hidden="true" />加入协作
+                  <Users size={15} aria-hidden="true" />{t('library.joinCollab')}
                 </button>}
                 {onResetPdfMode && <button type="button" data-menu-item onClick={onResetPdfMode}>
-                  <RotateCcw size={15} aria-hidden="true" />重置 PDF 打开方式
+                  <RotateCcw size={15} aria-hidden="true" />{t('library.resetPdfMode')}
                 </button>}
                 <button type="button" data-menu-item aria-pressed={selecting} onClick={toggleSelecting}>
-                  <CheckSquare size={15} aria-hidden="true" />{selecting ? '完成多选' : '多选'}
+                  <CheckSquare size={15} aria-hidden="true" />{selecting ? t('library.multiSelectDone') : t('library.multiSelect')}
                 </button>
-                <div className="lib-mobile-more-section" role="group" aria-label="排序">
-                  <div className="lib-mobile-more-label">排序</div>
+                <div className="lib-mobile-more-section" role="group" aria-label={t('library.sort')}>
+                  <div className="lib-mobile-more-label">{t('library.sort')}</div>
                   {sortOptions.map(({ value, label }) => <button key={value} type="button" data-menu-item aria-pressed={sort === value}
                     disabled={filter.kind === 'recent'} onClick={() => setSort(value)}>
                     {label}{sort === value && <Check className="lib-mobile-more-check" size={15} aria-hidden="true" />}
                   </button>)}
                 </div>
-                <div className="lib-mobile-more-section" role="group" aria-label="视图">
-                  <div className="lib-mobile-more-label">视图</div>
+                <div className="lib-mobile-more-section" role="group" aria-label={t('library.view')}>
+                  <div className="lib-mobile-more-label">{t('library.view')}</div>
                   <div className="lib-mobile-more-views">
                     {viewOptions.map(({ value, label, icon: Icon }) => <button key={value} type="button" data-menu-item
                       aria-pressed={view === value} onClick={() => setView(value)}>
@@ -1397,51 +1428,51 @@ export function LibraryView({ filter, onFilter, onOpen, onExport, onSync, onCanc
               </Popover>
               {canImportFolders && <FolderImportInput input={mobileFolderImport} onImport={canImportFolders} />}
               <div className="lib-filter-controls">
-                {showWorkspaceFilters && <LiquidSegmented compact ariaLabel="专题类型" className="ink-library-workspace-filter"
+                {showWorkspaceFilters && <LiquidSegmented compact ariaLabel={t('library.filterTypeAria')} className="ink-library-workspace-filter"
                   value={workspaceFilter} onChange={changeWorkspaceFilter}
                   options={workspaceFilters.map(({ id, label }) => ({ value: id, label }))} />}
-                <LiquidSelect<LibrarySort> size="sm" align="end" className="lib-sort-select" ariaLabel="排序"
+                <LiquidSelect<LibrarySort> size="sm" align="end" className="lib-sort-select" ariaLabel={t('library.sort')}
                   value={sort} onChange={setSort} disabled={filter.kind === 'recent'} options={sortOptions} />
-                <LiquidSegmented compact ariaLabel="视图" value={view} onChange={setView}
-                  options={viewOptions.map(({ value, label, icon: Icon }) => ({ value, ariaLabel: `${label}视图`, title: `${label}视图`,
+                <LiquidSegmented compact ariaLabel={t('library.view')} value={view} onChange={setView}
+                  options={viewOptions.map(({ value, label, icon: Icon }) => ({ value, ariaLabel: t('library.viewAria', { label }), title: t('library.viewAria', { label }),
                     label: <span className="inline-flex items-center gap-1"><Icon size={14} strokeWidth={1.5} /><span>{label}</span></span> }))} />
               </div>
             </div>
-            {showWorkspaceFilters && <div className="lib-mobile-filters" role="group" aria-label="专题类型">
+            {showWorkspaceFilters && <div className="lib-mobile-filters" role="group" aria-label={t('library.filterTypeAria')}>
               {workspaceFilters.map(({ id, label }) => <button key={id} type="button" aria-pressed={workspaceFilter === id}
                 onClick={() => changeWorkspaceFilter(id)}>{label}</button>)}
             </div>}
             {showContextActions && <div className="lib-context-actions">
               {activeFolder && <>
                 <span className="mr-1 flex items-center gap-1.5 text-[11.5px] text-[var(--ink-text-muted)]">
-                  <span className="lib-folder-dot" style={{ backgroundColor: folderColor(activeFolder.id) }} />{folderDocuments.length} 份文档（含子文件夹）
+                  <span className="lib-folder-dot" style={{ backgroundColor: folderColor(activeFolder.id) }} />{t('library.folderDocCount', { count: folderDocuments.length })}
                 </span>
                 <GlassAction onClick={() => setEdit({ kind: 'folder', parentId: activeFolder.id })}>
-                  <FolderPlus className="h-3.5 w-3.5" strokeWidth={1.5} />子文件夹
+                  <FolderPlus className="h-3.5 w-3.5" strokeWidth={1.5} />{t('library.subfolder')}
                 </GlassAction>
                 <GlassAction onClick={() => setEdit({ kind: 'folder', folder: activeFolder, parentId: activeFolder.parentId })}>
-                  <Pencil className="h-3.5 w-3.5" strokeWidth={1.5} />重命名
+                  <Pencil className="h-3.5 w-3.5" strokeWidth={1.5} />{t('library.rename')}
                 </GlassAction>
                 <GlassAction disabled={!folderDocuments.length} onClick={() => onExport(folderDocuments, activeFolder.name)}>
-                  <ArrowDownToLine className="h-3.5 w-3.5" strokeWidth={1.5} />导出文件夹
+                  <ArrowDownToLine className="h-3.5 w-3.5" strokeWidth={1.5} />{t('library.exportFolder')}
                 </GlassAction>
                 <GlassAction variant="danger" onClick={() => setEdit({ kind: 'delete-folder', folder: activeFolder })}>
-                  <Trash2 className="h-3.5 w-3.5" strokeWidth={1.5} />删除文件夹
+                  <Trash2 className="h-3.5 w-3.5" strokeWidth={1.5} />{t('library.deleteFolder')}
                 </GlassAction>
               </>}
               {filter.kind === 'trash' && visible.length > 0 && <>
-                <span className="mr-1 text-[11.5px] text-[var(--ink-text-muted)]">回收站中的文档可随时还原</span>
+                <span className="mr-1 text-[11.5px] text-[var(--ink-text-muted)]">{t('library.trashHint')}</span>
                 <GlassAction variant="danger" onClick={() => setEdit({ kind: 'delete', ids: documents.filter((doc) => doc.trashedAt !== null).map((doc) => doc.id), all: true })}>
-                  <Trash2 className="h-3.5 w-3.5" strokeWidth={1.5} />清空回收站
+                  <Trash2 className="h-3.5 w-3.5" strokeWidth={1.5} />{t('library.emptyTrash')}
                 </GlassAction>
               </>}
               {filter.kind === 'recent' && <GlassAction onClick={() => removeRecent()}>
-                <X className="h-3.5 w-3.5" strokeWidth={1.5} />清除未固定历史
+                <X className="h-3.5 w-3.5" strokeWidth={1.5} />{t('library.clearUnpinned')}
               </GlassAction>}
             </div>}
             {error && <div role="alert" className="mb-4 flex items-center justify-between gap-2 rounded-[8px] border border-red-500/30 bg-red-500/8 px-3 py-2 text-[12px] text-red-700 dark:text-red-300">
               <span>{error}</span>
-              <GlassAction iconOnly aria-label="关闭" onClick={() => setError('')}><X className="h-3 w-3" strokeWidth={1.5} /></GlassAction>
+              <GlassAction iconOnly aria-label={t('app.close')} onClick={() => setError('')}><X className="h-3 w-3" strokeWidth={1.5} /></GlassAction>
             </div>}
             {showWelcome && <section className={`lib-empty fv-welcome${welcomeHydrating ? ' is-hydrating' : ''}`}
               aria-label={welcome.label} lang={welcomeLocale} data-welcome-state={welcomeState} role={welcomeHydrating ? 'status' : undefined}>
@@ -1461,68 +1492,69 @@ export function LibraryView({ filter, onFilter, onOpen, onExport, onSync, onCanc
                 </div>}
               </>}
             </section>}
-            {filter.kind === 'shared' && !sharedLoading && detachedDrafts.length > 0 && <section className="lib-detached-drafts-banner" aria-label="已脱离的私有草稿">
-              <div className="lib-detached-drafts-heading"><div><strong>已脱离的私有草稿</strong><span>{detachedDrafts.length} 项 · 仅你可见</span></div>
+            {filter.kind === 'shared' && !sharedLoading && detachedDrafts.length > 0 && <section className="lib-detached-drafts-banner" aria-label={t('library.shared.detachedAria')}>
+              <div className="lib-detached-drafts-heading"><div><strong>{t('library.shared.detachedTitle')}</strong><span>{t('library.shared.detachedMeta', { count: detachedDrafts.length })}</span></div>
                 <span className="lib-detached-drafts-count">{detachedDrafts.length}</span></div>
               <ul>{detachedDrafts.map((draft) => {
                 const days = Math.max(1, Math.ceil((draft.expires_at * 1000 - Date.now()) / 86_400_000));
                 return <li key={draft.id}>
-                  <div><strong>{draft.workspace_title}</strong><span>剩余 {days} 天过期 · {draft.layer_count} 个图层 · {draft.stroke_count} 笔</span></div>
+                  <div><strong>{draft.workspace_title}</strong><span>{t('library.shared.detachedItemMeta', { days, layers: draft.layer_count, strokes: draft.stroke_count })}</span></div>
                   <GlassAction size="sm" disabled={draftExporting !== null} onClick={() => void downloadDetachedDraft(draft)}>
-                    <Download size={13} aria-hidden="true" />{draftExporting === draft.id ? '正在导出…' : '导出私有草稿'}
+                    <Download size={13} aria-hidden="true" />{draftExporting === draft.id ? t('library.shared.exporting') : t('library.shared.exportDraft')}
                   </GlassAction>
                 </li>;
               })}</ul>
             </section>}
-            {filter.kind === 'shared' ? sharedLoading ? <div className="lib-empty" role="status">正在载入共享工作区…</div>
+            {filter.kind === 'shared' ? sharedLoading ? <div className="lib-empty" role="status">{t('library.shared.loading')}</div>
               : sharedVisible.length ? <div className={`lib-grid lib-shared-grid${view === 'list' ? ' is-list' : ''}`}>
                 {sharedVisible.map((item) => <LiquidSurface key={item.workspace_id} tier="surface" bucket="lg-refract-card" className={`lib-shared-card${view === 'list' ? ' is-list' : ''}`}>
-                  <button type="button" onClick={() => onOpenSharedWorkspace?.(item.workspace_id, serverUrl, item.token)} aria-label={`打开共享工作区 ${item.title}`}>
-                    <span className="lib-shared-owner-avatar">{item.owner_avatar_url ? <img src={item.owner_avatar_url} alt="" /> : (item.owner_name ?? '共享').slice(0, 1)}</span>
-                    <span className="lib-shared-copy"><strong>{item.title}</strong><span>{item.owner_name ?? '协作者'} · {formatRelative(item.updated_at ?? 0)}</span></span>
-                    <span className="lib-shared-permission">{item.role === 'editor' ? '可编辑' : '仅查看'}</span>
+                  <button type="button" onClick={() => onOpenSharedWorkspace?.(item.workspace_id, serverUrl, item.token)} aria-label={t('library.shared.openAria', { title: item.title })}>
+                    <span className="lib-shared-owner-avatar">{item.owner_avatar_url ? <img src={item.owner_avatar_url} alt="" /> : (item.owner_name ?? t('library.shared.fallbackAvatar')).slice(0, 1)}</span>
+                    <span className="lib-shared-copy"><strong>{item.title}</strong><span>{item.owner_name ?? t('library.shared.fallbackOwner')} · {formatRelative(item.updated_at ?? 0, Date.now(), locale)}</span></span>
+                    <span className="lib-shared-permission">{item.role === 'editor' ? t('library.shared.roleEditor') : t('library.shared.roleViewer')}</span>
                     <span className="lib-shared-indicators">
-                      <span>{item.allow_fork_export ? '允许另存与导出' : '房主已关闭另存与导出'}</span>
-                      <span>{item.protect_owner_layer ? '原稿已保护' : '公共协作图层'}</span>
+                      <span>{item.allow_fork_export ? t('library.shared.allowExport') : t('library.shared.disallowExport')}</span>
+                      <span>{item.protect_owner_layer ? t('library.shared.ownerProtected') : t('library.shared.publicCollabLayer')}</span>
                     </span>
                     <ArrowRight size={14} aria-hidden="true" />
                   </button>
                 </LiquidSurface>)}
               </div> : <div className="lib-empty"><div className="lib-empty-mark"><Users size={20} strokeWidth={1.5} /></div>
-                <p className="m-0 text-[14px] font-medium">{query ? '没有匹配的共享工作区' : '暂无与我共享的工作区'}</p>
-                <p className="mt-1 text-[12.5px] text-[var(--ink-text-muted)]">{syncEnabled && serverUrl && navigator.onLine !== false ? '接受协作邀请后，工作区会显示在这里。' : '连接账号后查看共享工作区，也可粘贴链接加入。'}</p>
-                {onJoinCollab && <GlassAction size="md" onClick={onJoinCollab} aria-label="加入协作 / 打开链接"><Users size={14} />加入协作 / 打开链接</GlassAction>}
+                <p className="m-0 text-[14px] font-medium">{query ? t('library.shared.emptySearch') : t('library.shared.empty')}</p>
+                <p className="mt-1 text-[12.5px] text-[var(--ink-text-muted)]">{syncEnabled && serverUrl && navigator.onLine !== false ? t('library.shared.emptyOnlineHint') : t('library.shared.emptyOfflineHint')}</p>
+                {onJoinCollab && <GlassAction size="md" onClick={onJoinCollab} aria-label={t('library.joinCollabTitle')}><Users size={14} />{t('library.joinCollabTitle')}</GlassAction>}
               </div>
               : filterNoMatch ? <div className="lib-empty lib-filter-empty" role="status" data-testid="library-filter-no-match">
                 <div className="lib-empty-mark" aria-hidden="true"><Search size={20} strokeWidth={1.5} /></div>
                 <p className="m-0 text-[14px] font-medium">{workspaceFilter !== 'all' && !query.trim()
-                  ? `当前筛选「${activeWorkspaceFilterLabel}」下没有匹配文档` : '当前筛选条件下没有匹配文档'}</p>
+                  ? t('library.empty.filterTypeNoMatch', { label: activeWorkspaceFilterLabel ?? '' }) : t('library.empty.filterNoMatch')}</p>
                 <p className="mt-1 text-[12.5px] text-[var(--ink-text-muted)]">{activeFolder
-                  ? `该文件夹内共有 ${totalInScope} 份文档` : `${['recent', 'starred', 'tag', 'trash'].includes(filter.kind) ? '当前视图内' : '书架中'}共有 ${totalInScope} 份文档`}</p>
-                <LiquidPillButton variant="prominent" size="md" onClick={resetDocumentFilters}>查看全部文档</LiquidPillButton>
+                  ? t('library.empty.folderTotal', { count: totalInScope }) : ['recent', 'starred', 'tag', 'trash'].includes(filter.kind)
+                    ? t('library.empty.viewTotal', { count: totalInScope }) : t('library.empty.shelfTotal', { count: totalInScope })}</p>
+                <LiquidPillButton variant="prominent" size="md" onClick={resetDocumentFilters}>{t('library.empty.showAll')}</LiquidPillButton>
               </div> : visible.length === 0 && childFolders.length === 0 ? showWelcome ? null : <div className="lib-empty">
 
               <div className="lib-empty-mark" aria-hidden="true">
                 {filter.kind === 'trash' ? <Trash2 className="h-5 w-5" strokeWidth={1.5} /> : <BookOpen className="h-5 w-5" strokeWidth={1.5} />}
               </div>
               {filter.kind !== 'trash' && !query && live.length === 0 ? <>
-                <p className="m-0 text-[15px] font-semibold">创建你的第一个专题工作区</p>
-                <p className="mt-1.5 max-w-xs text-[13px] leading-relaxed text-[var(--ink-text-muted)]">在同一工作区自由组合多份资料与无限推导画布</p>
+                <p className="m-0 text-[15px] font-semibold">{t('library.empty.firstTitle')}</p>
+                <p className="mt-1.5 max-w-xs text-[13px] leading-relaxed text-[var(--ink-text-muted)]">{t('library.empty.firstDesc')}</p>
               </> : <>
-                <p className="m-0 text-[14px] font-medium">{query ? `没有匹配「${query}」的文档` : `「${title}」暂无文档`}</p>
+                <p className="m-0 text-[14px] font-medium">{query ? t('library.empty.noSearchMatch', { query }) : t('library.empty.noScopeDocs', { title })}</p>
                 <p className="mt-1 max-w-xs text-[12.5px] text-[var(--ink-text-muted)]">
-                  {filter.kind === 'trash' ? '移到回收站的文档会出现在这里。' : '新建工作区，或导入资料与 .inkos 备份。拖放文件到窗口也可以导入。'}
+                  {filter.kind === 'trash' ? t('library.empty.trashDesc') : t('library.empty.defaultDesc')}
                 </p>
               </>}
               {filter.kind !== 'trash' && !query && <div className="mt-4 flex flex-wrap justify-center gap-2">
                 <LiquidPillButton variant="prominent" size="md" className="lib-create-workspace" onClick={createWorkspace}>
-                  <Plus className="h-3.5 w-3.5" strokeWidth={1.5} />新建工作区
+                  <Plus className="h-3.5 w-3.5" strokeWidth={1.5} />{t('library.newWorkspace')}
                 </LiquidPillButton>
-                <GlassAction size="md" onClick={onOpen}><FilePlus2 className="h-3.5 w-3.5" strokeWidth={1.5} />导入</GlassAction>
+                <GlassAction size="md" onClick={onOpen}><FilePlus2 className="h-3.5 w-3.5" strokeWidth={1.5} />{t('library.empty.import')}</GlassAction>
               </div>}
             </div> : <>
-              {childFolders.length > 0 && <section className="lib-child-folders" aria-label="子文件夹">
-                <h2 className="lib-child-folders-heading">子文件夹</h2>
+              {childFolders.length > 0 && <section className="lib-child-folders" aria-label={t('library.subfoldersHeading')}>
+                <h2 className="lib-child-folders-heading">{t('library.subfoldersHeading')}</h2>
                 <div className={`lib-grid lib-folder-grid${view === 'list' ? ' is-list' : ''}`}>
                   {childFolders.map((folder) => {
                     const directDocuments = folderDocuments.filter((doc) => doc.folderId === folder.id);
@@ -1530,7 +1562,7 @@ export function LibraryView({ filter, onFilter, onOpen, onExport, onSync, onCanc
                     const nestedFolders = folders.filter((child) => child.parentId === folder.id);
                     return <button key={folder.id} type="button" data-folder-context-trigger className="lib-folder-card"
                       style={{ color: folderColor(folder.id) }}
-                      aria-label={`打开文件夹 ${folder.name}`} title={folder.name}
+                      aria-label={t('library.openFolderItem', { name: folder.name })} title={folder.name}
                       onClick={() => switchFilter({ kind: 'folder', value: folder.id })}
                       onContextMenu={(event) => handleFolderContextMenu(event, folder)}
                       onKeyDown={(event) => handleFolderContextKeyDown(event, folder)}>
@@ -1538,7 +1570,10 @@ export function LibraryView({ filter, onFilter, onOpen, onExport, onSync, onCanc
                       <FolderIcon size={16} strokeWidth={1.5} aria-hidden="true" />
                       <span className="lib-folder-card-copy">
                         <span className="lib-folder-card-title">{folder.name}</span>
-                        <span className="lib-folder-card-meta">{nestedFolders.length ? `${nestedFolders.length} 个子文件夹 · ` : ''}{directDocuments.length} 份文档</span>
+                        <span className="lib-folder-card-meta">{t('library.folderCardMeta', {
+                          nested: nestedFolders.length ? t('library.folderCardNested', { count: nestedFolders.length }) : '',
+                          count: directDocuments.length,
+                        })}</span>
                       </span>
                       <ArrowRight className="lib-folder-card-arrow" size={15} strokeWidth={1.5} aria-hidden="true" />
                     </button>;
@@ -1559,33 +1594,33 @@ export function LibraryView({ filter, onFilter, onOpen, onExport, onSync, onCanc
           </div>
         </div>
       </div>
-      {selecting && chosen.length > 0 && <LiquidSurface tier="control" bucket="lg-refract-pill-lg" role="region" aria-label="批量操作"
+      {selecting && chosen.length > 0 && <LiquidSurface tier="control" bucket="lg-refract-pill-lg" role="region" aria-label={t('library.batch.aria')}
         className="lib-batch-bar">
-        <span className="font-mono-tabular text-[12px] font-medium whitespace-nowrap">已选 {chosen.length} 项</span>
-        <PillButton icon={Download} label="批量导出" onClick={() => onExport(chosen)} />
+        <span className="font-mono-tabular text-[12px] font-medium whitespace-nowrap">{t('library.batch.selected', { count: chosen.length })}</span>
+        <PillButton icon={Download} label={t('library.batch.export')} onClick={() => onExport(chosen)} />
         {filter.kind === 'trash' ? <>
-          <PillButton icon={RotateCcw} label="还原" onClick={() => {
+          <PillButton icon={RotateCcw} label={t('library.card.restore')} onClick={() => {
             void Promise.all(chosen.map((doc) => updateDocument(doc.id, { trashedAt: null }))).catch(reportError);
             exitSelect();
           }} />
-          <PillButton icon={Trash2} label="永久删除" danger onClick={() => { setEdit({ kind: 'delete', ids: chosen.map((doc) => doc.id) }); exitSelect(); }} />
+          <PillButton icon={Trash2} label={t('library.card.deleteForever')} danger onClick={() => { setEdit({ kind: 'delete', ids: chosen.map((doc) => doc.id) }); exitSelect(); }} />
         </> : <>
           <div className="relative">
-            <PillButton icon={FolderInput} label="移动" expanded={moveMenu} onClick={() => setMoveMenu((value) => !value)} />
-            {moveMenu && <LiquidSurface tier="modal" bucket="lg-refract-card" className="lib-move-menu" role="group" aria-label="移动到文件夹">
+            <PillButton icon={FolderInput} label={t('library.batch.move')} expanded={moveMenu} onClick={() => setMoveMenu((value) => !value)} />
+            {moveMenu && <LiquidSurface tier="modal" bucket="lg-refract-card" className="lib-move-menu" role="group" aria-label={t('library.card.moveToFolder')}>
               <div className="lib-move-targets">
-                <MoveTarget color="var(--ink-text-muted)" label="书架根目录" onClick={() => { moveDocuments(chosen.map((doc) => doc.id), null, '根目录', false); exitSelect(); }} />
-                {folderRows(folders).map(({ folder }) => <MoveTarget key={folder.id} color={folderColor(folder.id)} label={folder.name}
+                <MoveTarget color="var(--ink-text-muted)" label={t('library.rootFolderFull')} onClick={() => { moveDocuments(chosen.map((doc) => doc.id), null, t('library.rootFolder'), false); exitSelect(); }} />
+                {folderRows(folders, locale).map(({ folder }) => <MoveTarget key={folder.id} color={folderColor(folder.id)} label={folder.name}
                   onClick={() => { moveDocuments(chosen.map((doc) => doc.id), folder.id, folder.name, false); exitSelect(); }} />)}
               </div>
             </LiquidSurface>}
           </div>
-          <PillButton icon={Trash2} label="删除" danger onClick={() => {
+          <PillButton icon={Trash2} label={t('app.delete')} danger onClick={() => {
             void Promise.all(chosen.map((doc) => updateDocument(doc.id, { trashedAt: Date.now() }))).catch(reportError);
             exitSelect();
           }} />
         </>}
-        <GlassAction iconOnly onClick={exitSelect} aria-label="关闭" title="关闭"><X className="h-3.5 w-3.5" strokeWidth={1.5} /></GlassAction>
+        <GlassAction iconOnly onClick={exitSelect} aria-label={t('app.close')} title={t('app.close')}><X className="h-3.5 w-3.5" strokeWidth={1.5} /></GlassAction>
       </LiquidSurface>}
     </main>
     {folderContextMenu && <FolderContextMenu state={folderContextMenu} items={folderMenuItems(folderContextMenu.folder)}
