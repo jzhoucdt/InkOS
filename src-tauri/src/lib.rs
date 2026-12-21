@@ -100,7 +100,7 @@ fn validate_external_url(raw: &str) -> Result<url::Url, String> {
     if parsed.scheme() != "https" && !local_http {
         return Err("外部 URL 必须使用 HTTPS".to_owned());
     }
-    if parsed.host_str().map_or(true, str::is_empty) {
+    if parsed.host_str().is_none_or(str::is_empty) {
         return Err("URL 必须包含主机名".to_owned());
     }
     if !parsed.username().is_empty() || parsed.password().is_some() {
@@ -148,7 +148,7 @@ fn open_system_url(parsed: &url::Url) -> Result<(), String> {
         if result.0 as isize <= 32 {
             return Err("无法打开系统浏览器".to_owned());
         }
-        return Ok(());
+        Ok(())
     }
 
     #[cfg(target_os = "macos")]
@@ -157,7 +157,7 @@ fn open_system_url(parsed: &url::Url) -> Result<(), String> {
             .arg(parsed.as_str())
             .spawn()
             .map_err(|error| format!("无法打开系统浏览器: {error}"))?;
-        return Ok(());
+        Ok(())
     }
 
     #[cfg(target_os = "linux")]
@@ -166,7 +166,7 @@ fn open_system_url(parsed: &url::Url) -> Result<(), String> {
             .arg(parsed.as_str())
             .spawn()
             .map_err(|error| format!("无法打开系统浏览器: {error}"))?;
-        return Ok(());
+        Ok(())
     }
 
     #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
