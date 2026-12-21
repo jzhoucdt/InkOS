@@ -6,7 +6,6 @@ import studyWorkspaceSource from '../../components/studyWorkspace.css?raw';
 import markdownNoteLayerSource from '../../components/markdownNoteLayer.css?raw';
 import spatialLinkSource from '../../components/spatialLink.css?raw';
 import externalDriveModalSource from '../../components/externalDriveModal.css?raw';
-import { MATERIAL_TIER_META, MATERIAL_TIERS, SPRING_DURATIONS, materialClass } from '../../config/designTokens';
 
 const ROOT_VARS = [
   '--mat-l0-fill', '--mat-l0-border', '--mat-l0-text',
@@ -52,9 +51,14 @@ describe('v0.2.7 设计令牌', () => {
   });
 
   it('四个材质工具类齐全，且只有 L2/L3 承担 backdrop-filter 玻璃模糊', () => {
+    const materialTiers = [
+      { tier: 'l0', className: 'ink-material-l0', glass: false },
+      { tier: 'l1', className: 'ink-material-l1', glass: false },
+      { tier: 'l2', className: 'ink-material-l2', glass: true },
+      { tier: 'l3', className: 'ink-material-l3', glass: true },
+    ] as const;
     const backdropFilter = /\bbackdrop-filter\s*:/;
-    for (const tier of MATERIAL_TIERS) {
-      const cls = materialClass(tier);
+    for (const { tier, className: cls, glass } of materialTiers) {
       const selector = `.${cls}`;
       expect(tokensSource, `工具类 ${cls}`).toContain(selector);
       const body = blockBody(tokensSource, selector);
@@ -62,17 +66,8 @@ describe('v0.2.7 设计令牌', () => {
       const optics = opticsSource.includes(selector) ? blockBody(opticsSource, selector) : '';
       expect(body, `${cls} 的背景模糊应在光学层定义`).not.toMatch(backdropFilter);
       expect(backdropFilter.test(optics), `${cls} 的背景模糊应与材质层级一致`)
-        .toBe(MATERIAL_TIER_META[tier].glass);
+        .toBe(glass);
     }
-  });
-
-  it('TS 元数据与 CSS 工具类一一对应，spring 时长档位一致', () => {
-    expect(MATERIAL_TIERS).toEqual(['l0', 'l1', 'l2', 'l3']);
-    for (const tier of MATERIAL_TIERS) {
-      expect(MATERIAL_TIER_META[tier].className).toBe(`ink-material-${tier}`);
-      expect(MATERIAL_TIER_META[tier].label.length).toBeGreaterThan(0);
-    }
-    expect(SPRING_DURATIONS).toEqual({ fast: 110, med: 200, slow: 360 });
   });
 
   it('defines .fv-target-24 (WCAG 2.2 SC 2.5.8) and keeps compact controls at >=24px', () => {

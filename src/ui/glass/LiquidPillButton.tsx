@@ -40,5 +40,3 @@ export function LiquidPillButton({
     </button>
   );
 }
-
-export const LiquidButton = LiquidPillButton;
