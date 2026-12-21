@@ -1402,3 +1402,222 @@ def test_participant_async_backpressure_timeout_closes_queue():
         assert peer.queue.empty()
 
     asyncio.run(exercise())
+
+
+def test_broadcast_serializes_once_per_codec_variant_and_writes_without_reserializing(monkeypatch):
+    async def exercise():
+        real_frame_text = share_rooms._frame_text
+        real_legacy = share_rooms.legacy_room_stroke
+        frame_calls = []
+        legacy_calls = []
+
+        def spy_frame_text(message):
+            frame_calls.append(message)
+            return real_frame_text(message)
+
+        def spy_legacy(op):
+            legacy_calls.append(op)
+            return real_legacy(op)
+
+        monkeypatch.setattr(share_rooms, "_frame_text", spy_frame_text)
+        monkeypatch.setattr(share_rooms, "legacy_room_stroke", spy_legacy)
+
+        class FakeWebSocket:
+            def __init__(self):
+                self.sent = []
+                self.closed = []
+
+            async def send_text(self, text):
+                self.sent.append(text)
+
+            async def close(self, code):
+                self.closed.append(code)
+
+        def make_peers(d1_count, legacy_count):
+            peers = {}
+            for i in range(d1_count):
+                peer = share_rooms._Participant(f"d1-{i}", f"D{i}", "#123456", "guest", compact_strokes=True)
+                peers[peer.client_id] = peer
+            for i in range(legacy_count):
+                peer = share_rooms._Participant(f"leg-{i}", f"L{i}", "#654321", "guest", compact_strokes=False)
+                peers[peer.client_id] = peer
+            return peers
+
+        async def drain_via_write_socket(room):
+            service = share_rooms.ShareService(None)
+            sent_by_peer = {}
+            for client_id, peer in room.peers.items():
+                ws = FakeWebSocket()
+                peer.queue.put_nowait((None, 1000))
+                await service._write_socket(ws, room, peer)
+                sent_by_peer[client_id] = ws.sent
+            return sent_by_peer
+
+        share = {"id": "room-1", "expires_at": None}
+
+        # 1. Non-op frame across mixed codecs serializes exactly once and _write_socket does 0 serializations.
+        mixed_room = share_rooms._Room(share, None, peers=make_peers(3, 3))
+        cursor_msg = {"type": "cursor", "clientId": "sender", "x": 10, "y": 20}
+        mixed_room.broadcast(cursor_msg)
+        assert len(frame_calls) == 1
+        assert len(legacy_calls) == 0
+        sent = await drain_via_write_socket(mixed_room)
+        assert len(frame_calls) == 1
+        expected_cursor_text = real_frame_text(cursor_msg)
+        assert all(texts == [expected_cursor_text] for texts in sent.values())
+
+        # 2. d1 stroke op broadcast to only d1 peers serializes once and skips legacy_room_stroke.
+        stroke = operation("strokes", "s-1", value={
+            "targetId": f"board:{WORKSPACE}",
+            "points": [{"x": 1.25, "y": 2.5, "pressure": 0.5}],
+        })
+        wire_op = {**share_rooms.encode_room_stroke(stroke), "cursor": 7}
+        expected_legacy_op = {**share_rooms.decode_room_stroke(wire_op), "cursor": 7}
+        op_msg = {"type": "op", "clientId": "sender", "op": wire_op}
+
+        frame_calls.clear()
+        legacy_calls.clear()
+        d1_only_room = share_rooms._Room(share, None, peers=make_peers(4, 0))
+        d1_only_room.broadcast(op_msg)
+        assert len(frame_calls) == 1
+        assert len(legacy_calls) == 0
+        sent = await drain_via_write_socket(d1_only_room)
+        assert len(frame_calls) == 1
+        expected_d1_text = real_frame_text(op_msg)
+        assert all(texts == [expected_d1_text] for texts in sent.values())
+
+        # 3. d1 stroke op broadcast to only legacy peers serializes once.
+        frame_calls.clear()
+        legacy_calls.clear()
+        legacy_only_room = share_rooms._Room(share, None, peers=make_peers(0, 4))
+        legacy_only_room.broadcast(op_msg)
+        assert len(frame_calls) == 1
+        assert len(legacy_calls) == 1
+        sent = await drain_via_write_socket(legacy_only_room)
+        assert len(frame_calls) == 1
+        expected_legacy_text = real_frame_text({**op_msg, "op": expected_legacy_op})
+        assert all(texts == [expected_legacy_text] for texts in sent.values())
+
+        # 4. Mixed-codec room (3 d1 + 3 legacy) serializes once per codec variant (2 total).
+        frame_calls.clear()
+        legacy_calls.clear()
+        mixed_op_room = share_rooms._Room(share, None, peers=make_peers(3, 3))
+        mixed_op_room.broadcast(op_msg)
+        assert len(frame_calls) == 2
+        assert len(legacy_calls) == 1
+        sent = await drain_via_write_socket(mixed_op_room)
+        assert len(frame_calls) == 2
+        for cid, texts in sent.items():
+            assert texts == [expected_d1_text if cid.startswith("d1-") else expected_legacy_text]
+
+    asyncio.run(exercise())
+
+
+def test_mixed_codec_room_operation_and_http_catchup_serialize_once_per_codec(room_client, monkeypatch):
+    client, _ = room_client
+    token = create_share(client, permission="edit")["token"]
+    path = f"/api/share/{token}/ws"
+    target = f"board:{WORKSPACE}"
+    original = operation("strokes", "shared-stroke", value={
+        "targetId": target, "points": [{"x": 1.234, "y": 5.678, "pressure": 0.4567}],
+    })
+    wire = share_rooms.encode_room_stroke(original)
+    decoded = share_rooms.decode_room_stroke(wire)
+
+    with ExitStack() as stack:
+        d1_a = stack.enter_context(client.websocket_connect(f"{path}?clientId=d1-a&strokeCodec=d1"))
+        welcome(d1_a)
+        d1_b = stack.enter_context(client.websocket_connect(f"{path}?clientId=d1-b&strokeCodec=d1"))
+        welcome(d1_b)
+        assert d1_a.receive_json()["type"] == "presence"
+        leg_a = stack.enter_context(client.websocket_connect(f"{path}?clientId=leg-a"))
+        welcome(leg_a)
+        for sock in (d1_a, d1_b):
+            assert sock.receive_json()["type"] == "presence"
+        leg_b = stack.enter_context(client.websocket_connect(f"{path}?clientId=leg-b"))
+        welcome(leg_b)
+        for sock in (d1_a, d1_b, leg_a):
+            assert sock.receive_json()["type"] == "presence"
+
+        real_frame_text = share_rooms._frame_text
+        serialized = []
+
+        def spy_frame_text(message):
+            serialized.append(message)
+            return real_frame_text(message)
+
+        monkeypatch.setattr(share_rooms, "_frame_text", spy_frame_text)
+
+        # HTTP catch-up fanout to 2 d1 peers + 2 legacy peers serializes once per codec (2 op frames total).
+        cursor = push(client, original)[0]
+        assert d1_a.receive_json() == {"type": "op", "clientId": "http", "op": {**wire, "cursor": cursor}}
+        assert d1_b.receive_json() == {"type": "op", "clientId": "http", "op": {**wire, "cursor": cursor}}
+        assert leg_a.receive_json() == {"type": "op", "clientId": "http", "op": {**decoded, "cursor": cursor}}
+        assert leg_b.receive_json() == {"type": "op", "clientId": "http", "op": {**decoded, "cursor": cursor}}
+        op_calls = [msg for msg in serialized if msg.get("type") == "op"]
+        assert len(op_calls) == 2
+
+        # Ephemeral cursor broadcast from d1_a to 3 other peers serializes once for fanout.
+        serialized.clear()
+        d1_a.send_json({"type": "cursor", "targetId": target, "x": 3, "y": 4, "tool": "pen", "ts": 1})
+        received = [sock.receive_json() for sock in (d1_b, leg_a, leg_b)]
+        assert all(msg["type"] == "cursor" and msg["clientId"] == "d1-a" for msg in received)
+        broadcast_cursor_calls = [msg for msg in serialized if msg.get("type") == "cursor" and "clientId" in msg]
+        assert len(broadcast_cursor_calls) == 1
+
+
+def test_op_fanout_preserves_per_peer_privacy_filtering_without_leaking(monkeypatch):
+    async def exercise():
+        real_frame_text = share_rooms._frame_text
+        frame_calls = []
+
+        def spy_frame_text(message):
+            frame_calls.append(message)
+            return real_frame_text(message)
+
+        monkeypatch.setattr(share_rooms, "_frame_text", spy_frame_text)
+
+        public_layer = {"id": "layer-pub", "visibility": "public"}
+        private_layer = {"id": "layer-priv", "visibility": "private", "ownerUserId": "owner"}
+        doc = {"id": WORKSPACE, "layers": [public_layer, private_layer]}
+        privacy = share_rooms.CanvasPrivacy(documents=[doc])
+
+        owner = share_rooms._Participant("p-owner", "Owner", "#111111", "owner", user_id="owner", compact_strokes=True)
+        editor = share_rooms._Participant("p-editor", "Editor", "#222222", "editor", user_id="editor", compact_strokes=True)
+        guest_d1 = share_rooms._Participant("p-g1", "G1", "#333333", "guest", user_id=None, compact_strokes=True)
+        guest_leg = share_rooms._Participant("p-g2", "G2", "#444444", "guest", user_id=None, compact_strokes=False)
+
+        doc_op = {
+            **operation("documents", WORKSPACE, value={"layers": [public_layer, private_layer]}),
+            "cursor": 10,
+        }
+        cache = share_rooms._OpFrameCache(doc_op, privacy, client_id="http")
+        owner_frame = cache.frame_for(owner)
+        editor_frame = cache.frame_for(editor)
+        guest_d1_frame = cache.frame_for(guest_d1)
+        guest_leg_frame = cache.frame_for(guest_leg)
+
+        assert [layer["id"] for layer in json.loads(owner_frame.text)["op"]["value"]["layers"]] == [
+            "layer-pub", "layer-priv",
+        ]
+        for restricted in (editor_frame, guest_d1_frame, guest_leg_frame):
+            assert [layer["id"] for layer in json.loads(restricted.text)["op"]["value"]["layers"]] == ["layer-pub"]
+        # Both anonymous guests share the exact same pre-encoded frame (non-stroke op).
+        assert guest_d1_frame is guest_leg_frame
+
+        # Private stroke on owner's private layer is only rendered for owner.
+        frame_calls.clear()
+        priv_stroke = {
+            **operation("strokes", "s-priv", value={
+                "targetId": f"board:{WORKSPACE}", "layerId": "layer-priv", "points": [{"x": 1, "y": 2}],
+            }),
+            "cursor": 11,
+        }
+        priv_cache = share_rooms._OpFrameCache(priv_stroke, privacy, client_id="p-owner")
+        assert priv_cache.frame_for(owner) is not None
+        assert priv_cache.frame_for(editor) is None
+        assert priv_cache.frame_for(guest_d1) is None
+        assert priv_cache.frame_for(guest_leg) is None
+        assert len(frame_calls) == 1
+
+    asyncio.run(exercise())
