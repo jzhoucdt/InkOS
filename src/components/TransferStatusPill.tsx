@@ -3,8 +3,7 @@ import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } fro
 import { useCollabStore } from '../store/collabStore';
 import { formatTransferBytes, formatTransferSpeed, transferDisplayName, useTransferStore, type PdfOpenError, type TransferItem } from '../store/transferStore';
 import { useInkStore } from '../store/useInkStore';
-import { formatSyncStage, type SyncProgressState } from '../sync/syncProgress';
-import { useSyncDisplay } from '../sync/syncDisplay';
+import { formatSyncStage, useSyncDisplay, type SyncProgressState } from '../services/syncService';
 import { LiquidPillButton } from '../ui/glass/LiquidPillButton';
 import { LiquidSurface } from '../ui/glass/LiquidSurface';
 import { SyncPanel } from './SyncPanel';

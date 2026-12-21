@@ -1,10 +1,9 @@
-import { inkDb } from '../db/inkDb';
-import { createSyncClient } from '../sync/syncClient';
+import { createBlobRangeSyncClient, getLocalBlobRecord } from '../services/localDataService';
 import type { InkDocument } from '../types/ink';
 import { parseThumbnailPackHeader, THUMBNAIL_BATCH_SIZE, thumbnailFrameRange } from './thumbnailPackFormat';
 
 async function openBatch(hash: string, count: number) {
-  const local = await inkDb.blobs.get(hash);
+  const local = await getLocalBlobRecord(hash);
   const read = local
     ? async (begin: number, end: number) => new Uint8Array(await local.blob.slice(begin, end).arrayBuffer())
     : await openRemoteBatch(hash);
@@ -31,12 +30,12 @@ async function openRemoteBatch(hash: string) {
   const { getGuestShareAuthHeaders, useCollabStore } = await import('../store/collabStore');
   const shareHeaders = getGuestShareAuthHeaders();
   if (shareHeaders) {
-    return createSyncClient({ serverUrl: useCollabStore.getState().serverUrl, shareHeaders }).createBlobRangeReader(hash, 'thumbnail');
+    return createBlobRangeSyncClient({ serverUrl: useCollabStore.getState().serverUrl, shareHeaders }).createBlobRangeReader(hash, 'thumbnail');
   }
   const { useInkStore } = await import('../store/useInkStore');
   const settings = useInkStore.getState().workspaceSettings;
   if (!settings.syncEnabled || !settings.serverUrl.trim()) throw new Error('Offline');
-  return createSyncClient(settings).createBlobRangeReader(hash, 'thumbnail');
+  return createBlobRangeSyncClient(settings).createBlobRangeReader(hash, 'thumbnail');
 }
 
 export function createThumbnailPackReader(pdfHash: string | undefined, packs: InkDocument['thumbnailPacks'], numPages: number) {

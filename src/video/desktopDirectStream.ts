@@ -1,7 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import {
   ExternalDriveError, getBaiduDirectLink, getWebDavDirectLink, type IntegrationsConfig,
-} from '../sync/externalDriveClient';
+} from '../services/externalDriveService';
 import type { ExternalDriveSource } from '../types/ink';
 
 interface RegisteredDirectStream {

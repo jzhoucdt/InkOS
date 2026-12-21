@@ -5,7 +5,13 @@ import { CanvasPaneOffscreenContext } from '../canvas/canvasPaneVisibility';
 import { collabStyle } from './CollabPresence';
 import { InkCanvas } from '../canvas/InkCanvas';
 import { suiteConfig } from '../config/suiteConfig';
-import { inkDb } from '../db/inkDb';
+import { getRoomBlobCache } from '../services/collabService';
+import { getLocalBlob } from '../services/localDataService';
+import {
+  applyRemoteSessionState, createSyncClient, documentIdForTarget, downloadDocumentBlob, multiWindowSync,
+  openPdfSourceWithWaterfall, registerWorkspacePreview, SyncHttpError, WorkspaceSyncContext,
+  WorkspaceSyncStateMachine, type BlobDownloadProgress,
+} from '../services/syncService';
 import { insertImportedPageFrames } from '../pdf/canvasPageFrameImport';
 import type { ImportPageSize } from '../pdf/pageFrameImport';
 import type { PdfSource } from '../pdf/PdfWorkspace';
@@ -29,10 +35,6 @@ import { restoreWorkspaceSnapshot, SnapshotRestoreError, SnapshotRestoreRefreshE
 import { resolveBoardPaper, resolveScratchpadPaper, selectDocumentLayers, useInkStore } from '../store/useInkStore';
 import { setCurrentReaderPage } from '../store/focusedContext';
 import { readCanvasCamera, saveCanvasCamera } from '../store/canvasCameraStore';
-import { applyRemoteSessionState } from '../sync/sessionHandoff';
-import { multiWindowSync } from '../sync/multiWindowSync';
-import { registerWorkspacePreview, WorkspaceSyncContext, WorkspaceSyncStateMachine } from '../sync/workspaceSyncUiState';
-import { createSyncClient, documentIdForTarget, SyncHttpError, type BlobDownloadProgress } from '../sync/syncClient';
 import type {
   CanvasTargetId, InkDocument, ReadingState,
   SpatialAnchor, SpatialLink, StudyWorkspaceConfig, WorkspacePaneSlot, WorkspaceResource,
@@ -699,7 +701,7 @@ export const StudyWorkspaceView = memo(function StudyWorkspaceView({ doc: rootDo
       void (async () => {
         const shareHeaders = getGuestShareAuthHeaders();
         const roomServer = useCollabStore.getState().serverUrl;
-        const blob = (await inkDb.blobs.get(hash))?.blob;
+        const blob = await getLocalBlob(hash);
         signal.throwIfAborted();
         if (blob) {
           const bytes = new Uint8Array(await blob.arrayBuffer());
@@ -721,7 +723,6 @@ export const StudyWorkspaceView = memo(function StudyWorkspaceView({ doc: rootDo
           if (foreground && !signal.aborted) updateBlob(docId, { source: null, loading: true, downloading: true, progress });
         };
         if (resource.kind === 'pdf') {
-          const { openPdfSourceWithWaterfall } = await import('../sync/pdfBlobSource');
           const pdf = await openPdfSourceWithWaterfall(sync, { docId, workspaceId: doc.id, name: source.name, sha256: hash,
             onProgress, signal });
           signal.throwIfAborted();
@@ -734,7 +735,6 @@ export const StudyWorkspaceView = memo(function StudyWorkspaceView({ doc: rootDo
           return;
         }
         if (shareHeaders) {
-          const { getRoomBlobCache } = await import('../sync/roomBlobCache');
           const cache = await getRoomBlobCache(hash, docId, doc.id);
           const downloadSignal = cache ? AbortSignal.any([cache.signal, signal]) : signal;
           downloadSignal.throwIfAborted();
@@ -752,7 +752,6 @@ export const StudyWorkspaceView = memo(function StudyWorkspaceView({ doc: rootDo
           updateBlob(docId, { source: { ...source, bytes }, loading: false });
           return;
         }
-        const { downloadDocumentBlob } = await import('../sync/workspaceSync');
         signal.throwIfAborted();
         const bytes = new Uint8Array(await (await downloadDocumentBlob(sync, hash, onProgress, {
           documentId: docId, name: source.name, signal,

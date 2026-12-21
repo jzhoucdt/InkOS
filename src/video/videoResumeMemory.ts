@@ -1,3 +1,4 @@
+import { readVideoResumeRaw, removeVideoResumeKeys, UI_STORAGE_KEYS, writeVideoResumeRaw } from '../services/uiStorage';
 import type { WorkspaceResource } from '../types/ink';
 
 export interface VideoResumeRecord {
@@ -6,7 +7,7 @@ export interface VideoResumeRecord {
   updatedAt: number;
 }
 
-const STORAGE_PREFIX = 'inkos:video-resume:v1:';
+const STORAGE_PREFIX = UI_STORAGE_KEYS.videoResumePrefix;
 const MIN_RESUME_SECONDS = 2;
 const END_MARGIN_SECONDS = 5;
 const END_RATIO_THRESHOLD = 0.98;
@@ -32,13 +33,7 @@ export function isNearVideoEnd(currentTime: number, duration: number): boolean {
 }
 
 export function clearVideoResumePosition(keys: readonly string[]): void {
-  try {
-    for (const key of keys) {
-      window.localStorage.removeItem(key);
-    }
-  } catch {
-    // localStorage may be unavailable in restricted contexts.
-  }
+  removeVideoResumeKeys(keys);
 }
 
 export function saveVideoResumePosition(keys: readonly string[], currentTime: number, duration: number): void {
@@ -52,24 +47,12 @@ export function saveVideoResumePosition(keys: readonly string[], currentTime: nu
     duration: Number.isFinite(duration) && duration > 0 ? duration : 0,
     updatedAt: Date.now(),
   };
-  const serialized = JSON.stringify(record);
-  try {
-    for (const key of keys) {
-      window.localStorage.setItem(key, serialized);
-    }
-  } catch {
-    // Storage quota or restricted browsing mode.
-  }
+  writeVideoResumeRaw(keys, JSON.stringify(record));
 }
 
 export function readVideoResumePosition(keys: readonly string[], duration: number): number | null {
   for (const key of keys) {
-    let raw: string | null = null;
-    try {
-      raw = window.localStorage.getItem(key);
-    } catch {
-      return null;
-    }
+    const raw = readVideoResumeRaw(key);
     if (!raw) continue;
     try {
       const parsed = JSON.parse(raw) as Partial<VideoResumeRecord>;

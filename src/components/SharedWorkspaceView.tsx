@@ -3,19 +3,20 @@ import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNod
 import { runtimeAdapter } from '../runtime/adapter';
 import { buildDesktopDeepLinkUrl } from '../runtime/deepLink';
 import { CanvasInteractionProvider, useCanvasInteraction } from '../canvas/canvasInteraction';
-import { getAccountGuardState, readPersonalAccountSettings, revokeAccountSession } from '../db/accountSessionGuard';
 import { WorkspaceOcrSubscription } from '../engine/workspaceOcr';
 import { listPdfPages } from '../pdf/pdfPageOrder';
+import { getAccountGuardState, readPersonalAccountSettings, revokeAccountSession } from '../services/authService';
+import {
+  CollabHttpError, fetchShareInfo, fetchShareSkeletonBundle, getGuestRoomAccountSettings, prepareGuestCollabRoom,
+  unlockShare, type PreparedGuestRoom, type ShareInfo, type SharePermission, type ShareSkeletonProgress,
+} from '../services/collabService';
+import { createSyncClient, emitCloudQuotaNotice, isCloudQuotaError, isSameTrustedOrigin } from '../services/syncService';
+import { readShareNickname, writeShareNickname } from '../services/uiStorage';
 import { useCollabStore } from '../store/collabStore';
 import { findGroup } from '../store/dockLayout';
 import { updateReadingState } from '../store/library';
 import { useInkStore } from '../store/useInkStore';
 import { authorizedWorkspaceView, resourceForDockTab, resolveStudyWorkspace, workspaceHasPdf } from '../store/workspaceModel';
-import { getGuestRoomAccountSettings, prepareGuestCollabRoom, type PreparedGuestRoom } from '../sync/collabBridge';
-import { CollabHttpError, fetchShareInfo, unlockShare, type ShareInfo, type SharePermission } from '../sync/collabClient';
-import { fetchShareSkeletonBundle, type ShareSkeletonProgress } from '../sync/shareBundle';
-import { createSyncClient, isCloudQuotaError, isSameTrustedOrigin } from '../sync/syncClient';
-import { emitCloudQuotaNotice } from '../sync/cloudQuotaNotice';
 import type { InkDocument, WorkspaceSettings } from '../types/ink';
 import { LiquidPillButton } from '../ui/glass/LiquidPillButton';
 import { LiquidSurface } from '../ui/glass/LiquidSurface';
@@ -28,7 +29,6 @@ import { ShareHydrationPill } from './ShareHydrationPill';
 import { RoomTransferStatusPill } from './TransferStatusPill';
 import './sharedWorkspaceView.css';
 
-const nicknameStorageKey = 'inkos-share-nickname';
 const noop = () => undefined;
 const noGuestDocuments: InkDocument[] = [];
 
@@ -91,11 +91,11 @@ function joinProblem(error: unknown, phase: 'info' | 'join' = 'join'): JoinProbl
 }
 
 function readNickname(): string {
-  try { return window.localStorage.getItem(nicknameStorageKey) ?? ''; } catch { return ''; }
+  return readShareNickname();
 }
 
 function rememberNickname(nickname: string): void {
-  try { window.localStorage.setItem(nicknameStorageKey, nickname); } catch { /* Storage is optional. */ }
+  writeShareNickname(nickname);
 }
 
 function useCooldown(retryAt?: number): number {

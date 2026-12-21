@@ -1,6 +1,6 @@
 import { LiquidPillButton, LiquidSurface } from '../ui/glass';
-import type { CloudAccessNotice } from '../sync/cloudAccessNotice';
-import { validateExternalActionUrl } from '../sync/safeExternalActionUrl';
+import { validateExternalActionUrl } from '../services/authService';
+import type { CloudAccessNotice } from '../services/syncService';
 import { openExternalUrl } from '../runtime/externalUrl';
 
 const fallback: Record<CloudAccessNotice['status'], string> = {

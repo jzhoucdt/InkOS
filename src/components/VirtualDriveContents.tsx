@@ -4,11 +4,10 @@ import { buildDesktopDeepLinkUrl } from '../runtime/deepLink';
 import { openExternalUrl } from '../runtime/externalUrl';
 import { addResourceToWorkspace, focusOrOpenDockResource } from '../store/library';
 import {
-  downloadBaiduFile, downloadWebDavFile, ExternalDriveError, listBaiduFiles, listWebDavFiles, resolveIntegrationsConfig,
-  type ExternalDriveItem,
-} from '../sync/externalDriveClient';
-import { externalOriginMatches, normalizeExternalRemotePath, sortVirtualDriveEntries,
-  virtualDriveDirectoryKey } from '../sync/virtualDriveFiles';
+  downloadBaiduFile, downloadWebDavFile, ExternalDriveError, externalOriginMatches, listBaiduFiles,
+  listWebDavFiles, normalizeExternalRemotePath, resolveIntegrationsConfig, sortVirtualDriveEntries,
+  virtualDriveDirectoryKey, type ExternalDriveItem,
+} from '../services/externalDriveService';
 import type { ExternalDriveSource, ExternalFileOrigin, ExternalFolderMount, InkDocument, StudyWorkspaceConfig,
   WorkspaceResource } from '../types/ink';
 import { randomUuid } from '../utils/randomUuid';

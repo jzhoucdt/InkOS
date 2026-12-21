@@ -12,7 +12,7 @@ import { computePdfBarDodgeOffset, getPenWheelObstacle, rectsOverlap, subscribeP
 import { createScratchpadCameraMemory } from '../components/scratchpadCamera';
 import { useSpatialLinkContext } from '../components/spatialLinkContext';
 import { indexPdfPageAnchors, resolveAnchorJump, scratchpadPageIdOf, scratchpadTargetId, type ScratchpadAnchor } from '../components/scratchpadAnchors';
-import { inkDb } from '../db/inkDb';
+import { getLocalKvValue, putLocalKvValue } from '../services/localDataService';
 import { useCollabStore } from '../store/collabStore';
 import { openDockTarget } from '../store/library';
 import { useTransferStore } from '../store/transferStore';
@@ -219,7 +219,7 @@ export const PdfWorkspace = memo(function PdfWorkspace({ source, zoom, setZoom, 
       const { width, height } = firstPage.getViewport({ scale: 1 });
       const sizeKey = source.sha256 ? `pdf-page-sizes:${source.sha256}` : undefined;
       const cached = sizeKey ? recentPageSizes.get(sizeKey) ??
-        (await inkDb.kv.get(sizeKey).catch(() => undefined))?.value as Map<number, PageSize> | undefined : undefined;
+        await getLocalKvValue<Map<number, PageSize>>(sizeKey).catch(() => undefined) : undefined;
       if (controller.signal.aborted) return;
       const measured = new Map(cached instanceof Map ? cached : []);
       measured.set(1, { width, height });
@@ -460,7 +460,7 @@ function PdfDocumentViewport({ source, loaded, zoom, setZoom, registerFit, onCli
     recentPageSizes.delete(loaded.sizeKey);
     recentPageSizes.set(loaded.sizeKey, measured);
     if (recentPageSizes.size > 6) recentPageSizes.delete(recentPageSizes.keys().next().value!);
-    void inkDb.kv.put({ key: loaded.sizeKey, value: measured }).catch(() => undefined);
+    void putLocalKvValue(loaded.sizeKey, measured).catch(() => undefined);
   }, [loaded, measured]);
 
   useEffect(() => {

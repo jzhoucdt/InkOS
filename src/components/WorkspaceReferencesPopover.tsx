@@ -11,7 +11,7 @@ import {
 } from '../store/spatialLinks';
 import { useInkStore } from '../store/useInkStore';
 import { collectWorkspaceDocIds, resolveStudyWorkspace, targetBelongsToWorkspace } from '../store/workspaceModel';
-import { documentIdForTarget } from '../sync/syncClient';
+import { documentIdForTarget } from '../services/syncService';
 import type { InkDocument, SpatialAnchor, SpatialLink, WorkspaceResource } from '../types/ink';
 import { LiquidSurface } from '../ui/glass/LiquidSurface';
 import { iconButtonClass } from './Popover';

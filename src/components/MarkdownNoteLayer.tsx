@@ -7,7 +7,7 @@ import { useInkStore } from '../store/useInkStore';
 import { DOC_REF_TITLE_HEIGHT, docRefPreviewHeight } from '../store/docRefCards';
 import type { CanvasImage, DocRefCard, InkSelection, MarkdownNote, PaperConfig, PdfClipCard } from '../types/ink';
 import { LiquidSurface } from '../ui/glass/LiquidSurface';
-import { useEntityImageState } from '../sync/clipBlobStorage';
+import { useEntityImageState } from '../services/localDataService';
 import './markdownNoteLayer.css';
 
 interface Props {

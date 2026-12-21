@@ -5,7 +5,7 @@ import { useSpatialLinkContext } from '../components/spatialLinkContext';
 import { computePointsBBox } from '../engine/spatialIndex';
 import { openDocumentReference } from '../store/spatialLinkNavigation';
 import { useInkStore } from '../store/useInkStore';
-import { documentIdForTarget } from '../sync/syncClient';
+import { documentIdForTarget } from '../services/syncService';
 import type { CanvasPageFrame, InkDocument, SpatialLink } from '../types/ink';
 import { LiquidSurface } from '../ui/glass/LiquidSurface';
 import { releaseCanvas } from './pdfClipCapture';

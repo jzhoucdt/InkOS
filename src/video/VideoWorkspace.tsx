@@ -9,7 +9,7 @@ import { getGuestShareAuthHeaders, useCollabStore } from '../store/collabStore';
 import { captureResourceAnchor, useResourceJump, type ResourcePaneProps } from '../store/resourceAnchors';
 import { formatMediaTime } from '../store/spatialLinks';
 import { useInkStore } from '../store/useInkStore';
-import { ExternalDriveError } from '../sync/externalDriveClient';
+import { ExternalDriveError } from '../services/externalDriveService';
 import { LiquidPillButton } from '../ui/glass/LiquidPillButton';
 import { LiquidSelect } from '../ui/glass/LiquidSelect';
 import { LiquidSurface } from '../ui/glass/LiquidSurface';

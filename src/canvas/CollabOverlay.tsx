@@ -1,7 +1,7 @@
 import { memo, useEffect, useMemo, type CSSProperties } from 'react';
 import { useCollabStore, type RemoteLiveStroke } from '../store/collabStore';
 import { useInkStore } from '../store/useInkStore';
-import { documentIdForTarget } from '../sync/syncClient';
+import { documentIdForTarget } from '../services/syncService';
 import type { CanvasTargetId } from '../types/ink';
 import { screen, type Camera, type Point } from './geometry';
 import './collabOverlay.css';

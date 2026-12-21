@@ -1,6 +1,6 @@
 import { CloudUpload } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { createExitSyncGuard, type ExitPrompt, type ExitSyncGuardDependencies } from '../sync/exitSyncGuard';
+import { createExitSyncGuard, type ExitPrompt, type ExitSyncGuardDependencies } from '../services/syncService';
 import { LiquidPillButton } from '../ui/glass/LiquidPillButton';
 import { Dialog } from './Dialog';
 import './exitSyncGuardModal.css';

@@ -2,7 +2,7 @@ import { ArrowDown, ArrowUp, Eye, EyeOff, GripVertical, LockKeyhole, LockKeyhole
 import { useId, useRef, useState, type ComponentProps } from 'react';
 import { autoLayerIdForTool, isWritableLayer, resolveImageLayerId, resolveManualLayer, resolveNoteLayerId, resolveStrokeLayerId } from '../store/layers';
 import { AI_AUTHOR_KEY, authorFilterHelper, selectDocumentLayers, useInkStore } from '../store/useInkStore';
-import { documentIdForTarget } from '../sync/syncClient';
+import { documentIdForTarget } from '../services/syncService';
 import type { CanvasTargetId, LayerId, LayerMeta, LayerMode } from '../types/ink';
 import { LiquidSlider } from '../ui/glass/LiquidSlider';
 import { LiquidSurface } from '../ui/glass/LiquidSurface';

@@ -9,7 +9,7 @@ import { useTransferStore } from '../store/transferStore';
 import { selectCanRedo, selectCanUndo, useInkStore } from '../store/useInkStore';
 import { getDockLayoutPreset, listAllTabs, type DockLayoutPreset } from '../store/dockLayout';
 import { addBoard, setWorkspaceDockPreset, showLibrary } from '../store/library';
-import type { SyncProgressState } from '../sync/syncProgress';
+import type { SyncProgressState } from '../services/syncService';
 import type { CanvasTargetId, InkDocument } from '../types/ink';
 import { LiquidSurface } from '../ui/glass/LiquidSurface';
 import { LiquidPillButton } from '../ui/glass/LiquidPillButton';

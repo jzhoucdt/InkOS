@@ -7,13 +7,12 @@ import { healTauriServerUrl } from '../config/tauriOrigin';
 import { runtimeAdapter } from '../runtime/adapter';
 import { useInkStore } from '../store/useInkStore';
 import {
-  applyVerifiedAccount, fallbackLifeosIdConfig, fetchInkAuthCaptchaConfig, fetchLifeosIdConfig, fetchLifeosMe, loginLifeosId, refreshActiveSuiteProfile,
-  registerLifeosId, sendLifeosSmsCode, validateInviteCode, type LifeosIdConfig,
-} from '../sync/ssoClient';
-import { createSyncClient, normalizeSyncUrl, SyncHttpError, type AuthSession, type PhoneAuthConfig, type StandaloneAuthConfig } from '../sync/syncClient';
-import { assertWorkspaceSyncAccount } from '../sync/workspaceSync';
-import { ensurePreCloudMergeSafetySnapshot } from '../sync/localSafetySnapshot';
-import { applyCanonicalOriginMigration, isHostedCloudMode } from '../sync/canonicalOrigin';
+  applyCanonicalOriginMigration, applyVerifiedAccount, assertWorkspaceSyncAccount, ensurePreCloudMergeSafetySnapshot,
+  fallbackLifeosIdConfig, fetchInkAuthCaptchaConfig, fetchLifeosIdConfig, fetchLifeosMe, isHostedCloudMode,
+  loginLifeosId, probeLifeosIdConfig, refreshActiveSuiteProfile, registerLifeosId, sendLifeosSmsCode,
+  validateInviteCode, type LifeosIdConfig,
+} from '../services/authService';
+import { createSyncClient, normalizeSyncUrl, SyncHttpError, type AuthSession, type PhoneAuthConfig, type StandaloneAuthConfig } from '../services/syncService';
 import { LiquidPillButton } from '../ui/glass/LiquidPillButton';
 import { LiquidSegmented } from '../ui/glass/LiquidSegmented';
 import { Dialog } from './Dialog';
@@ -140,9 +139,8 @@ export function CloudAuthModal({ onClose, onSuccess, serverUrl: suppliedServerUr
     if (!url.trim()) return;
     let disposed = false;
     const controller = new AbortController();
-    void fetch(`${normalizeSyncUrl(url)}/api/id/config`, { credentials: 'omit', cache: 'no-store', signal: controller.signal })
-      .then((response) => { if (!disposed) setIdConfigProbe({ url, available: response.ok, missing: response.status === 404 }); })
-      .catch(() => { if (!disposed) setIdConfigProbe({ url, available: false, missing: false }); });
+    void probeLifeosIdConfig(url, controller.signal)
+      .then((result) => { if (!disposed) setIdConfigProbe({ url, ...result }); });
     return () => { disposed = true; controller.abort(); };
   }, [url]);
 

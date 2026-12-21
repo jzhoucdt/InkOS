@@ -18,8 +18,7 @@ import { AI_AUTHOR_KEY, authorFilterHelper, getIncrementalStrokeChanges, selectD
 import { getCollabRoomClient, useCollabStore } from '../store/collabStore';
 import { resolveMathAutoMode } from '../store/libraryState';
 import { autoLayerIdForBrush, isWritableLayer, resolveImageLayerId, resolveManualLayer, resolveNoteLayerId, resolveStrokeLayerId } from '../store/layers';
-import { documentIdForTarget } from '../sync/syncClient';
-import { strokeFadeOpacity, WorkspaceSyncContext } from '../sync/workspaceSyncUiState';
+import { documentIdForTarget, strokeFadeOpacity, WorkspaceSyncContext } from '../services/syncService';
 import { MarkdownNoteLayer } from '../components/MarkdownNoteLayer';
 import { SpatialLinkLayer } from '../components/SpatialLinkLayer';
 import { regionAroundPoint, useSpatialLinkContext } from '../components/spatialLinkContext';

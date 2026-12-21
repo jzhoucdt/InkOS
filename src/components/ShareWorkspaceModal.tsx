@@ -6,17 +6,14 @@ import { useCollabStore } from '../store/collabStore';
 import { captureWorkspaceSnapshot } from '../store/timeMachine';
 import { useInkStore } from '../store/useInkStore';
 import {
-  deleteAclEntry, getAclNode, normalizeAclNode, updateAclInherit, updatePermanentLink, upsertAclEntry,
-  getWorkspaceSharePolicy, inviteWorkspaceMember, removeWorkspaceMember, updateWorkspaceSharePolicy,
-  type AclNodeState, type AclResourceKind, type AclRole, type LinkPermission, type WorkspaceCollaborator,
-  type WorkspaceLinkAccess, type WorkspaceSharePolicy,
-} from '../sync/aclClient';
-import {
-  CollabHttpError, createWorkspaceShare, getWorkspaceShare, revokeWorkspaceShare,
-  rotateWorkspaceShare, updateWorkspaceShare, type ShareSummary,
-} from '../sync/collabClient';
-import { cacheShareToken, readShareToken, subscribeShareTokenChanges } from '../sync/collabShareLink';
-import { SyncHttpError } from '../sync/syncClient';
+  cacheShareToken, CollabHttpError, createWorkspaceShare, deleteAclEntry, getAclNode, getWorkspaceShare,
+  getWorkspaceSharePolicy, inviteWorkspaceMember, normalizeAclNode, readShareToken, removeWorkspaceMember,
+  revokeWorkspaceShare, rotateWorkspaceShare, subscribeShareTokenChanges, updateAclInherit, updatePermanentLink,
+  updateWorkspaceShare, updateWorkspaceSharePolicy, upsertAclEntry,
+  type AclNodeState, type AclResourceKind, type AclRole, type LinkPermission, type ShareSummary,
+  type WorkspaceCollaborator, type WorkspaceLinkAccess, type WorkspaceSharePolicy,
+} from '../services/collabService';
+import { SyncHttpError } from '../services/syncService';
 import { mountSpringLens } from '../ui/glass/glassEngine';
 import { LiquidPillButton } from '../ui/glass/LiquidPillButton';
 import { LiquidSelect } from '../ui/glass/LiquidSelect';

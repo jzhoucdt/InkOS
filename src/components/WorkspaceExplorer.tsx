@@ -23,9 +23,7 @@ import {
 import type { ExternalFileOrigin, InkDocument, StudyWorkspaceConfig, WorkspaceResource, WorkspaceResourceGroup } from '../types/ink';
 import { captureFolderDrop, extractFolderDrop } from '../utils/folderDropImport';
 import { randomUuid } from '../utils/randomUuid';
-import { configuredCloudSync } from '../sync/workspaceCloudState';
-import { syncWorkspace, waitForWorkspaceSyncIdle } from '../sync/workspaceSync';
-import { MAX_CLOUD_BLOB_BYTES } from '../sync/transferConstants';
+import { configuredCloudSync, MAX_CLOUD_BLOB_BYTES, syncWorkspace, waitForWorkspaceSyncIdle } from '../services/syncService';
 import { invalidateVirtualDriveDirectoryCache, VirtualDriveContents } from './VirtualDriveContents';
 import { parseWebPaneUrl } from '../web/webPaneUrl';
 import { DocumentBacklinksDialog } from './DocumentBacklinksDialog';

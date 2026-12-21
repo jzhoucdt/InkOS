@@ -1,6 +1,4 @@
 import {
-  liveQuery } from 'dexie';
-import {
   AlertCircle, ArrowDownToLine, ArrowRight, ArrowUp, BookOpen, Check, CheckSquare, ChevronDown, ChevronRight, CircleHelp, Clock, CloudDownload, Copy, Download,
   FilePlus2, FileText, Folder as FolderIcon, FolderInput, FolderPlus, Hash, LayoutGrid, Layers, Link2, List, Menu, Moon, MoreHorizontal,
   Pencil, Pin, Plus, RotateCcw, Search, Settings, Sparkles, Star, Sun, Tag, Trash2, X, Cloud, CloudCheck, HardDrive, Users, Upload, type LucideIcon,
@@ -9,8 +7,14 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState, type Componen
 import { createPortal } from 'react-dom';
 import { useCanvasInteraction } from '../canvas/canvasInteraction';
 import { suiteConfig } from '../config/suiteConfig';
-import { inkDb } from '../db/inkDb';
+import { exportDetachedPrivateDraft, fetchDetachedPrivateDrafts, fetchSharedWithMeWorkspaces } from '../services/collabService';
 import { cacheCoverDataUrl, coverSyncConnection, fetchCoverThumbnail, readLocalCoverThumbnail } from '../services/coverThumbnailSync';
+import { subscribeLocalBlobKeys } from '../services/localDataService';
+import {
+  evictWorkspaceLocalBlobs, isCoverBlobHash, pinWorkspaceOffline, setWorkspaceLocalOnly, uploadWorkspaceToCloud,
+  type DetachedPrivateDraft, type SharedWorkspaceItem, type SyncConfig, type SyncProgressState,
+} from '../services/syncService';
+import { readCollapsedFolderIds, readWelcomeDismissed, writeCollapsedFolderIds, writeWelcomeDismissed } from '../services/uiStorage';
 import { DOC_REF_MIME } from '../store/docRefCards';
 import { useInkStore } from '../store/useInkStore';
 import { closeTab, createStudyWorkspace, deleteFolder, documentOrder, duplicateWorkspace, openTab,
@@ -19,11 +23,6 @@ import { formatTransferBytes, selectActiveUploadForWorkspace, useTransferStore }
 import { isDocumentResource, resolveStudyWorkspace } from '../store/workspaceModel';
 import { listAllGroups } from '../store/dockLayout';
 import { getTrashCountdown, purgeTrashWorkspaces } from '../store/trashRetention';
-import { type DetachedPrivateDraft, type SharedWorkspaceItem, type SyncConfig } from '../sync/syncClient';
-import { exportDetachedPrivateDraft, fetchDetachedPrivateDrafts, fetchSharedWithMeWorkspaces } from '../sync/aclClient';
-import { evictWorkspaceLocalBlobs, pinWorkspaceOffline, setWorkspaceLocalOnly, uploadWorkspaceToCloud } from '../sync/workspaceCloudState';
-import { isCoverBlobHash } from '../sync/workspaceBlobReferences';
-import type { SyncProgressState } from '../sync/syncProgress';
 import type { Folder, InkDocument } from '../types/ink';
 import { captureFolderDrop, extractFolderDrop, type FolderDropExtraction } from '../utils/folderDropImport';
 import { mountSpringLens } from '../ui/glass/glassEngine';
@@ -325,13 +324,8 @@ function folderRows(folders: Folder[]) {
   return rows;
 }
 
-const collapsedFoldersStorageKey = 'inkos.library.collapsedFolders.v1';
-
 function readCollapsedFolders(): Set<string> {
-  try {
-    const value: unknown = JSON.parse(localStorage.getItem(collapsedFoldersStorageKey) ?? '[]');
-    return new Set(Array.isArray(value) ? value.filter((id): id is string => typeof id === 'string') : []);
-  } catch { return new Set(); }
+  return readCollapsedFolderIds();
 }
 
 function folderAncestorIds(folderId: string, folders: Folder[]): string[] {
@@ -856,13 +850,10 @@ export function LibraryView({ filter, onFilter, onOpen, onExport, onSync, onCanc
   onImportFolders?: ImportFolders;
   onSettings?(): void; onCloudAuth(): void; onAbout?(): void; onCommand?(): void;
 }) {
-  const [welcomeDismissed, setWelcomeDismissed] = useState(() => {
-    try { return localStorage.getItem('folven-canvas-welcome-dismissed') === 'true'; }
-    catch { return false; }
-  });
+  const [welcomeDismissed, setWelcomeDismissed] = useState(readWelcomeDismissed);
   const dismissWelcome = () => {
     setWelcomeDismissed(true);
-    try { localStorage.setItem('folven-canvas-welcome-dismissed', 'true'); } catch { /* The welcome remains dismissed for this session. */ }
+    writeWelcomeDismissed(true);
   };
   const allDocuments = useInkStore((state) => state.documents);
   const summaries = useMemo(() => shelfSummaries(allDocuments), [allDocuments]);
@@ -871,8 +862,7 @@ export function LibraryView({ filter, onFilter, onOpen, onExport, onSync, onCanc
   const recentIds = useInkStore((state) => state.recentIds);
   const [collapsedFolders, setCollapsedFolders] = useState(readCollapsedFolders);
   useEffect(() => {
-    try { localStorage.setItem(collapsedFoldersStorageKey, JSON.stringify([...collapsedFolders])); }
-    catch { /* Folder navigation also works without browser storage. */ }
+    writeCollapsedFolderIds(collapsedFolders);
   }, [collapsedFolders]);
   const activeFolderId = filter.kind === 'folder' ? filter.value : undefined;
   useEffect(() => {
@@ -950,10 +940,10 @@ export function LibraryView({ filter, onFilter, onOpen, onExport, onSync, onCanc
   const [cachedHashes, setCachedHashes] = useState<Set<string>>();
   useEffect(() => {
     if (!syncEnabled) return;
-    const subscription = liveQuery(() => inkDb.blobs.toCollection().primaryKeys()).subscribe({
-      next: (hashes) => setCachedHashes(new Set(hashes)),
-      error: () => setCachedHashes(undefined),
-    });
+    const subscription = subscribeLocalBlobKeys(
+      (hashes) => setCachedHashes(new Set(hashes)),
+      () => setCachedHashes(undefined),
+    );
     return () => subscription.unsubscribe();
   }, [syncEnabled]);
   const themeMode = useInkStore((state) => state.themeSettings.mode);

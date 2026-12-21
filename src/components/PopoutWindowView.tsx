@@ -13,7 +13,7 @@ import {
   DEFAULT_GLOBAL_CANVAS_TITLE, dockTabForResource, resourceForDockTab, resolveCanvasTargetId, resolveDockTabTargetId,
   resolveStudyWorkspace, workspaceHasPdf,
 } from '../store/workspaceModel';
-import { multiWindowSync, type MainDockGroup } from '../sync/multiWindowSync';
+import { ensureWorkspaceSynced, multiWindowSync, type MainDockGroup } from '../services/syncService';
 import { LiquidSurface } from '../ui/glass/LiquidSurface';
 import { CompanionNotesHeader } from './CompanionScratchpad';
 import { FloatingPenBox } from './FloatingPenBox';
@@ -57,7 +57,6 @@ function PopoutContent({ params }: { params: PopoutParams }) {
       const { syncEnabled, serverUrl, authToken, accountId } = useInkStore.getState().workspaceSettings;
       if (!active || !syncEnabled || !serverUrl.trim()) return;
       try {
-        const { ensureWorkspaceSynced } = await import('../sync/workspaceSync');
         if (active) {
           const current = useInkStore.getState();
           const root = current.documents.find(({ id }) => id === workspaceId);

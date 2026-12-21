@@ -3,10 +3,13 @@ import { Check, Cpu, Database, Info, LogIn, LogOut, Moon, PenLine, RotateCcw, Sc
 import { useEffect, useId, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react';
 import { PAPER_TONE_PRESETS, paperColors, paperLineColors, resolvePaperBackground, resolvePaperLineColor, resolvePaperTone } from '../canvas/paperRenderer';
 import { clearTileCaches, getTileCacheStats } from '../canvas/tileCache';
-import { useSyncDisplay } from '../sync/syncDisplay';
 import { DEFAULT_ACCENT, effectiveAccent, suiteConfig } from '../config/suiteConfig';
-import { inkDb } from '../db/inkDb';
-import { clearPdfTextFtsCache } from '../db/pdfTextIndex';
+import { clearActiveSuiteProfile } from '../services/authService';
+import { clearPdfTextFtsCache, clearThumbnailCache, getFtsCacheSample, getThumbnailCacheSample } from '../services/localDataService';
+import {
+  createSyncClient, listWorkspaceSnapshots, normalizeSyncUrl, restoreWorkspaceSnapshot, saveWorkspaceSnapshot,
+  useSyncDisplay, type SyncConfig, type WorkspaceSnapshot,
+} from '../services/syncService';
 import type { MathResultFormat } from '../engine/mathNotes';
 import { applyPressureCurve } from '../engine/pressure';
 import { runtimeAdapter, type RuntimeInfo } from '../runtime/adapter';
@@ -17,9 +20,6 @@ import { flushLibrary, refreshLibrary } from '../store/library';
 import type { ExternalDriveWorkspace } from './ExternalDriveModal';
 import { resolveMathAutoMode } from '../store/libraryState';
 import { resolveBoardPaper, useInkStore } from '../store/useInkStore';
-import { createSyncClient, normalizeSyncUrl, type SyncConfig } from '../sync/syncClient';
-import { clearActiveSuiteProfile } from '../sync/ssoClient';
-import { listWorkspaceSnapshots, restoreWorkspaceSnapshot, saveWorkspaceSnapshot, type WorkspaceSnapshot } from '../sync/workspaceSync';
 import type { MathAutoMode, PaperPattern, PaperTone, PenBoxStyle, StylusButtonAction, StylusSettings } from '../types/ink';
 import { getOpticalTier, mountSpringLens, setOpticalTier, subscribeGlassTelemetry } from '../ui/glass/glassEngine';
 import { LiquidPillButton } from '../ui/glass/LiquidPillButton';
@@ -375,12 +375,12 @@ function PerformanceSettings() {
   useEffect(() => {
     const timer = setInterval(() => setTile(getTileCacheStats()), 750);
     const thumbnails = liveQuery(async () => {
-      const [entries, sample] = await Promise.all([inkDb.thumbnails.count(), inkDb.thumbnails.limit(32).toArray()]);
+      const { entries, sample } = await getThumbnailCacheSample(32);
       const sampleBytes = sample.reduce((sum, item) => sum + item.dataUrl.length * 2, 0);
       return { entries, bytes: sample.length ? entries * sampleBytes / sample.length : 0 };
     }).subscribe({ next: setThumb, error: () => setFeedback('无法读取缩略图缓存') });
     const ftsSubscription = liveQuery(async () => {
-      const [entries, sample] = await Promise.all([inkDb.ftsEntries.count(), inkDb.ftsEntries.limit(32).toArray()]);
+      const { entries, sample } = await getFtsCacheSample(32);
       const sampleBytes = sample.reduce((sum, item) => sum + JSON.stringify(item).length * 2, 0);
       return { entries, bytes: sample.length ? entries * sampleBytes / sample.length : 0 };
     }).subscribe({ next: setFts, error: () => setFeedback('无法读取全文索引缓存') });
@@ -395,7 +395,7 @@ function PerformanceSettings() {
     <Section title="缓存">
       {card('画布瓦片缓存（内存）', tile, () => { clearTileCaches(); setTile(getTileCacheStats()); setFeedback('已清理画布瓦片缓存'); })}
       {card('PDF 缩略图缓存（IndexedDB）', thumb, () => {
-        void inkDb.thumbnails.clear().then(() => setFeedback('已清理 PDF 缩略图缓存'), () => setFeedback('无法清理缩略图缓存'));
+        void clearThumbnailCache().then(() => setFeedback('已清理 PDF 缩略图缓存'), () => setFeedback('无法清理缩略图缓存'));
       })}
       {card('全文索引缓存（IndexedDB）', fts, () => {
         void clearPdfTextFtsCache().then(() => setFeedback('已清理全文索引缓存'), () => setFeedback('无法清理全文索引缓存'));

@@ -1,3 +1,4 @@
+import { readPenWheelAnchorRaw, UI_STORAGE_KEYS, writePenWheelAnchorRaw } from '../services/uiStorage';
 import { PRISM_ANGLE_MAX, PRISM_ANGLE_MIN, PRISM_STOPS } from './colorWheelPalette';
 
 export const ORBITAL_GEOMETRY = {
@@ -151,7 +152,7 @@ export interface SafeBounds {
 
 export const PEN_WHEEL_DRAG_THRESHOLD = 6;
 export const PEN_WHEEL_EDGE_SNAP_PX = 28;
-export const PEN_WHEEL_STORAGE_KEY = 'inkos.radialPenWheel.position.v1';
+export const PEN_WHEEL_STORAGE_KEY = UI_STORAGE_KEYS.penWheelAnchor;
 
 export interface StoredWheelAnchor {
   rx: number;
@@ -213,7 +214,7 @@ export function mirrorStoredAnchor(anchor: StoredWheelAnchor): StoredWheelAnchor
 
 export function loadStoredWheelAnchor(): StoredWheelAnchor | null {
   try {
-    const stored = localStorage.getItem(PEN_WHEEL_STORAGE_KEY);
+    const stored = readPenWheelAnchorRaw();
     if (stored === null) return null;
     const { rx, ry, edgeX, edgeY } = JSON.parse(stored) as Partial<StoredWheelAnchor>;
     if (typeof rx !== 'number' || !Number.isFinite(rx) || typeof ry !== 'number' || !Number.isFinite(ry)
@@ -226,12 +227,7 @@ export function loadStoredWheelAnchor(): StoredWheelAnchor | null {
 }
 
 export function saveStoredWheelAnchor(anchor: StoredWheelAnchor | null) {
-  try {
-    if (anchor === null) localStorage.removeItem(PEN_WHEEL_STORAGE_KEY);
-    else localStorage.setItem(PEN_WHEEL_STORAGE_KEY, JSON.stringify(anchor));
-  } catch {
-    // Position remains usable for the session when storage is unavailable.
-  }
+  writePenWheelAnchorRaw(anchor === null ? null : JSON.stringify(anchor));
 }
 
 const orbit = ORBITAL_GEOMETRY;

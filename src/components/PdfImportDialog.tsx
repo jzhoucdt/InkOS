@@ -1,25 +1,18 @@
 import { Check, ChevronRight, FilePenLine, PanelsTopLeft } from 'lucide-react';
 import { useState } from 'react';
+import { readPdfImportMode, writePdfImportMode } from '../services/uiStorage';
 import type { StudyWorkspaceConfig } from '../types/ink';
 import { LiquidSurface } from '../ui/glass';
 import { Dialog } from './Dialog';
 
 export type PdfImportMode = NonNullable<StudyWorkspaceConfig['mode']>;
-const modeKey = 'inkos.shelf.pdfImportMode';
 
 export function rememberedPdfMode(): PdfImportMode | undefined {
-  try {
-    const value = localStorage.getItem(modeKey);
-    if (value === 'workspace' || value === 'quick-pdf') return value;
-  } catch { /* Private browsing may block storage. */ }
+  return readPdfImportMode();
 }
 
 export function savePdfMode(mode?: PdfImportMode): boolean {
-  try {
-    if (mode) localStorage.setItem(modeKey, mode);
-    else localStorage.removeItem(modeKey);
-    return true;
-  } catch { return false; }
+  return writePdfImportMode(mode);
 }
 
 const modes = [

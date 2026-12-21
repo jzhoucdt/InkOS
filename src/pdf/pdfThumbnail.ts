@@ -1,5 +1,5 @@
 import type { PDFDocumentProxy } from 'pdfjs-dist';
-import { inkDb } from '../db/inkDb';
+import { getCachedThumbnail, putCachedThumbnail } from '../services/localDataService';
 import { releaseCanvas } from './pdfClipCapture';
 import { renderPdfPage, retainPdfPage } from './pdfPageLifetime';
 import { pdfRasterPool, PdfRasterPriority } from './pdfRasterPool';
@@ -10,14 +10,14 @@ export async function loadPdfThumbnail(pdf: PDFDocumentProxy, sha256: string | u
   signal.throwIfAborted();
   const key = sha256 ? `${sha256}:${page}${maxWidth > 200 ? ':hi' : ''}` : undefined;
   if (key) {
-    const cached = await inkDb.thumbnails.get(key).catch(() => undefined);
+    const cached = await getCachedThumbnail(key).catch(() => undefined);
     signal.throwIfAborted();
     if (cached) return cached.dataUrl;
     if (readPack && sha256) {
       const dataUrl = await readPack(page, signal).catch(() => undefined);
       signal.throwIfAborted();
       if (dataUrl) {
-        void inkDb.thumbnails.put({ key, sha256, page, dataUrl }).catch(() => undefined);
+        void putCachedThumbnail({ key, sha256, page, dataUrl }).catch(() => undefined);
         return dataUrl;
       }
     }
@@ -49,7 +49,7 @@ export async function loadPdfThumbnail(pdf: PDFDocumentProxy, sha256: string | u
       },
     }).promise;
     signal.throwIfAborted();
-    if (sha256 && key) void inkDb.thumbnails.put({ key, sha256, page, dataUrl }).catch(() => undefined);
+    if (sha256 && key) void putCachedThumbnail({ key, sha256, page, dataUrl }).catch(() => undefined);
     return dataUrl;
   } finally {
     releasePage();

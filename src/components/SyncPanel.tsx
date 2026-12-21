@@ -1,6 +1,6 @@
 import { AlertCircle, Check, Download, GitMerge, LogOut, RefreshCw, WifiOff } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { inkDb } from '../db/inkDb';
+import { getLocalDb } from '../services/localDataService';
 import { useInkStore } from '../store/useInkStore';
 import { LiquidPillButton } from '../ui/glass/LiquidPillButton';
 import {
@@ -12,7 +12,7 @@ import {
   type DeviceSyncRecord,
   type DeviceSyncStatus,
   type DiagnosticPackage,
-} from '../sync/deviceSyncState';
+} from '../services/syncService';
 import './transferStatusPill.css';
 import { requestAccountLogout } from './LogoutConfirmModals';
 import { LifeosAccountLink } from './SuiteControls';
@@ -94,7 +94,7 @@ export function SyncPanel({ onResync, onExportDiagnostics }: SyncPanelProps) {
     let mounted = true;
     const unsubscribe = subscribeDeviceRecords(() => setRecords(listDeviceRecords()));
     setRecords(listDeviceRecords());
-    void registerLocalDevice(inkDb.kv)
+    void registerLocalDevice(getLocalDb().kv)
       .then(() => { if (mounted) setRecords(listDeviceRecords()); })
       .catch(() => { /* 持久化不可用时静默退化为仅内存记录 */ });
     return () => { mounted = false; unsubscribe(); };

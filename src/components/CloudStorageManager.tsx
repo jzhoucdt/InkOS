@@ -1,13 +1,14 @@
 import { Cloud, Database, Download, HardDrive, RefreshCw, Trash2 } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
-import { inkDb } from '../db/inkDb';
+import { listLocalDocumentsAndBlobs } from '../services/localDataService';
+import {
+  clearOnDemandCache, createSyncClient, documentBlobHashes, evictOnDemandCacheLru,
+  evictWorkspaceLocalBlobs, getOnDemandCacheStats, setWorkspaceLocalOnly,
+  type StorageSummary, type SyncConfig,
+} from '../services/syncService';
 import { getTrashCountdown, purgeTrashWorkspaces } from '../store/trashRetention';
 import { formatTransferBytes } from '../store/transferStore';
 import { useInkStore } from '../store/useInkStore';
-import { clearOnDemandCache, evictOnDemandCacheLru, getOnDemandCacheStats } from '../sync/onDemandCache';
-import { createSyncClient, type StorageSummary, type SyncConfig } from '../sync/syncClient';
-import { evictWorkspaceLocalBlobs, setWorkspaceLocalOnly } from '../sync/workspaceCloudState';
-import { documentBlobHashes } from '../sync/workspaceBlobReferences';
 import { LiquidPillButton } from '../ui/glass/LiquidPillButton';
 import { LiquidSelect } from '../ui/glass/LiquidSelect';
 import { Dialog } from './Dialog';
@@ -16,7 +17,7 @@ import './cloudStorageManager.css';
 const GIB = 1024 ** 3;
 
 export async function getLocalStorageSummary(): Promise<StorageSummary> {
-  const [documents, blobs] = await Promise.all([inkDb.documents.toArray(), inkDb.blobs.toArray()]);
+  const { documents, blobs } = await listLocalDocumentsAndBlobs();
   const sizes = new Map(blobs.map(({ sha256, blob }) => [sha256, blob.size]));
   const workspaces = documents.filter((doc) => !doc.parentWorkspaceId).map((doc) => {
     const members = documents.filter((item) => item.id === doc.id || item.parentWorkspaceId === doc.id);

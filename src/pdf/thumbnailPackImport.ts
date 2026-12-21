@@ -1,4 +1,4 @@
-import type { SourceBlob } from '../db/inkDb';
+import type { SourceBlob } from '../services/localDataService';
 
 // Bound memory on folder imports. Only an imported local Blob can enter this queue.
 let pending = Promise.resolve();

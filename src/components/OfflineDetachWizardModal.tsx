@@ -2,7 +2,7 @@ import { Check, CloudDownload, HardDrive, LoaderCircle } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
 import { liveQuery } from 'dexie';
 import { auditOfflineDetachReadiness, executeSafeOfflineDetach, type OfflineDetachAudit, type OfflineDetachProgress } from '../services/offlineDetachAudit';
-import { createSyncClient, type SharedWorkspaceItem } from '../sync/syncClient';
+import { createSyncClient, type SharedWorkspaceItem } from '../services/syncService';
 import { useInkStore } from '../store/useInkStore';
 import { suiteConfig } from '../config/suiteConfig';
 import { Dialog } from './Dialog';

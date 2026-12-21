@@ -1,4 +1,4 @@
-﻿import { isTauri } from '@tauri-apps/api/core';
+import { isTauri } from '@tauri-apps/api/core';
 import {
   ChevronLeft, ChevronRight, Cloud, Download, ExternalLink, File, FileText, Film, Folder,
   FolderPlus, Image, Info, LoaderCircle, Plus, Presentation, RefreshCw, Search, Trash2, X,
@@ -15,7 +15,7 @@ import {
   ExternalDriveError, getBaiduAuthUrl, getIntegrationsStatus, integrationsServerUrl, listBaiduFiles,
   listWebDavFiles, resolveIntegrationsConfig, type ExternalDriveItem,
   type IntegrationsConfig, type IntegrationsStatus, type WebDavConnectionInput,
-} from '../sync/externalDriveClient';
+} from '../services/externalDriveService';
 import type { ExternalDriveSource, ExternalFileOrigin, WorkspaceResource } from '../types/ink';
 import { LiquidPillButton } from '../ui/glass/LiquidPillButton';
 import { LiquidSegmented } from '../ui/glass/LiquidSegmented';

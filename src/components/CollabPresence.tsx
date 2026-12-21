@@ -2,7 +2,7 @@ import { Eye, Presentation, X } from 'lucide-react';
 import { useEffect, type CSSProperties } from 'react';
 import { getCollabRoomClient, useCollabStore } from '../store/collabStore';
 import { LiquidSurface } from '../ui/glass/LiquidSurface';
-import type { CollabParticipant } from '../sync/collabClient';
+import type { CollabParticipant } from '../services/collabService';
 import { Popover } from './Popover';
 import './collabPresence.css';
 

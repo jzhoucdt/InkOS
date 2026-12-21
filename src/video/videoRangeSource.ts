@@ -1,11 +1,11 @@
 import { isTauri } from '@tauri-apps/api/core';
-import { inkDb } from '../db/inkDb';
+import { assertWorkspaceSyncAccount } from '../services/authService';
 import {
-  createBaiduStreamTicket, createWebDavStreamTicket, ExternalDriveError, getBaiduStatus, resolveIntegrationsConfig,
-  type IntegrationsConfig,
-} from '../sync/externalDriveClient';
-import { createSyncClient, type SyncConfig } from '../sync/syncClient';
-import { assertWorkspaceSyncAccount } from '../sync/workspaceSync';
+  createBaiduStreamTicket, createWebDavStreamTicket, ExternalDriveError, getBaiduStatus, probeBaiduRangePlayback,
+  resolveIntegrationsConfig, type IntegrationsConfig,
+} from '../services/externalDriveService';
+import { getLocalBlobRecord, getLocalDocument, putLocalBlob } from '../services/localDataService';
+import { createSyncClient, evictOnDemandCacheLru, recordOnDemandCacheAccess, type SyncConfig } from '../services/syncService';
 import type { ExternalDriveSource } from '../types/ink';
 import { sha256Bytes } from '../utils/folderDropImport';
 import { randomUuid } from '../utils/randomUuid';
@@ -197,13 +197,12 @@ export function createVideoRangeSource(
 
     async function open() {
       if (!sha256) throw new Error('缺少视频文件');
-      const workspace = workspaceId && !sync?.shareHeaders ? await inkDb.documents.get(workspaceId) : undefined;
+      const workspace = workspaceId && !sync?.shareHeaders ? await getLocalDocument(workspaceId) : undefined;
       const cloudOnly = workspace?.syncState === 'cloud-only';
-      const local = sync?.shareHeaders ? undefined : await inkDb.blobs.get(sha256);
+      const local = sync?.shareHeaders ? undefined : await getLocalBlobRecord(sha256);
       signal.throwIfAborted();
       if (local) {
         if (cloudOnly && workspaceId) {
-          const { recordOnDemandCacheAccess } = await import('../sync/onDemandCache');
           await recordOnDemandCacheAccess(workspaceId, sha256, local.blob.size, 'video');
         }
         return useBlob(local.blob);
@@ -216,8 +215,7 @@ export function createVideoRangeSource(
         const blob = await client.downloadBlob(sha256, undefined, { signal });
         if (await sha256Bytes(await blob.arrayBuffer()) !== sha256) throw new Error('视频 SHA-256 校验失败，请重新下载');
         signal.throwIfAborted();
-        await inkDb.blobs.put({ sha256, blob });
-        const { recordOnDemandCacheAccess, evictOnDemandCacheLru } = await import('../sync/onDemandCache');
+        await putLocalBlob(sha256, blob);
         const { useInkStore } = await import('../store/useInkStore');
         await recordOnDemandCacheAccess(workspaceId, sha256, blob.size, 'video');
         const settings = useInkStore.getState().workspaceSettings;
@@ -281,24 +279,7 @@ async function checkBaiduStatus(config: IntegrationsConfig, scope: CacheScope, s
 }
 
 async function probeBaiduPlayback(url: string, signal: AbortSignal) {
-  try {
-    // A media error hides the HTTP response. Inspect a single-byte range without reading successful bodies.
-    const response = await fetch(url, {
-      headers: { Range: 'bytes=0-0' },
-      cache: 'no-store',
-      credentials: 'omit',
-      redirect: 'error',
-      signal: AbortSignal.any([signal, AbortSignal.timeout(4000)]),
-    });
-    if (response.status !== 403) {
-      await response.body?.cancel();
-      return false;
-    }
-    const data = await response.json() as { code?: string; detail?: { code?: string } } | null;
-    return (data?.code ?? data?.detail?.code) === 'DESKTOP_REQUIRED';
-  } catch {
-    return false;
-  }
+  return probeBaiduRangePlayback(url, signal);
 }
 
 export function createExternalVideoRangeSource(

@@ -1,4 +1,4 @@
-import type { SyncProgressState } from '../sync/syncProgress';
+import type { SyncProgressState } from '../services/syncService';
 import type { WorkspaceSettings } from '../types/ink';
 
 type WelcomeSyncSettings = Pick<WorkspaceSettings, 'syncEnabled'> & {

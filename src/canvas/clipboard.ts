@@ -5,10 +5,11 @@ import { escapeHtml, renderMarkdown } from './markdown';
 import { isDarkPaper, renderPaper } from './paperRenderer';
 import { drawStroke } from './strokeRenderer';
 import { cachedPageFrameCanvas } from '../pdf/previewBitmapCache';
+import { fetchLocalAssetBlob } from '../services/assetFetchService';
+import { readClipboardMirror, writeClipboardMirror } from '../services/uiStorage';
 import { DOC_REF_TITLE_HEIGHT, docRefPreviewHeight } from '../store/docRefCards';
 import type { BBox, CanvasImage, CanvasPageFrame, CanvasTargetId, InkSelection, LayerMeta, MarkdownNote, PaperConfig, Stroke } from '../types/ink';
 
-const storageKey = 'inkos-clipboard-v1';
 const attribute = 'data-inkos-clipboard';
 const maxSerializedLength = 64 * 1024 * 1024;
 const imageUrlPattern = /^data:image\/(?:png|jpe?g|webp|gif|svg\+xml|bmp|avif|x-icon|vnd\.microsoft\.icon);base64,/i;
@@ -134,9 +135,9 @@ function mathStyles(): Promise<string> {
       const url = fontUrls[`/node_modules/katex/dist/fonts/${name}`];
       if (typeof url !== 'string') return '';
       try {
-        const response = await fetch(url);
-        if (!response.ok) return '';
-        const font = await dataUrl(await response.blob());
+        const blob = await fetchLocalAssetBlob(url);
+        if (!blob) return '';
+        const font = await dataUrl(blob);
         return `@font-face{${properties}src:url(${font}) format("woff2")}`;
       } catch {
         return '';
@@ -393,11 +394,7 @@ function textFromSelection(selection: InkSelection) {
 
 function mirror(serialized: string, text: string) {
   fallback = { serialized, text };
-  try {
-    localStorage.setItem(storageKey, serialized);
-  } catch {
-    // The tab still retains the complete selection when the storage quota is exceeded.
-  }
+  writeClipboardMirror(serialized);
 }
 
 function legacyCopy(html: string, text: string): boolean {
@@ -617,12 +614,8 @@ function nativeSelection(html: string): InkSelection | null {
 }
 
 function readMirror(): InkSelection | null {
-  try {
-    const latest = localStorage.getItem(storageKey);
-    return deserialize(latest) ?? deserialize(fallback?.serialized ?? null);
-  } catch {
-    return deserialize(fallback?.serialized ?? null);
-  }
+  const latest = readClipboardMirror();
+  return deserialize(latest) ?? deserialize(fallback?.serialized ?? null);
 }
 
 export async function readClipboard(data: DataTransfer | null): Promise<ClipboardContent | null> {

@@ -11,7 +11,7 @@ import type { Camera } from './geometry';
 import { strokeBounds } from './geometry';
 import { StrokeSegmentCache } from './strokeSegmentCache';
 import { drawStroke } from './strokeRenderer';
-import { strokeFadeOpacity } from '../sync/workspaceSyncUiState';
+import { strokeFadeOpacity } from '../services/syncService';
 
 const tileSize = 512;
 const pixelBudget = 32_000_000;

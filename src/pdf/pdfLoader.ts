@@ -1,7 +1,7 @@
 import { getDocument, GlobalWorkerOptions, PDFDataRangeTransport } from 'pdfjs-dist/legacy/build/pdf.mjs';
 import pdfWorkerUrl from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url';
 import pdfRendererUrl from 'pdfjs-dist/legacy/build/pdf.renderer.min.mjs?url';
-import { RANGE_CHUNK_SIZE } from '../sync/transferConstants';
+import { RANGE_CHUNK_SIZE } from '../services/syncService';
 import { LocalPdfResources } from './pdfResources';
 
 GlobalWorkerOptions.workerSrc = pdfWorkerUrl;

@@ -1,6 +1,7 @@
 import type { PDFDocumentProxy } from 'pdfjs-dist';
 import { suiteConfig } from '../config/suiteConfig';
-import { inkDb } from '../db/inkDb';
+import { getLocalBlob } from '../services/localDataService';
+import { openPdfSourceWithWaterfall } from '../services/syncService';
 import { getGuestShareAuthHeaders, useCollabStore } from '../store/collabStore';
 import { useInkStore } from '../store/useInkStore';
 import type { InkPdfRangeTransport } from './inkPdfRangeTransport';
@@ -50,7 +51,7 @@ async function openSource(options: FrameSource, signal: AbortSignal, update: Lis
   }
 
   try {
-    const blob = (await inkDb.blobs.get(options.sha256))?.blob;
+    const blob = await getLocalBlob(options.sha256);
     signal.throwIfAborted();
     if (blob) {
       update({ pdf: await open(new Uint8Array(await blob.arrayBuffer())) });
@@ -66,7 +67,6 @@ async function openSource(options: FrameSource, signal: AbortSignal, update: Lis
     }
     const sync = shareHeaders ? { serverUrl: room.serverUrl, shareHeaders }
       : { serverUrl: settings.serverUrl, authToken: settings.authToken, accountId: settings.accountId };
-    const { openPdfSourceWithWaterfall } = await import('../sync/pdfBlobSource');
     signal.throwIfAborted();
     const source = await openPdfSourceWithWaterfall(sync, { ...options, signal });
     if (source.mode === 'bytes') {

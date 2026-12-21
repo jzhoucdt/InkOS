@@ -1,9 +1,8 @@
 import type { PDFDocumentProxy } from 'pdfjs-dist';
-import { inkDb } from '../db/inkDb';
+import { extractInlineImageToBlob, listClipsBySourceDoc, modifyClipById } from '../services/localDataService';
 import { useInkStore } from '../store/useInkStore';
 import { type PdfClipCard } from '../types/ink';
 import { capturePdfRegionToDataUrl, computeClipCaptureScale } from './pdfClipCapture';
-import { extractInlineImageToBlob } from '../sync/clipBlobStorage';
 
 const checkedLegacyClips = new Set<string>();
 let upgradeQueue: Promise<unknown> = Promise.resolve();
@@ -69,7 +68,7 @@ export function matchesClipCapture(current: PdfClipCard, expected: PdfClipCard):
 export async function upgradeLegacyClips(pdf: PDFDocumentProxy, docId: string, signal: AbortSignal) {
   try {
     await waitForIdle(signal);
-    const persisted = await inkDb.clips.where('sourceDocId').equals(docId).toArray().catch(() => []);
+    const persisted = await listClipsBySourceDoc(docId).catch(() => []);
     const candidates = new Map(persisted.map((clip) => [clip.id, clip]));
     for (const clips of Object.values(useInkStore.getState().clipsByTarget)) {
       for (const clip of clips) if (clip.sourceDocId === docId) candidates.set(clip.id, clip);
@@ -105,7 +104,7 @@ export async function upgradeLegacyClips(pdf: PDFDocumentProxy, docId: string, s
               latest.updateClipCard(clip.targetId, clip.id, { imageDataUrl: hiResUrl }, { silentImageUpgrade: true });
             } else if (!nowLoaded) {
               const metadata = await extractInlineImageToBlob(hiResUrl);
-              await inkDb.clips.where(':id').equals(clip.id).modify((row) => {
+              await modifyClipById(clip.id, (row) => {
                 if (!signal.aborted && matchesClipCapture(row, clip)) Object.assign(row, metadata, { imageDataUrl: '' });
               });
             }

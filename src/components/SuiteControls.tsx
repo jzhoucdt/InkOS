@@ -5,8 +5,8 @@ import { createPortal } from 'react-dom';
 import { defaultDaySuiteApp, suiteAppDestination, suiteConfig } from '../config/suiteConfig';
 import { isTauriRuntime } from '../runtime/windowManager';
 import { useInkStore } from '../store/useInkStore';
-import { fetchLifeosIdConfig, isAccountAvatar, lifeosIdPageUrl, useActiveSuiteProfile } from '../sync/ssoClient';
-import { useSyncDisplay } from '../sync/syncDisplay';
+import { fetchAuthenticatedAvatarBlob, isAccountAvatar, resolveLifeosAccountHref, useActiveSuiteProfile } from '../services/authService';
+import { useSyncDisplay } from '../services/syncService';
 import { requestAccountLogout } from './LogoutConfirmModals';
 import { Popover } from './Popover';
 import { resolveLibraryWelcomeLocale, resolveLibraryWelcomeState } from './libraryWelcomeState';
@@ -157,11 +157,8 @@ export function LifeosAccountLink({ className = menuItemClass }: { className?: s
     if (!base || !syncEnabled || !authToken || syncMode === 'self-hosted') { setHref(undefined); return; }
     const controller = new AbortController();
     setHref(undefined);
-    void fetch(`${base.replace(/\/+$/, '')}/api/id/config`, { credentials: 'omit', cache: 'no-store', signal: controller.signal }).then(async (response) => {
-      if (!response.ok) throw new Error('Folven ID config unavailable');
-      return fetchLifeosIdConfig(base, controller.signal);
-    }).then((config) => {
-      if (!controller.signal.aborted) setHref(lifeosIdPageUrl(base, config, 'account'));
+    void resolveLifeosAccountHref(base, controller.signal).then((accountHref) => {
+      if (!controller.signal.aborted) setHref(accountHref);
     }).catch(() => undefined);
     return () => controller.abort();
   }, [serverUrl, syncEnabled, authToken, syncMode]);
@@ -180,10 +177,7 @@ function Avatar({ name, url, serverUrl, token }: { name: string; url?: string; s
     if (!url || !authenticated) return;
     const controller = new AbortController();
     let localUrl: string | undefined;
-    void fetch(url, { headers: { Authorization: `Bearer ${token}` }, credentials: 'omit', redirect: 'error',
-      referrerPolicy: 'no-referrer', signal: controller.signal }).then(async (response) => {
-      if (!response.ok) throw new Error();
-      const image = await response.blob();
+    void fetchAuthenticatedAvatarBlob(url, token, controller.signal).then((image) => {
       if (controller.signal.aborted) return;
       localUrl = URL.createObjectURL(image);
       setSource(localUrl);

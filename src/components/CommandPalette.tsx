@@ -1,8 +1,7 @@
 import { ArrowLeft, ArrowRight, Clock, FileCode2, FileText, Folder, Hash, PenTool, Pin, Search, Sparkles, X, Zap, type LucideIcon } from 'lucide-react';
 import { liveQuery } from 'dexie';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { searchFts, type FtsEntry } from '../db/ftsIndex';
-import { indexPdfDocument } from '../db/pdfTextIndex';
+import { indexPdfDocument, searchFts, type FtsEntry } from '../services/localDataService';
 import { focusOrOpenDockResource, openTab, removeRecent, updateDocument } from '../store/library';
 import { useInkStore } from '../store/useInkStore';
 import { DEFAULT_GLOBAL_CANVAS_TITLE, getDockResources, isTopLevelWorkspace, resolveCanvasTargetId, resolveStudyWorkspace, workspaceTargetFilter } from '../store/workspaceModel';

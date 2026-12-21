@@ -15,7 +15,7 @@ import { PaperPickerBody } from '../components/PaperSettingsPopover';
 import { useSpatialLinkContext } from '../components/spatialLinkContext';
 import type { BBox, CanvasTargetId, PaperConfig, PdfClipCard, ReadingState } from '../types/ink';
 import { LiquidSurface } from '../ui/glass/LiquidSurface';
-import { useEntityImageUrl } from '../sync/clipBlobStorage';
+import { useEntityImageUrl } from '../services/localDataService';
 import { clampMarginPx, MAX_PDF_MARGIN_PX } from './margin';
 import type { OrderedPdfPage } from './pdfPageOrder';
 import { capturePdfRegionToDataUrl, releaseCanvas } from './pdfClipCapture';

@@ -5,7 +5,7 @@ import { brushLabels, penKinds } from '../components/penBoxShared';
 import { useInkStore } from '../store/useInkStore';
 import { DOC_REF_SIZES, docRefPreviewHeight } from '../store/docRefCards';
 import type { TargetSpatialLink } from '../store/spatialLinks';
-import { documentIdForTarget } from '../sync/syncClient';
+import { documentIdForTarget } from '../services/syncService';
 import type { BBox, BrushPreset, CanvasTargetId, DocRefCard, InkDocument, InkSelection } from '../types/ink';
 import { LiquidSelect } from '../ui/glass/LiquidSelect';
 import { LiquidSurface } from '../ui/glass/LiquidSurface';

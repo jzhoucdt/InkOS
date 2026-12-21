@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { createSyncClient, normalizeSyncUrl } from '../sync/syncClient';
+import { createSyncClient, normalizeSyncUrl } from '../services/syncService';
 import { LiquidPillButton } from '../ui/glass/LiquidPillButton';
 
 type McpTokenSummary = {
