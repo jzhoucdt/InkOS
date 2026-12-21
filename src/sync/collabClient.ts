@@ -361,6 +361,14 @@ const terminalCodes: Record<number, string> = { 4401: 'unauthorized', 4402: 'pay
   4404: 'unavailable', 4410: 'revoked', 4426: 'upgrade-required' };
 
 export type RoomOperationSendResult = 'sent' | 'blocked' | 'too-large';
+export type AdaptiveLiveKind = 'cursor' | 'stroke-live' | 'laser';
+
+export function adaptiveLiveIntervalMs(participantCount: number, kind: AdaptiveLiveKind): number {
+  if (participantCount <= 4) return 33;
+  if (participantCount <= 8) return kind === 'cursor' ? 66 : 50;
+  if (participantCount <= 16) return kind === 'cursor' ? 100 : 66;
+  return kind === 'cursor' ? 150 : 80;
+}
 
 export class CollabRoomClient {
   private socket?: WebSocket;
@@ -377,7 +385,10 @@ export class CollabRoomClient {
   private readonly inFlightOps = new Set<string>();
   private readonly cursorClock = { last: -Infinity, timer: undefined as ReturnType<typeof setTimeout> | undefined };
   private readonly viewportClock = { last: -Infinity, timer: undefined as ReturnType<typeof setTimeout> | undefined };
+  private readonly laserClock = { last: -Infinity, timer: undefined as ReturnType<typeof setTimeout> | undefined };
   private latestViewport?: LiveInput<RemoteViewportEvent>;
+  private pendingLaser?: LiveInput<LaserEvent>;
+  private participantCount = 1;
   private following = false;
   private readonly strokeMoves = new Map<string, LiveInput<StrokeLiveEvent>>();
   private strokeTimer?: ReturnType<typeof setTimeout>;
@@ -437,13 +448,15 @@ export class CollabRoomClient {
   private resetSocketState() {
     this.joined = false;
     this.following = false;
+    this.participantCount = 1;
     this.latestViewport = undefined;
+    this.pendingLaser = undefined;
     clearInterval(this.heartbeat);
     clearTimeout(this.sendRetryTimer);
     this.sendRetryTimer = undefined;
     this.waitingForPong = false;
     this.inFlightOps.clear();
-    for (const clock of [this.cursorClock, this.viewportClock]) {
+    for (const clock of [this.cursorClock, this.viewportClock, this.laserClock]) {
       clearTimeout(clock.timer);
       clock.timer = undefined;
       clock.last = -Infinity;
@@ -511,8 +524,12 @@ export class CollabRoomClient {
     if (event.type === 'welcome') {
       this.identity = { clientId: event.clientId, nickname: event.nickname, color: event.color };
       this.compactStrokes = event.strokeCodec === 'd1';
+      this.participantCount = Math.max(1, event.participants?.length ?? 1);
       this.reconnectAttempts = 0;
       this.joined = true;
+    }
+    if (event.type === 'presence') {
+      this.participantCount = Math.max(1, event.participants?.length ?? 1);
     }
     if (event.type === 'op') {
       if (!event.op || this.sentOps.has(event.op.opId) || event.clientId === this.identity.clientId) return;
@@ -562,7 +579,7 @@ export class CollabRoomClient {
   }
 
   sendCursor(event: LiveInput<CursorEvent>): void {
-    this.throttle(this.cursorClock, 33, () => this.sendLive('cursor', event));
+    this.throttle(this.cursorClock, adaptiveLiveIntervalMs(this.participantCount, 'cursor'), () => this.sendLive('cursor', event));
   }
 
   rememberViewport(event: LiveInput<RemoteViewportEvent>): void {
@@ -614,7 +631,7 @@ export class CollabRoomClient {
       this.strokeTimer ??= setTimeout(() => {
         this.strokeTimer = undefined;
         for (const id of this.strokeMoves.keys()) this.flushStroke(id);
-      }, 33);
+      }, adaptiveLiveIntervalMs(this.participantCount, 'stroke-live'));
       return;
     }
     if (event.phase === 'end') this.flushStroke(event.strokeId);
@@ -623,7 +640,17 @@ export class CollabRoomClient {
   }
 
   sendLaser(event: LiveInput<LaserEvent>): void {
-    this.sendLive('laser', { ...event, points: event.points.slice(-maxPointsPerFrame) });
+    if (!this.joined) return;
+    const queued = this.pendingLaser;
+    const points = queued && queued.targetId === event.targetId
+      ? [...queued.points, ...event.points].slice(-maxPointsPerFrame)
+      : event.points.slice(-maxPointsPerFrame);
+    this.pendingLaser = { ...event, points };
+    this.throttle(this.laserClock, adaptiveLiveIntervalMs(this.participantCount, 'laser'), () => {
+      const pending = this.pendingLaser;
+      this.pendingLaser = undefined;
+      if (pending) this.sendLive('laser', pending);
+    });
   }
 
   private retrySending(): void {

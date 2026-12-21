@@ -249,6 +249,7 @@ export function bindCollabRoom(client: CollabRoomClient, serverUrl: string, room
   });
 
   const cursors = new PreviewBuckets<RemoteCursorState>();
+  const lastExplicitCursorTs = new Map<string, number>();
   let pendingFollowClears = 0;
   const strokes = new PreviewBuckets<StrokeDraft>();
   const lasers = new PreviewBuckets<RemoteLaserTrail>();
@@ -279,6 +280,7 @@ export function bindCollabRoom(client: CollabRoomClient, serverUrl: string, room
     lasers.retain(keep);
     scheduleFrame();
     for (const clientId of lastViewports.keys()) if (!connected.has(clientId)) lastViewports.delete(clientId);
+    for (const clientId of lastExplicitCursorTs.keys()) if (!connected.has(clientId)) lastExplicitCursorTs.delete(clientId);
     const current = state.getState();
     const following = current.followingClientId && connected.has(current.followingClientId);
     if (!following && current.followingClientId && !current.followPaused) client.sendFollowState(null);
@@ -336,6 +338,7 @@ export function bindCollabRoom(client: CollabRoomClient, serverUrl: string, room
     }),
     client.on('welcome', (event) => {
       lastViewports.clear();
+      lastExplicitCursorTs.clear();
       pendingFollowClears = 0;
       state.setState({ selfClientId: event.clientId, selfNickname: event.nickname, selfColor: event.color,
         followers: Object.keys(event.followStates ?? {}).filter((id) => event.followStates?.[id] === event.clientId),
@@ -359,6 +362,7 @@ export function bindCollabRoom(client: CollabRoomClient, serverUrl: string, room
     }),
     client.on('cursor', (event) => {
       if (event.clientId === state.getState().selfClientId) return;
+      lastExplicitCursorTs.set(event.clientId, event.ts);
       cursors.set(event.clientId, { ...event, receivedAt: Date.now() });
       scheduleFrame();
     }),
@@ -376,12 +380,36 @@ export function bindCollabRoom(client: CollabRoomClient, serverUrl: string, room
       }
       const ending = phase === 'end' || phase === 'cancel';
       if (ending && !previous) return;
-      const details = { ...event, receivedAt: Date.now(), pendingCommit: phase === 'end' };
+      const now = Date.now();
+      const details = { ...event, receivedAt: now, pendingCommit: phase === 'end' };
       const stroke: StrokeDraft = phase !== 'start' && previous?.targetId === targetId
         ? previous : { targetId, details, blocks: [], tail: [] };
       stroke.details = details;
       appendStrokePoints(stroke, points);
       strokes.set(key, stroke);
+      const explicitTs = lastExplicitCursorTs.get(clientId);
+      if (explicitTs === undefined || event.ts > explicitTs) {
+        const lastPoint = points.at(-1);
+        const existingCursor = cursors.get(clientId);
+        if (lastPoint) {
+          cursors.set(clientId, {
+            type: 'cursor',
+            clientId,
+            nickname: event.nickname,
+            color: event.color,
+            ts: event.ts,
+            targetId,
+            x: lastPoint.x,
+            y: lastPoint.y,
+            tool: event.tool,
+            active: !ending,
+            page: existingCursor?.targetId === targetId ? existingCursor.page : undefined,
+            receivedAt: now,
+          });
+        } else if (ending && existingCursor?.targetId === targetId) {
+          cursors.set(clientId, { ...existingCursor, ts: event.ts, active: false, receivedAt: now });
+        }
+      }
       scheduleFrame();
       if (ending) strokeExpiryTimers.set(key, setTimeout(() => {
         strokeExpiryTimers.delete(key);
@@ -391,9 +419,29 @@ export function bindCollabRoom(client: CollabRoomClient, serverUrl: string, room
     }),
     client.on('laser', (event) => {
       if (event.clientId === state.getState().selfClientId) return;
+      const now = Date.now();
       const key = `${event.clientId}:${event.trailId}`;
       lasers.delete(key);
-      lasers.set(key, { ...event, receivedAt: Date.now() });
+      lasers.set(key, { ...event, receivedAt: now });
+      const lastPoint = event.points.at(-1);
+      const explicitTs = lastExplicitCursorTs.get(event.clientId);
+      if (lastPoint && (explicitTs === undefined || event.ts > explicitTs)) {
+        const existingCursor = cursors.get(event.clientId);
+        cursors.set(event.clientId, {
+          type: 'cursor',
+          clientId: event.clientId,
+          nickname: event.nickname,
+          color: event.color,
+          ts: event.ts,
+          targetId: event.targetId,
+          x: lastPoint.x,
+          y: lastPoint.y,
+          tool: 'laser',
+          active: true,
+          page: existingCursor?.targetId === event.targetId ? existingCursor.page : undefined,
+          receivedAt: now,
+        });
+      }
       scheduleFrame();
       clearTimeout(expiryTimers.get(key));
       expiryTimers.set(key, setTimeout(() => {
@@ -445,6 +493,7 @@ export function bindCollabRoom(client: CollabRoomClient, serverUrl: string, room
     for (const timer of expiryTimers.values()) clearTimeout(timer);
     for (const timer of strokeExpiryTimers.values()) clearTimeout(timer);
     lastViewports.clear();
+    lastExplicitCursorTs.clear();
     client.disconnect();
     state.setState(emptyRoom());
   };
