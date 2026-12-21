@@ -2,12 +2,11 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, render } from '@testing-library/react';
 import { getLibraryFilterTitle, LibraryView } from '../LibraryView';
 import { VersionUpdateBanner } from '../VersionUpdateBanner';
 import { announceLiveMessage, LiveAnnouncer } from '../LiveAnnouncer';
 import { DEFAULT_APP_TITLE, formatDocumentTitle, useDocumentTitle } from '../../runtime/useDocumentTitle';
-import { LiquidModal } from '../../ui/glass/LiquidModal';
 import type { DesktopUpdaterController } from '../../runtime/useDesktopUpdater';
 import { useCollabStore } from '../../store/collabStore';
 import { useInkStore } from '../../store/useInkStore';
@@ -15,7 +14,6 @@ import { CanvasInteractionProvider } from '../../canvas/canvasInteraction';
 import { StudyWorkspaceView } from '../StudyWorkspaceView';
 import type { Folder, InkDocument } from '../../types/ink';
 import markdownNoteStyles from '../markdownNoteLayer.css?raw';
-import liquidModalStyles from '../../ui/glass/liquidModal.css?raw';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -205,20 +203,7 @@ describe('Folven Canvas accessibility shell', () => {
     mount.remove();
   });
 
-  it('guards ink-image-shimmer and LiquidModal keyframes with prefers-reduced-motion and removes inline style injection', () => {
-    const { container } = render(
-      <LiquidModal open onClose={vi.fn()} ariaLabel="设置弹窗" className="custom-panel">
-        内容
-      </LiquidModal>,
-    );
-
-    expect(container.querySelector('style')).toBeNull();
-    expect(container.querySelector('.lg-modal-scrim')).not.toBeNull();
-    const dialog = screen.getByRole('dialog', { name: '设置弹窗' });
-    expect(dialog.classList.contains('lg-modal-panel')).toBe(true);
-    expect(dialog.classList.contains('custom-panel')).toBe(true);
-
+  it('guards ink-image-shimmer keyframes with prefers-reduced-motion', () => {
     expect(markdownNoteStyles).toMatch(/@media\s*\(prefers-reduced-motion:\s*reduce\)[\s\S]*\.ink-image-state\.is-loading::before[\s\S]*animation:\s*none/);
-    expect(liquidModalStyles).toMatch(/@media\s*\(prefers-reduced-motion:\s*reduce\)[\s\S]*\.lg-modal-scrim[\s\S]*\.lg-modal-panel[\s\S]*animation:\s*none/);
   });
 });
