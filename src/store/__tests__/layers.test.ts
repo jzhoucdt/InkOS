@@ -26,8 +26,8 @@ describe('Wave 2 preferences', () => {
       brushSlots: [...brushSlots.map((brush) => ({ ...brush, smoothing: legacy[brush.kind] })), customBrush],
       activeBrushPreset: { ...activeBrushPreset, smoothing: .4 }, stylusSettings: { ...stylusSettings, smoothing: .4 },
     });
-    expect(migrated?.brushSlots?.map(({ smoothing }) => smoothing)).toEqual([.10, .10, .10, .20, .15, 0, .10, .73]);
-    expect(migrated?.activeBrushPreset?.smoothing).toBe(.10);
+    expect(migrated?.brushSlots?.map(({ smoothing }) => smoothing)).toEqual([.28, .28, .28, .20, .15, 0, .10, .73]);
+    expect(migrated?.activeBrushPreset?.smoothing).toBe(.28);
     expect(migrated?.stylusSettings).toEqual(stylusSettings);
     expect(migrateStoredPreferences({ settingsVersion: 6, stylusSettings: { ...stylusSettings, smoothing: .35 } })
       ?.stylusSettings?.smoothing).toBe(.35);

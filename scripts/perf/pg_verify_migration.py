@@ -161,7 +161,7 @@ def collect_indexes(conn) -> dict[str, list[dict[str, Any]]]:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--out", default="bench/output/pg-migration-verify.json")
+    parser.add_argument("--out", default="bench/results/pg-migration-verify.json")
     parser.add_argument("--iterations", type=int, default=20)
     parser.add_argument("--seed-ops", type=int, default=5000)
     parser.add_argument("--seed-docs", type=int, default=200)

@@ -1,8 +1,11 @@
 import Dexie, { type Table } from 'dexie';
 import { inkDb, type InkDbValue, type InkOSDB } from '../db/inkDb';
 import { enqueueLegacySyncOpIdsForCleanup } from '../db/legacyStrokeCleanup';
-import type { SyncOperation } from './syncClient';
+import { consumeSyncOpsDirty, markSyncOpsDirty } from '../db/syncOpsDirty';
+import { coalesceSyncOperation, type SyncOperation } from './syncClient';
 import { hasLegacyStrokeIdsInSyncOp, stripSyncOperationLegacyPayload } from './legacySyncPayload';
+import { useInkStore } from '../store/useInkStore';
+import { blockedSyncDocumentIds, localOnlyDocumentIds } from './workspaceBlobReferences';
 
 const DELETE_CHUNK_SIZE = 500;
 export const MAX_PENDING_SYNC_OPS = 10_000;
@@ -21,9 +24,7 @@ function normalize(operation: SyncOperation): SyncOperation {
   if (stripped.collection !== 'documents' || stripped.action !== 'put' ||
       !stripped.value || typeof stripped.value !== 'object' || Array.isArray(stripped.value)) return stripped;
   const value = stripped.value as Record<string, unknown>;
-  if (!('coverDataUrl' in value)) return stripped;
-  const { coverDataUrl: _coverDataUrl, ...withoutCover } = value;
-  return { ...stripped, value: withoutCover };
+  return value.coverDataUrl === null ? stripped : { ...stripped, value: { ...value, coverDataUrl: null } };
 }
 
 async function inTransaction<T>(table: Table<SyncOperation, string>, action: () => Promise<T>): Promise<T> {
@@ -36,16 +37,25 @@ export async function putCoalescedSyncOps(
   table: Table<SyncOperation, string> = inkDb.syncOps,
 ): Promise<SyncOperation[]> {
   const incoming = new Map<string, SyncOperation>();
+  const db = table.db as unknown as InkOSDB;
+  const blockedIds = db.documents && (!Dexie.currentTransaction || Dexie.currentTransaction.storeNames.includes('documents'))
+    ? await blockedSyncDocumentIds(operations.map((operation) => operation.documentId), db)
+    : localOnlyDocumentIds(useInkStore.getState().documents);
   for (const operation of operations) {
+    if (operation.collection === 'documents' && operation.value && typeof operation.value === 'object' &&
+      'syncState' in operation.value && operation.value.syncState === 'local-only') blockedIds.add(operation.documentId);
+  }
+  for (const operation of operations) {
+    if (blockedIds.has(operation.documentId)) continue;
     if (operation.collection === 'workspaceSnapshots') continue;
     const normalized = normalize(operation);
     const key = keyOf(normalized);
     const previous = incoming.get(key);
-    if (!previous || isNewer(normalized, previous)) incoming.set(key, normalized);
+    if (!previous || isNewer(normalized, previous)) incoming.set(key, coalesceSyncOperation(previous, normalized));
   }
   if (!incoming.size) return [];
 
-  return inTransaction(table, async () => {
+  const winners = await inTransaction(table, async () => {
     const newest = new Map(incoming);
     const matched: { key: string; opId: string }[] = [];
     const reconcile = (existing: SyncOperation) => {
@@ -57,7 +67,7 @@ export async function putCoalescedSyncOps(
       const previous = newest.get(key);
       if (!previous) return;
       matched.push({ key, opId: stripped.opId });
-      if (isNewer(stripped, previous)) newest.set(key, stripped);
+      if (isNewer(stripped, previous)) newest.set(key, coalesceSyncOperation(previous, stripped));
     };
     if (table.schema?.idxByName?.['[collection+entityId]']) {
       const keys = [...incoming.values()].map(({ collection, entityId }) => [collection, entityId]);
@@ -81,6 +91,8 @@ export async function putCoalescedSyncOps(
     if (winners.length) await table.bulkPut(winners);
     return winners;
   });
+  if (winners.length) markSyncOpsDirty(table.db as unknown as InkOSDB);
+  return winners;
 }
 
 export async function markAllSyncEndpointsUnseeded(kvTable: Table<InkDbValue, string> = inkDb.kv): Promise<void> {
@@ -124,7 +136,7 @@ export async function recordQueueOverflow(kvTable: Table<InkDbValue, string>, ov
   else await kvTable.db.transaction('rw', kvTable, mark);
 }
 
-export async function compactPendingSyncOps(
+async function compactPendingSyncOpsInternal(
   table: Table<SyncOperation, string> = inkDb.syncOps,
   kvTable: Table<InkDbValue, string> = inkDb.kv,
 ): Promise<number> {
@@ -224,6 +236,20 @@ export async function compactPendingSyncOps(
   return deleted;
 }
 
+export async function compactPendingSyncOps(
+  table: Table<SyncOperation, string> = inkDb.syncOps,
+  kvTable: Table<InkDbValue, string> = inkDb.kv,
+): Promise<number> {
+  const db = table.db as unknown as InkOSDB;
+  if (!consumeSyncOpsDirty(db)) return 0;
+  try {
+    return await compactPendingSyncOpsInternal(table, kvTable);
+  } catch (error) {
+    markSyncOpsDirty(db);
+    throw error;
+  }
+}
+
 export async function forEachPendingSyncOps(
   callback: (operations: SyncOperation[]) => void | Promise<void>,
   table: Table<SyncOperation, string> = inkDb.syncOps,
@@ -248,6 +274,7 @@ export async function readLatestPendingSyncOps(
   documentIds?: string | readonly string[],
 ): Promise<SyncOperation[]> {
   const latest = new Map<string, SyncOperation>();
+  const db = table.db as unknown as InkOSDB;
   const legacyOpIds: string[] = [];
   const collection = documentIds === undefined ? table : Array.isArray(documentIds)
     ? table.where('documentId').anyOf(documentIds)
@@ -255,12 +282,16 @@ export async function readLatestPendingSyncOps(
   await collection.each((operation) => {
     if (operation.collection === 'workspaceSnapshots') return;
     if (hasLegacyStrokeIdsInSyncOp(operation)) legacyOpIds.push(operation.opId);
-    const stripped = stripSyncOperationLegacyPayload(operation);
+    const stripped = normalize(operation);
     const key = keyOf(stripped);
     const previous = latest.get(key);
     if (!previous || isNewer(stripped, previous)) latest.set(key, stripped);
   });
   if (legacyOpIds.length) enqueueLegacySyncOpIdsForCleanup(table.db as unknown as InkOSDB, legacyOpIds);
-  return [...latest.values()];
+  const operations = [...latest.values()];
+  const blockedIds = db.documents && (!Dexie.currentTransaction || Dexie.currentTransaction.storeNames.includes('documents'))
+    ? await blockedSyncDocumentIds(operations.map((operation) => operation.documentId), db)
+    : localOnlyDocumentIds(useInkStore.getState().documents);
+  return operations.filter((operation) => !blockedIds.has(operation.documentId));
 }
 

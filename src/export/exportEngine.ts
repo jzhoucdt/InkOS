@@ -119,7 +119,7 @@ export async function captureBoardCover(document: InkDocument): Promise<string |
 }
 
 const toBlob = (bytes: Uint8Array, type: string) => new Blob([new Uint8Array(bytes)], { type });
-const safeName = (title: string) => title.replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_').trim().replace(/[. ]+$/, '').slice(0, 100) || 'InkOS';
+const safeName = (title: string) => title.replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_').trim().replace(/[. ]+$/, '').slice(0, 100) || '素幅';
 
 interface ExportFile { name: string; blob: Blob }
 type ContentForTarget = (target: CanvasTargetId) => InkSelection;
@@ -395,7 +395,7 @@ export async function exportDocuments(documents: InkDocument[], options: ExportO
     names.add(name.toLocaleLowerCase());
     zip.file(name, await file.blob.arrayBuffer());
   }
-  return { name: `${safeName(batch?.folderName ?? 'InkOS')}.zip`, blob: await zip.generateAsync({ type: 'blob', compression: 'DEFLATE' }) };
+  return { name: `${safeName(batch?.folderName ?? '素幅')}.zip`, blob: await zip.generateAsync({ type: 'blob', compression: 'DEFLATE' }) };
 }
 
 export function downloadExport({ name, blob }: ExportFile) {

@@ -4,6 +4,7 @@ from hashlib import sha256
 import json
 import re
 from typing import Literal
+from pydantic import BaseModel, ConfigDict
 from uuid import uuid4
 
 from server.app.services.acl_service import PermissionDeniedError
@@ -13,6 +14,18 @@ from ..ink_store import (
     make_operation, millis, read_blob, resolve_workspace,
 )
 from .common import Id, session
+
+
+class WorkspaceConfigPatch(BaseModel):
+    """Partial workspace layout configuration with support for newer fields."""
+    model_config = ConfigDict(extra="allow")
+    layout: str | None = None
+    focusedPaneId: str | None = None
+    focusedDocId: str | None = None
+    panes: list[dict] | None = None
+    resources: list[dict] | None = None
+    groups: list[dict] | None = None
+    ratios: dict | None = None
 
 
 def _key(key, operation):
@@ -128,12 +141,18 @@ def _initial_config(root):
 def manage_workspace(
     operation: Literal["list", "get", "create", "update", "archive", "delete"],
     workspaceId: Id | None = None, title: str | None = None, folderId: Id | None = None,
-    config: dict | None = None,
+    config: WorkspaceConfigPatch | None = None,
 ) -> dict:
     """Manage a board root and its StudyWorkspaceConfig. Archive marks trashedAt."""
     with session(write=operation not in {"list", "get"}) as (store, owner):
         if operation == "list":
-            return {"workspaces": [item.root for item in list_workspaces(store, owner)]}
+            caller = store.actor.user_id
+            workspaces = []
+            for item in list_workspaces(store, owner):
+                role = store.sync_service.acl.resolve_effective_role(caller, "workspace", item.id, run=store.execute)
+                if role:
+                    workspaces.append({**item.root, "accessRole": role, "isShared": role != "owner"})
+            return {"workspaces": workspaces}
         key = _key(workspaceId or store.actor.workspace_id, operation)
         records = _document_records(store, owner)
         prior = records.get(key)
@@ -166,7 +185,8 @@ def manage_workspace(
                     raise ValueError("Title is required")
                 value["title"] = title.strip()
             if config is not None:
-                value["workspace"] = {**(value.get("workspace") or _initial_config(value)), **config}
+                value["workspace"] = {**(value.get("workspace") or _initial_config(value)),
+                                      **config.model_dump(exclude_unset=True, exclude_none=True)}
         cursor = _write(store, owner, "documents", key, value, timestamp)
         return {"workspaceId": key, "workspace": value, "cursor": cursor}
 

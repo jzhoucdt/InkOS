@@ -1,0 +1,23 @@
+services:
+  inkos:
+    build: .
+    ports:
+      - "${PORT:-8000}:8000"
+    environment:
+      HOST: 0.0.0.0
+      PORT: 8000
+      INKOS_REQUIRE_AUTH: ${INKOS_REQUIRE_AUTH:-true}
+      INKOS_SIGNUP_MODE: ${INKOS_SIGNUP_MODE:-open}
+      INKOS_DATA_DIR: ${INKOS_DATA_DIR:-/data}
+      INKOS_DB_PATH: ${INKOS_DB_PATH:-/data/sync.db}
+      DATABASE_URL: ${DATABASE_URL:-}
+      INKOS_BLOB_DIR: ${INKOS_BLOB_DIR:-/data/blobs}
+      INKOS_STATIC_DIR: ${INKOS_STATIC_DIR:-/app/dist}
+      INKOS_UVICORN_WORKERS: ${INKOS_UVICORN_WORKERS:-1}
+    volumes:
+      - inkos-data:/data
+    restart: unless-stopped
+    # Web, Sync API, collaboration WebSocket, and Streamable HTTP MCP share this port.
+
+volumes:
+  inkos-data:

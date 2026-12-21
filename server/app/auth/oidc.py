@@ -13,7 +13,7 @@ from fastapi import FastAPI, HTTPException, Response
 import httpx
 from pydantic import BaseModel, Field
 
-from ..db import Database
+from ..db import Database, SeatLimitError
 
 
 class Authorize(BaseModel):
@@ -131,9 +131,8 @@ def _local_account(db, issuer, claims, org):
         if inserted.rowcount == 0:
             return run(lookup, (issuer, subject)).fetchone()["local_user_id"]
         if not matches:
-            run(
-                "INSERT INTO accounts (id, username, salt, password_hash) VALUES (?, ?, ?, ?)",
-                (account_id, f"oidc-{account_id}", secrets.token_bytes(16), secrets.token_bytes(32)),
+            db.create_oidc_account(
+                run, account_id, f"oidc-{account_id}", secrets.token_bytes(16), secrets.token_bytes(32),
             )
         return account_id
 
@@ -165,14 +164,21 @@ def register_oidc_routes(app: FastAPI, db: Database, issue_token, transport: htt
 
     @app.get("/api/auth/oidc/config")
     def config():
+        canonical_origin = os.getenv("INKOS_CANONICAL_ORIGIN", "").strip()
         if not enabled:
-            return {"enabled": False, "supportsPkce": True}
+            result = {"enabled": False, "supportsPkce": True}
+            if canonical_origin:
+                result["canonical_origin"] = canonical_origin
+            return result
         with httpx.Client(transport=transport) as client:
             metadata = discover(client)
-        return {
+        result = {
             "enabled": True, "issuer": issuer, "clientId": client_id, "scopes": scopes,
             "authorizationEndpoint": metadata["authorization_endpoint"], "supportsPkce": True,
         }
+        if canonical_origin:
+            result["canonical_origin"] = canonical_origin
+        return result
 
     @app.post("/api/auth/oidc/authorize")
     def authorize(body: Authorize, response: Response):
@@ -222,4 +228,11 @@ def register_oidc_routes(app: FastAPI, db: Database, issue_token, transport: htt
         if (org is not None and not isinstance(org, str)) or (allowed and org not in allowed):
             raise HTTPException(403, "Organization is not allowed")
         response.headers["Cache-Control"] = "no-store"
-        return issue_token(_local_account(db, issuer, claims, org))
+        try:
+            account_id = _local_account(db, issuer, claims, org)
+        except SeatLimitError as exc:
+            raise HTTPException(403, {
+                "code": "SEAT_LIMIT_REACHED", "detail": "Seat limit reached",
+                "seat_limit": exc.seat_limit, "active_seats": exc.active_seats,
+            }) from exc
+        return issue_token(account_id)

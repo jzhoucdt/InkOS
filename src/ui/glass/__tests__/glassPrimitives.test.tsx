@@ -12,6 +12,7 @@ import {
   enterWritingLock,
   exitWritingLock,
   getOpticalTier,
+  getRefractScales,
   installKeyboardFocusGuard,
   mountRefractionFilters,
   pulseGlassMotion,
@@ -85,8 +86,35 @@ describe('Liquid Glass optical primitives', () => {
     }
   });
 
+  it('uses one-quarter field dimensions and reuses lazily generated maps for scales and filters', () => {
+    expect(REFRACT_BUCKETS.map(({ id, width, height }) => [id, width, height])).toEqual([
+      ['lg-refract-lens', 32, 12],
+      ['lg-refract-droplet', 24, 16],
+      ['lg-refract-pill-sm', 48, 16],
+      ['lg-refract-pill-lg', 80, 16],
+      ['lg-refract-orb', 24, 24],
+      ['lg-refract-compass', 72, 72],
+      ['lg-refract-sidebar', 64, 128],
+      ['lg-refract-card', 72, 40],
+    ]);
+
+    const imageData = { data: new Uint8ClampedArray(80 * 128 * 4) };
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(() => ({
+      createImageData: () => imageData,
+      putImageData: vi.fn(),
+    }) as unknown as CanvasRenderingContext2D);
+    const toDataURL = vi.spyOn(HTMLCanvasElement.prototype, 'toDataURL').mockReturnValue('data:image/png;base64,AA==');
+    document.body.innerHTML = '<svg id="lg-svg-defs"></svg>';
+
+    const scales = getRefractScales();
+    mountRefractionFilters();
+
+    expect(Object.keys(scales)).toHaveLength(8);
+    expect(toDataURL).toHaveBeenCalledTimes(8);
+  });
+
   it('mounts eight single-channel displacement filters without blend/color matrix stages', () => {
-    const imageData = { data: new Uint8ClampedArray(320 * 520 * 4) };
+    const imageData = { data: new Uint8ClampedArray(80 * 128 * 4) };
     vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(() => ({
       createImageData: () => imageData,
       putImageData: vi.fn(),

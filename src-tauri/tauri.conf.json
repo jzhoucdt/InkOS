@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "InkOS",
-  "version": "0.6.0",
+  "version": "0.9.0",
   "identifier": "org.inkos.app",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -10,28 +10,46 @@
     "frontendDist": "../dist"
   },
   "app": {
-    "withGlobalTauri": true,
+    "withGlobalTauri": false,
+    "security": {
+      "csp": "default-src 'self' asset: https://asset.localhost blob: data:; script-src 'self' 'wasm-unsafe-eval' https://o.alicdn.com https://*.alicdn.com https://*.aliyuncs.com; style-src 'self' 'unsafe-inline' https://o.alicdn.com https://*.alicdn.com https://*.aliyuncs.com; img-src 'self' asset: https://asset.localhost blob: data: https:; font-src 'self' asset: https://asset.localhost data: https://*.alicdn.com; worker-src 'self' blob:; frame-src 'self' https://*.alicdn.com https://*.aliyuncs.com; media-src 'self' asset: https://asset.localhost blob: data: http://127.0.0.1:* https:; connect-src 'self' ipc: http://ipc.localhost https://ipc.localhost http://127.0.0.1:* https: wss:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+    },
     "windows": [
-      { "label": "main", "title": "InkOS", "width": 1440, "height": 900, "dragDropEnabled": false }
+      {
+        "label": "main",
+        "title": "InkOS",
+        "width": 1440,
+        "height": 900,
+        "dragDropEnabled": false,
+        "decorations": false,
+        "shadow": true,
+        "resizable": true
+      }
     ]
   },
   "bundle": {
     "active": true,
-    "targets": ["nsis", "msi"],
+    "targets": ["nsis"],
     "createUpdaterArtifacts": false,
     "icon": ["icons/icon.png", "icons/icon.ico"],
     "resources": { "../sidecar/ocr_worker.py": "sidecar/ocr_worker.py" },
     "windows": {
       "nsis": {
+        "installMode": "currentUser",
         "languages": ["English", "SimpChinese"],
-        "displayLanguageSelector": false
+        "displayLanguageSelector": false,
+        "installerHooks": "nsis/hooks.nsh"
       }
     }
   },
   "plugins": {
     "updater": {
       "pubkey": "REPLACE_WITH_TAURI_ED25519_PUBLIC_KEY",
-      "endpoints": [],
+      "endpoints": [
+        "https://dl.jzhou.zj.cn/inkos/latest.json",
+        "https://github.com/jzhoucdt/folven-canvas/releases/latest/download/latest.json",
+        "https://dl.folven.cn/folven-canvas/latest.json"
+      ],
       "windows": {
         "installMode": "passive"
       }

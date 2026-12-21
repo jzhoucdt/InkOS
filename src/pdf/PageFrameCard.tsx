@@ -125,7 +125,8 @@ function PageFrameRaster({ frame: { docId, page, w, h }, zoom, rasterPriority, s
 
   return <>
     <div className="page-frame-card-raster" ref={host} aria-hidden="true" />
-    {(!ready || !pdf) && <PageFrameStatus error={sourceError ?? error} />}
+    {(sourceError || error) && !ready && <PageFrameStatus error={sourceError ?? error} />}
+    {!ready && !sourceError && !error && !evicted && rasterPriority > PdfRasterPriority.Overscan && <PageFrameStatus />}
   </>;
 }
 
@@ -179,7 +180,7 @@ export const PageFrameCard = memo(function PageFrameCard({ frame, zoom, rasterPr
     {sha256 && source ? <PageFrameRaster key={JSON.stringify([frame.docId, frame.page, workspaceId, sha256])}
       frame={frame} zoom={zoom} rasterPriority={rasterPriority} sha256={sha256} name={source.title} workspaceId={workspaceId} />
       : <PageFrameStatus error="找不到 PDF 源文件" />}
-    <LiquidSurface tier="control" bucket="lg-refract-pill-sm" className="page-frame-card-source">
+    <LiquidSurface tier="control" className="page-frame-card-source">
       <span className="page-frame-card-source-title">{title}</span>
       {canJump ? <button type="button" className="page-frame-card-jump" title={jumpLabel} aria-label={jumpLabel}
         onPointerDown={(event) => event.stopPropagation()} onDoubleClick={(event) => event.stopPropagation()}

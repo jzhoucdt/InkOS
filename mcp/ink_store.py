@@ -19,6 +19,7 @@ from uuid import uuid4
 from server.app.db import Database
 from server.app.services.acl_service import PermissionDeniedError, TreeAclService, UserIdentity
 from server.app.services.sync_service import SyncService, resolve_target
+from server.app.stroke_codec import expand_stroke_value
 from server.app.transcription import stroke_fingerprint
 
 
@@ -34,6 +35,15 @@ def database_url():
 
 def millis():
     return time_ns() // 1_000_000
+
+
+def _statement_timeout_ms():
+    value = os.environ.get("INKOS_MCP_STATEMENT_TIMEOUT_MS", "30000")
+    try:
+        timeout = int(value)
+    except (TypeError, ValueError):
+        return 30000
+    return timeout if timeout > 0 else 30000
 
 
 PAGE_TARGETS = frozenset({"pdf-page", "docx-page", "pdf-scratch-page"})
@@ -60,6 +70,7 @@ class OwnerCacheEntry:
     stroke_summaries: list | None = None
     clusters: list | None = None
     stroke_cursors: dict = field(default_factory=dict)
+    stroke_patches: dict = field(default_factory=dict)
     spatial_link_deletions: list = field(default_factory=list)
 
 @dataclass
@@ -134,20 +145,32 @@ def _operation_prefix_guard(store, collections, *, snapshots_only=False):
     return " AND ".join(guards) or "TRUE"
 
 
-def _filtered_operations_sql(store, collections, *, snapshots_only=False):
+def _filtered_operations_sql(store, collections, *, snapshots_only=False, extra_where=None, materialize=None):
     guard = _operation_prefix_guard(store, collections, snapshots_only=snapshots_only)
-    materialized = " MATERIALIZED" if store.postgres else ""
-    source = "owner = ?"
+    filters = f" AND ({extra_where})" if extra_where else ""
+    materialized = " MATERIALIZED" if store.postgres and materialize is not False else ""
     if store.actor and store.actor.workspace_id:
-        source = "((owner = ? AND ops_namespace = 'personal') OR (ops_namespace = 'shared' AND namespace_id = ?))"
-    elif store.actor and store.actor.token_hash:
-        source = """((owner = ? AND ops_namespace = 'personal') OR (ops_namespace = 'shared' AND namespace_id IN (
+        personal = f"SELECT cursor, op_id, payload FROM operations WHERE owner = ? AND ops_namespace = 'personal' AND {guard}{filters}"
+        shared = f"SELECT cursor, op_id, payload FROM operations WHERE ops_namespace = 'shared' AND namespace_id = ? AND {guard}{filters}"
+        return f"WITH filtered_ops AS{materialized} ({personal} UNION ALL {shared})"
+    if store.actor and store.actor.token_hash:
+        personal = f"SELECT cursor, op_id, payload FROM operations WHERE owner = ? AND ops_namespace = 'personal' AND {guard}{filters}"
+        shared = f"""SELECT cursor, op_id, payload FROM operations WHERE ops_namespace = 'shared' AND namespace_id IN (
             SELECT n.res_id FROM acl_nodes n JOIN acl_entries e ON e.node_id = n.id
             WHERE n.res_kind = 'workspace' AND e.role = 'owner' AND e.principal_kind = 'user'
-            AND e.principal_id = ? AND (e.expires_at IS NULL OR e.expires_at > ?))))"""
+            AND e.principal_id = ? AND (e.expires_at IS NULL OR e.expires_at > ?)) AND {guard}{filters}"""
+        return f"WITH filtered_ops AS{materialized} ({personal} UNION ALL {shared})"
     return f"""WITH filtered_ops AS{materialized} (
-        SELECT cursor, op_id, payload FROM operations WHERE {source} AND {guard}
+        SELECT cursor, op_id, payload FROM operations WHERE owner = ? AND {guard}{filters}
     )"""
+
+
+def _filtered_operations_params(store, owner, extra=()):
+    """Bind pushed-down filters once for each indexed tenant branch."""
+    params = store.operation_params(owner)
+    if store.actor and (store.actor.workspace_id or store.actor.token_hash):
+        return (*params[:1], *extra, *params[1:], *extra)
+    return (*params, *extra)
 
 
 def _store_watermark(store, owner):
@@ -231,6 +254,7 @@ class StoreConnection:
         self.pending_publications = []
         self.sync_service = None
         self.actor = None
+        self.media_storage = None
 
     def visible(self, doc_id):
         return self.allowed_documents is None or doc_id in self.allowed_documents
@@ -312,8 +336,33 @@ def _restrict_documents(store, db, actor, acl):
         acl.assert_can_read(actor, "workspace", root_id, run=store.execute)
         owner = db.workspace_owner(store.execute, root_id, owner)
     allowed = set()
-    for row in store.execute("SELECT id, payload FROM metadata WHERE owner = ? AND kind = 'documents'", (owner,)):
+    rows = list(store.execute("SELECT id, payload FROM metadata WHERE owner = ? AND kind = 'documents'", (owner,)))
+    if not root_id:
+        # Account-wide reference tokens must include workspaces shared with the
+        # caller, whose metadata is stored under the canonical workspace owner.
+        # Otherwise list_workspaces can identify the ACL grant but the document
+        # loader filters the shared root out as outside the token scope.
+        workspace_rows = store.execute("SELECT res_id FROM acl_nodes WHERE res_kind = 'workspace'")
+        for workspace_row in workspace_rows:
+            workspace_id = workspace_row["res_id"]
+            if not acl.resolve_effective_role(actor.user_id, "workspace", workspace_id, run=store.execute):
+                continue
+            workspace_owner = db.workspace_owner(store.execute, workspace_id, actor.user_id)
+            rows.extend(store.execute(
+                "SELECT id, payload FROM metadata WHERE owner = ? AND kind = 'documents'",
+                (workspace_owner,),
+            ))
+            allowed.add(workspace_id)
+            for node in db.acl_descendants(workspace_id, run=store.execute):
+                if node["res_kind"] in ("document", "canvas") and acl.resolve_effective_role(
+                        actor.user_id, node["res_kind"], node["res_id"], run=store.execute):
+                    allowed.add(node["res_id"])
+    seen_documents = set()
+    for row in rows:
         doc_id = row["id"]
+        if doc_id in seen_documents:
+            continue
+        seen_documents.add(doc_id)
         parent = json.loads(row["payload"]).get("parentWorkspaceId")
         if root_id and doc_id != root_id and parent != root_id:
             continue
@@ -351,7 +400,8 @@ def database(*, write=False, actor=None, acl_service=None, share_room_hub=None):
             from psycopg.rows import dict_row
         except ImportError as exc:
             raise RuntimeError("Install requirements-http.txt for PostgreSQL support") from exc
-        db = psycopg.connect(url, row_factory=dict_row)
+        db = psycopg.connect(url, row_factory=dict_row,
+                             options=f"-c statement_timeout={_statement_timeout_ms()}")
         db_identity = "postgres:" + sha256(url.encode()).hexdigest()
     else:
         if not url.startswith("sqlite:///"):
@@ -424,8 +474,44 @@ def _prepare_stroke(stroke):
     return stroke
 
 
+def _expand_runtime_stroke(stroke):
+    """Decode stored geometry into the editable MCP stroke representation."""
+    expanded = expand_stroke_value(stroke)
+    if isinstance(expanded, dict):
+        expanded.pop("compactPoints", None)
+    return expanded
+
+
+def _private_entity_visible(store, value):
+    """Apply entity-level privacy markers before returning stored rows."""
+    actor = store.actor
+    if actor is None:
+        return True
+    private = (value.get("visibility") == "private" or value.get("private") is True
+               or value.get("isPrivate") is True or bool(value.get("privateOwnerUserId")
+               or value.get("private_owner_user_id")))
+    owner = (value.get("privateOwnerUserId") or value.get("private_owner_user_id")
+             or value.get("ownerUserId") or value.get("owner_user_id"))
+    return not private or owner == actor.user_id
+
+
+def _private_layer_visible(store, document, value):
+    if store.actor is None or not value.get("layerId"):
+        return True
+    layers = document.get("layers", []) if isinstance(document, dict) else []
+    layer = next((item for item in layers if isinstance(item, dict)
+                  and item.get("id") == value.get("layerId")), {})
+    if layer.get("visibility") != "private":
+        return True
+    owner = (layer.get("privateOwnerUserId") or layer.get("private_owner_user_id")
+             or layer.get("ownerUserId") or layer.get("owner_user_id"))
+    return owner == store.actor.user_id
+
+
 def _query_entities(store, owner, collections, doc_id=None, *, doc_ids=None, target_id=None):
     entities = defaultdict(list)
+    if doc_ids is not None and not doc_ids:
+        return entities
     markers = ", ".join("?" for _ in collections)
     collection = store.json_field("payload", "collection")
     entity = store.json_field("payload", "entityId")
@@ -453,23 +539,78 @@ def _query_entities(store, owner, collections, doc_id=None, *, doc_ids=None, tar
         conditions.append(f"""NOT EXISTS (SELECT 1 FROM metadata WHERE metadata.owner = ?
             AND metadata.kind = 'documents' AND metadata.id = ({document}) AND ({deleted}) = {truth})""")
         params.append(owner)
-    cte = _filtered_operations_sql(store, collections)
+    pushed = [f"({store.json_field('payload', 'collection')}) IN ({markers})"]
+    pushed_values = list(collections)
+    if doc_id is not None:
+        pushed.append(f"({store.json_field('payload', 'documentId')}) = ?")
+        pushed_values.append(doc_id)
+    if doc_ids is not None:
+        pushed.append(f"({store.json_field('payload', 'documentId')}) IN ({', '.join('?' for _ in doc_ids)})")
+        pushed_values.extend(doc_ids)
+    cte = _filtered_operations_sql(store, collections, extra_where=" AND ".join(pushed), materialize=False)
+    action_field = store.json_field("payload", "action")
     query = f"""{cte}
         SELECT latest.payload FROM (
             SELECT payload, ROW_NUMBER() OVER (
                 PARTITION BY {collection}, {entity} ORDER BY {timestamp} DESC, op_id DESC
             ) AS version FROM filtered_ops WHERE ({collection}) IN ({markers})
+            AND ({action_field}) IN ('put', 'delete')
         ) AS latest WHERE {' AND '.join(conditions)}
     """
-    with store.stream(query, [*store.operation_params(owner), *collections, *params]) as rows:
-        for row in rows:
-            operation = json.loads(row["payload"])
-            if not store.visible(operation["documentId"]):
-                continue
-            name, value = operation["collection"], operation["value"]
-            if name == "strokes" and target_id is not None:
-                _prepare_stroke(value)
-            entities[name].append((operation["documentId"], operation["timestamp"], value))
+    with store.stream(query, [*_filtered_operations_params(store, owner, pushed_values), *collections, *params]) as rows:
+        selected_rows = list(rows)
+    stroke_patches = {}
+    if "strokes" in collections:
+        patch_filters = [f"({store.json_field('payload', 'collection')}) = 'strokes'",
+                         f"({store.json_field('payload', 'action')}) = 'patch'"]
+        patch_values = []
+        if doc_id is not None:
+            patch_filters.append(f"({store.json_field('payload', 'documentId')}) = ?")
+            patch_values.append(doc_id)
+        if doc_ids is not None:
+            patch_filters.append(f"({store.json_field('payload', 'documentId')}) IN ({', '.join('?' for _ in doc_ids)})")
+            patch_values.extend(doc_ids)
+        patch_cte = _filtered_operations_sql(store, ("strokes",), extra_where=" AND ".join(patch_filters),
+                                             materialize=False)
+        patch_timestamp = store.json_field("payload", "timestamp")
+        if store.postgres:
+            patch_timestamp = f"({patch_timestamp})::bigint"
+        patch_entity = store.json_field("payload", "entityId")
+        patch_query = f"""{patch_cte} SELECT payload FROM (
+            SELECT payload, ROW_NUMBER() OVER (
+                PARTITION BY {patch_entity} ORDER BY {patch_timestamp} DESC, op_id DESC
+            ) AS version FROM filtered_ops
+            WHERE ({store.json_field('payload', 'collection')}) = 'strokes'
+              AND ({store.json_field('payload', 'action')}) = 'patch'
+        ) AS latest_patch WHERE version = 1"""
+        with store.stream(patch_query, _filtered_operations_params(store, owner, patch_values)) as rows:
+            for row in rows:
+                patch = json.loads(row["payload"])
+                stroke_patches[patch["entityId"]] = patch
+    documents = {}
+    if store.actor is not None and "documents" not in collections and selected_rows:
+        doc_ids_for_layers = {json.loads(row["payload"]).get("documentId") for row in selected_rows}
+        doc_rows = _query_entities(store, owner, ("documents",), doc_ids=doc_ids_for_layers)
+        documents = {doc: value for doc, _, value in doc_rows["documents"]}
+    for row in selected_rows:
+        operation = json.loads(row["payload"])
+        if not store.visible(operation["documentId"]):
+            continue
+        name, value = operation["collection"], operation["value"]
+        if name == "strokes" and (patch := stroke_patches.get(operation["entityId"])):
+            patch_value = patch.get("value")
+            if (patch.get("documentId") == operation["documentId"]
+                    and patch.get("timestamp", 0) > operation.get("timestamp", 0)
+                    and isinstance(patch_value, dict)):
+                value.update(patch_value)
+        if (not _private_entity_visible(store, value)
+                or not _private_layer_visible(store, documents.get(operation["documentId"]), value)):
+            continue
+        if name == "strokes":
+            value = _expand_runtime_stroke(value)
+        if name == "strokes" and target_id is not None:
+            _prepare_stroke(value)
+        entities[name].append((operation["documentId"], operation["timestamp"], value))
     return entities
 
 
@@ -519,6 +660,7 @@ def _load_owner_entry(store, owner, entry):
             deleted_docs = {row["id"] for row in metadata if json.loads(row["payload"]).get("deleted") is True}
 
         latest = {}
+        latest_patches = {}
         link_deletions = []
         guard = _operation_prefix_guard(store, OWNER_COLLECTIONS)
         sql = f"SELECT cursor, op_id, payload FROM operations WHERE owner = ? AND {guard}"
@@ -534,11 +676,17 @@ def _load_owner_entry(store, owner, entry):
                     link_deletions.append((cursor, doc_id, timestamp, entity_id))
 
                 key = (collection, entity_id)
+                if action == "patch":
+                    previous_patch = latest_patches.get(key)
+                    if previous_patch is None or (timestamp, op_id) > previous_patch[:2]:
+                        latest_patches[key] = (timestamp, op_id, doc_id, op.get("value"))
+                    continue
                 previous = latest.get(key)
                 if previous is not None and (timestamp, op_id) <= previous[:2]:
                     continue
                 value = op["value"] if action == "put" else None
                 if action == "put" and collection == "strokes":
+                    value = _expand_runtime_stroke(value)
                     _prepare_stroke(value)
                     value["_has_points"] = bool(value.get("points"))
                     for field_name in ("points", "rawPoints", "pressure", "pressures", "tilt", "timestamps"):
@@ -548,11 +696,19 @@ def _load_owner_entry(store, owner, entry):
         non_strokes = defaultdict(list)
         stroke_summaries = []
         stroke_cursors = defaultdict(list)
-        for (collection, _), (timestamp, _, cursor, action, doc_id, value) in latest.items():
+        stroke_patches = {}
+        for (collection, entity_id), (timestamp, _, cursor, action, doc_id, value) in latest.items():
             if action != "put" or doc_id in deleted_docs:
                 continue
             if collection == "strokes":
-                stroke_summaries.append((doc_id, timestamp, value))
+                patch = latest_patches.get((collection, entity_id))
+                if patch is not None and patch[2] == doc_id and patch[0] > timestamp and isinstance(patch[3], dict):
+                    value.update(patch[3])
+                    stroke_patches[entity_id] = (patch[0], patch[3])
+                    effective_timestamp = patch[0]
+                else:
+                    effective_timestamp = timestamp
+                stroke_summaries.append((doc_id, effective_timestamp, value))
                 if target_id := value.get("targetId"):
                     stroke_cursors[(doc_id, target_id)].append(cursor)
             else:
@@ -566,6 +722,7 @@ def _load_owner_entry(store, owner, entry):
             entry.spatial_link_deletions = spatial_link_deletions
             entry.clusters = clusters
             entry.stroke_cursors = cursors_by_target
+            entry.stroke_patches = stroke_patches
             entry.non_strokes = dict(non_strokes)
             entry.stroke_summaries = stroke_summaries
             entry.loaded = True
@@ -588,22 +745,26 @@ def live_entities(store, owner, collections, doc_id=None, *, doc_ids: Iterable[s
         rows = entry.stroke_summaries if name == "strokes" else entry.non_strokes.get(name, ())
         selected = [(doc, timestamp, deepcopy(value)) for doc, timestamp, value in rows
                     if (doc_id is None or doc == doc_id) and (ids is None or doc in ids)
-                    and (target_id is None or value.get("targetId") == target_id)]
+                    and (target_id is None or value.get("targetId") == target_id)
+                    and _private_entity_visible(store, value)]
         if selected:
             result[name] = selected
     return result
 
 
 def cached_clusters(store, owner):
-    if not store.has_table("operations"):
-        return []
-    state = _read_watermark(store, owner)
-    if state is None:
-        rows = live_entities(store, owner, ("strokes",))["strokes"]
-        for _, _, stroke in rows:
-            _prepare_stroke(stroke)
-        return clusters_for(rows)
-    return _load_owner_entry(store, owner, state).clusters
+    if store.actor is None:
+        if not store.has_table("operations"):
+            return []
+        state = _read_watermark(store, owner)
+        if state is not None:
+            return _load_owner_entry(store, owner, state).clusters
+    # Clusters encode geometry and counts. Build them from the actor-filtered
+    # entity view so the owner-wide acceleration cache cannot cross privacy scopes.
+    rows = live_entities(store, owner, ("strokes",))["strokes"]
+    for _, _, stroke in rows:
+        _prepare_stroke(stroke)
+    return clusters_for(rows)
 
 
 def render_strokes(store, owner, doc_id, target_id):
@@ -641,7 +802,11 @@ def render_strokes(store, owner, doc_id, target_id):
                     payload = row["payload"]
                     weight += len(payload)
                     op = json.loads(payload)
-                    strokes.append((op["documentId"], op["timestamp"], _prepare_stroke(op["value"])))
+                    value = _expand_runtime_stroke(op["value"])
+                    if patch := entry.stroke_patches.get(op["entityId"]):
+                        if patch[0] > op["timestamp"]:
+                            value.update(patch[1])
+                    strokes.append((op["documentId"], op["timestamp"], _prepare_stroke(value)))
         with _CACHE_LOCK:
             if _OWNER_CACHE.get(store.cache_key) is entry and weight <= _TARGET_MAX_BYTES:
                 _TARGET_CACHE[key] = TargetCacheEntry(entry.watermark, strokes, weight)
@@ -656,9 +821,11 @@ def latest_entity_operation(store, owner, collection, entity_id):
     timestamp = store.json_field("payload", "timestamp")
     if store.postgres:
         timestamp = f"({timestamp})::bigint"
-    cte = _filtered_operations_sql(store, (collection,))
+    cte = _filtered_operations_sql(store, (collection,), extra_where=(
+        f"({store.json_field('payload', 'collection')}) = ? AND "
+        f"({store.json_field('payload', 'entityId')}) = ?"), materialize=False)
     source = "filtered_ops"
-    params = (*store.operation_params(owner), collection, entity_id)
+    params = (*_filtered_operations_params(store, owner, (collection, entity_id)), collection, entity_id)
     row = store.execute(f"""{cte} SELECT payload FROM {source} WHERE
         ({store.json_field('payload', 'collection')}) = ?
         AND ({store.json_field('payload', 'entityId')}) = ?
@@ -797,6 +964,25 @@ def _make_workspace(root_id: str, documents: dict[str, dict], owners: dict[str, 
 
 
 def list_workspaces(store: StoreConnection, owner: str) -> list[Workspace]:
+    if store.actor and store.has_table("acl_nodes"):
+        caller = store.actor.user_id
+        acl = store.sync_service.acl
+        accessible = []
+        nodes = store.execute("SELECT res_id FROM acl_nodes WHERE res_kind = 'workspace'").fetchall()
+        for node in nodes:
+            workspace_id = node["res_id"]
+            if not acl.resolve_effective_role(caller, "workspace", workspace_id, run=store.execute):
+                continue
+            row = store.execute("""SELECT e.principal_id FROM acl_entries e JOIN acl_nodes n ON n.id = e.node_id
+                WHERE n.res_kind = 'workspace' AND n.res_id = ? AND e.principal_kind = 'user' AND e.role = 'owner'
+                ORDER BY e.granted_at LIMIT 1""", (workspace_id,)).fetchone()
+            workspace_owner = row["principal_id"] if row else owner
+            documents = _document_records(store, workspace_owner)
+            root = documents.get(workspace_id)
+            if root and not root.get("trashedAt"):
+                accessible.append(_make_workspace(workspace_id, documents, _workspace_ids(documents)))
+        accessible.sort(key=lambda item: (item.root.get("updatedAt") or 0, item.id), reverse=True)
+        return accessible
     documents = _document_records(store, owner)
     owners = _workspace_ids(documents)
     roots = [doc for doc in documents.values() if doc["id"] not in owners and doc.get("trashedAt") is None]
@@ -867,7 +1053,8 @@ def spatial_link_deletions(store: StoreConnection, owner: str, start: int, end: 
     timestamp = store.json_field("payload", "timestamp")
     if store.postgres:
         timestamp = f"({timestamp})::bigint"
-    cte = _filtered_operations_sql(store, ("spatialLinks",))
+    cte = _filtered_operations_sql(store, ("spatialLinks",), extra_where=(
+        f"({collection}) = 'spatialLinks'"), materialize=False)
     source = "filtered_ops"
     rows = store.execute(f"""{cte} SELECT payload FROM {source} WHERE
         ({collection}) = 'spatialLinks' AND ({action}) = 'delete'
@@ -932,6 +1119,12 @@ def _blob_row(store: StoreConnection, digest: str | None, *, contents: bool):
     return store.execute(f"SELECT {select} FROM blob_contents WHERE sha256 = ?", (digest,)).fetchone()
 
 
+def _registered_blob(store: StoreConnection, digest: str):
+    if not store.has_table("blobs"):
+        return None
+    return store.execute("SELECT storage_backend, storage_key FROM blobs WHERE sha256 = ?", (digest,)).fetchone()
+
+
 def read_blob_file(store: StoreConnection, owner: str, sha256: str | None) -> Path | None:
     return resolve_blob_path(sha256, blob_dir=store.blob_dir) if _owns_blob(store, owner, sha256) else None
 
@@ -952,7 +1145,32 @@ def read_blob(store: StoreConnection, owner: str, sha256: str | None) -> bytes |
         except OSError:
             pass
     row = _blob_row(store, sha256, contents=True)
-    return bytes(row["contents"]) if row is not None else None
+    if row is not None:
+        return bytes(row["contents"])
+
+    location = _registered_blob(store, sha256)
+    if location is None:
+        return None
+    backend = location["storage_backend"] or "local"
+    key = location["storage_key"]
+    if not key:
+        from server.app.storage.base import blob_key
+        key = blob_key(sha256)
+    try:
+        if backend == "local":
+            from server.app.storage.local_disk import LocalDiskStorage
+            if store.blob_dir is None:
+                return None
+            return LocalDiskStorage(store.blob_dir).get_bytes(key)
+        if store.media_storage is None:
+            from server.app.storage import create_storage
+            store.media_storage = create_storage(store.blob_dir)
+        media = store.media_storage
+        if hasattr(media, "for_backend"):
+            media = media.for_backend(backend)
+        return media.get_bytes(key)
+    except (OSError, RuntimeError, ValueError):
+        return None
 
 
 def pdf_source_for_target(store: StoreConnection, owner: str, workspace: Workspace,
@@ -985,7 +1203,7 @@ def append_operations(store, owner, operations):
         if op["collection"] not in {*CONTENT_COLLECTIONS, "documents", "folders", "spatialLinks", "workspaceSnapshots",
                                     "docRefs", "pageFrames", "toolPresets", "workspaces"}:
             raise ValueError("Invalid InkOS sync collection")
-        if op["action"] not in {"put", "delete"}:
+        if op["action"] not in {"put", "delete", "patch"}:
             raise ValueError("Invalid InkOS sync action")
     return store.sync_service.apply_batch(operations, store.actor, publish=False,
                                           pending_publications=store.pending_publications)
@@ -1048,7 +1266,9 @@ def list_workspace_snapshots(store: StoreConnection, owner: str, workspace: Work
     if store.postgres:
         timestamp = f"({timestamp})::bigint"
         created_at = f"({created_at})::bigint"
-    cte = _filtered_operations_sql(store, ("workspaceSnapshots",), snapshots_only=True)
+    cte = _filtered_operations_sql(store, ("workspaceSnapshots",), snapshots_only=True,
+                                   extra_where=(f"({op_fields['collection']}) = 'workspaceSnapshots' AND "
+                                                f"({op_fields['documentId']}) = ?"), materialize=False)
     query = f"""{cte} SELECT {projection}, ({created_at}) AS created_at FROM (
         SELECT {values} AS snapshot, ({op_fields['action']}) AS action, ROW_NUMBER() OVER (
             PARTITION BY ({op_fields['entityId']}) ORDER BY ({timestamp}) DESC, op_id DESC
@@ -1057,7 +1277,7 @@ def list_workspace_snapshots(store: StoreConnection, owner: str, workspace: Work
         AND ({op_fields['documentId']}) = ?
     ) AS ranked WHERE version = 1 AND action = 'put' AND ({workspace_field}) = ?
     ORDER BY created_at DESC, id DESC"""
-    params = [*store.operation_params(owner), workspace.id, workspace.id]
+    params = [*_filtered_operations_params(store, owner, (workspace.id,)), workspace.id, workspace.id]
     if limit is not None:
         query += " LIMIT ?"
         params.append(limit)

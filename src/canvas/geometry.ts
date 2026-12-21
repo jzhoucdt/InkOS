@@ -145,7 +145,35 @@ export function strokeBounds(stroke: Pick<Stroke, 'points' | 'brush' | 'pointerT
 }
 
 export function applyStrokeBrushPatch(stroke: Stroke, patch: Partial<BrushPreset>, magneticSnapEnabled: boolean): Stroke {
-  if (stroke.shape) return stroke;
+  const { shape } = stroke;
+  if (shape) {
+    const { color, size, opacity } = patch;
+    if (color === undefined && size === undefined && opacity === undefined) return stroke;
+
+    const nextShape = { ...shape };
+    const nextBrush = { ...stroke.brush };
+    if (size !== undefined) {
+      nextShape.strokeWidth = size;
+      nextBrush.size = size;
+    }
+    if (opacity !== undefined) {
+      nextShape.opacity = opacity;
+      nextBrush.opacity = opacity;
+    }
+    if (color !== undefined) {
+      nextBrush.color = color;
+      if (shape.maskReveal || shape.fillMode === 'fill') {
+        nextShape.fillColor = color;
+      } else {
+        nextShape.strokeColor = color;
+        if (shape.fillMode === 'both' && (!shape.fillColor || shape.fillColor === shape.strokeColor)) {
+          nextShape.fillColor = color;
+        }
+      }
+    }
+    return { ...stroke, brush: nextBrush, shape: nextShape };
+  }
+
   const next = { ...stroke, brush: { ...stroke.brush, ...patch } };
   if (magneticSnapEnabled && !stroke.snappedShape && !stroke.rulerSnap &&
     patch.smoothing !== undefined && patch.smoothing >= rulerSmoothingThreshold && stroke.points.length >= 2) {

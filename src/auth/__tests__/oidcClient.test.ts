@@ -1,17 +1,22 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import { createElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CloudAuthModal } from '../../components/CloudAuthModal';
 import { completeOidcCallback, consumeOidcRedirect, fetchOidcConfig, resolveOidcRedirectUri, startOidcAuthorize } from '../oidcClient';
 
-const { save, assertAccount } = vi.hoisted(() => ({ save: vi.fn(), assertAccount: vi.fn() }));
+const { settings, save, assertAccount } = vi.hoisted(() => ({
+  settings: { serverUrl: '/', syncMode: 'cloud' as const }, save: vi.fn(), assertAccount: vi.fn(),
+}));
 vi.mock('../../store/useInkStore', () => ({
-  useInkStore: Object.assign(() => ({ serverUrl: '/' }), { getState: () => ({ setWorkspaceSettings: save }) }),
+  useInkStore: Object.assign(() => settings, { getState: () => ({ setWorkspaceSettings: save }) }),
 }));
 vi.mock('../../sync/workspaceSync', () => ({ assertWorkspaceSyncAccount: assertAccount }));
-vi.mock('../../sync/ssoClient', () => ({
+vi.mock('../../sync/localSafetySnapshot', () => ({ ensurePreCloudMergeSafetySnapshot: vi.fn(async () => undefined) }));
+vi.mock('../../sync/ssoClient', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../sync/ssoClient')>(),
   applyVerifiedAccount: vi.fn(), refreshActiveSuiteProfile: vi.fn(),
+  fetchLifeosIdConfig: vi.fn(async () => ({ brand_name: 'Folven ID', signup_mode: 'invite' })),
 }));
 
 const base = window.location.origin + '/sync';
@@ -19,6 +24,7 @@ const authorization = { authorizeUrl: base + '/sign-in', state: 'request-id', co
 const request = vi.fn<typeof fetch>();
 
 beforeEach(() => {
+  settings.serverUrl = '/';
   vi.stubGlobal('fetch', request);
   HTMLDialogElement.prototype.showModal = function () { this.open = true; };
   HTMLDialogElement.prototype.close = function () { this.open = false; };
@@ -64,16 +70,23 @@ describe('OIDC', () => {
   });
 
   it('keeps local login available when the configured server changes or lacks OIDC', async () => {
-    request.mockResolvedValueOnce(Response.json({ enabled: true }))
-      .mockResolvedValueOnce(Response.json({ enabled: false }))
-      .mockResolvedValueOnce(new Response(null, { status: 404 }));
-    render(createElement(CloudAuthModal, { onClose: vi.fn(), onSuccess: vi.fn() }));
+    request.mockImplementation(async (input) => {
+      const pathname = new URL(String(input)).pathname;
+      if (pathname === '/api/id/config') return new Response(null, { status: 404 });
+      if (pathname === '/api/auth/config') return new Response(null, { status: 404 });
+      if (pathname.endsWith('/api/auth/oidc/config')) return Response.json({ enabled: new URL(String(input), window.location.origin).pathname === '/api/auth/oidc/config' });
+      return new Response(null, { status: 404 });
+    });
+    const modal = () => createElement(CloudAuthModal, { onClose: vi.fn(), onSuccess: vi.fn() });
+    const view = render(modal());
     expect(await screen.findByRole('button', { name: /OIDC/ })).toBeTruthy();
     expect(screen.getByLabelText('密码')).toBeTruthy();
+    expect(screen.queryByLabelText('同步服务器')).toBeNull();
     for (const [index, value] of ['/other', '/offline'].entries()) {
-      fireEvent.change(screen.getByLabelText('同步服务器'), { target: { value } });
+      settings.serverUrl = value;
+      view.rerender(modal());
       expect(screen.queryByText(/OIDC/)).toBeNull();
-      await waitFor(() => expect(request).toHaveBeenCalledTimes(index + 2));
+      await waitFor(() => expect(request.mock.calls.some(([input]) => String(input).includes(value))).toBe(true));
       expect(screen.queryByText(/OIDC/)).toBeNull();
       expect(screen.queryByRole('alert')).toBeNull();
       expect(screen.getByRole('button', { name: '登录' })).toBeTruthy();
@@ -82,9 +95,17 @@ describe('OIDC', () => {
 
   it('verifies the returned account before saving the web session and clears the callback URL', async () => {
     const redirectUri = resolveOidcRedirectUri('web');
-    request.mockResolvedValueOnce(Response.json(authorization))
-      .mockResolvedValueOnce(Response.json({ token: 'session' }))
-      .mockResolvedValueOnce(Response.json({ accountId: 'account' }));
+    request.mockImplementation(async (input, init) => {
+      const pathname = new URL(String(input)).pathname;
+      if (pathname.endsWith('/api/id/config')) return Response.json({ signup_mode: 'open' });
+      if (pathname.endsWith('/api/auth/config')) return Response.json({ auth_mode: 'password', signup_mode: 'open' });
+      if (pathname.endsWith('/api/auth/oidc/callback') && init?.method === 'POST') return Response.json({ token: 'session' });
+      if (pathname.endsWith('/api/auth/oidc/authorize') && init?.method === 'POST') return Response.json(authorization);
+      if (pathname.endsWith('/api/auth/me')) return Response.json({ accountId: 'account' });
+      if (pathname === '/api/sync/account/guard') return Response.json({ ok: true });
+      if (pathname.endsWith('/api/auth/oidc/config')) return new Response(null, { status: 404 });
+      return new Response(null, { status: 404 });
+    });
     await startOidcAuthorize(base, redirectUri);
     window.history.replaceState(null, '', redirectUri + '?code=code&state=' + authorization.state);
     const onSuccess = vi.fn();
@@ -93,7 +114,7 @@ describe('OIDC', () => {
     const settings = { serverUrl: base, authToken: 'session', accountId: 'account' };
     expect(assertAccount).toHaveBeenCalledWith(settings);
     expect(assertAccount).toHaveBeenCalledBefore(save);
-    expect(save).toHaveBeenCalledWith({ ...settings, syncEnabled: true });
+    expect(save).toHaveBeenCalledWith({ syncEnabled: true, serverUrl: base, authToken: 'session', accountId: 'account', syncMode: 'cloud' });
     expect(window.location.href).toBe(window.location.origin + '/');
   });
 });

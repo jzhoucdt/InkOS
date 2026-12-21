@@ -17,7 +17,7 @@
  * CLI:
  *   node scripts/perf/browser/collect-browser-metrics.mjs \
  *     --sizes 1e4,5e4,1e5 --iterations 3 \
- *     --out bench/output/frontend-browser.json
+ *     --out bench/results/frontend-browser.json
  *
  * 可选：--chrome <chrome.exe 路径>、--timeout-ms 60000
  */
@@ -208,7 +208,7 @@ async function main() {
   const args = parseArgs(process.argv.slice(2));
   const sizes = parseSizes(args.sizes);
   const iterations = Number(args.iterations ?? 3);
-  const out = args.out ?? 'bench/output/frontend-browser.json';
+  const out = args.out ?? 'bench/results/frontend-browser.json';
   const timeoutMs = Number(args['timeout-ms'] ?? 60_000);
   const chromePath = args.chrome ?? locateChrome();
 

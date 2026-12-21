@@ -384,6 +384,69 @@ html[data-optical-tier='satin'] .ink-note > :is(.ink-note-toolbar, .ink-note-liv
 }
 
 .ink-canvas-image { overflow: hidden; touch-action: none; }
+.ink-canvas-image:has(.ink-image-state) {
+  border-radius: 10px;
+  box-shadow: 0 4px 16px rgb(0 0 0 / 10%);
+}
+.ink-image-state {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-direction: column;
+  gap: 8px;
+  overflow: hidden;
+  border: 1px solid var(--lg-outer-border);
+  border-radius: inherit;
+  color: var(--ink-text-secondary);
+  background: color-mix(in srgb, var(--lg-well-bg) 88%, transparent);
+  -webkit-backdrop-filter: blur(14px) saturate(1.25);
+  backdrop-filter: blur(14px) saturate(1.25);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 28%);
+  font: 500 12px/1.25 var(--font-ui);
+  pointer-events: none;
+}
+.dark .ink-image-state {
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 11%);
+}
+.ink-image-state::before {
+  position: absolute;
+  inset: 0;
+  content: '';
+  background: linear-gradient(105deg, transparent 25%, rgb(255 255 255 / 16%) 48%, transparent 70%);
+  transform: translateX(-100%);
+}
+.dark .ink-image-state::before {
+  background: linear-gradient(105deg, transparent 25%, rgb(255 255 255 / 9%) 48%, transparent 70%);
+}
+.ink-image-state.is-loading::before { animation: ink-image-shimmer 1.8s ease-in-out infinite; }
+.ink-image-state > :not(button) { position: relative; }
+.ink-image-state.is-error {
+  color: var(--ink-text-secondary);
+  background: color-mix(in srgb, var(--lg-well-bg) 93%, var(--danger) 7%);
+}
+.ink-image-retry {
+  position: relative;
+  padding: 5px 11px;
+  border: 1px solid var(--lg-outer-border);
+  border-radius: 999px;
+  color: var(--ink-text-primary);
+  background: var(--lg-well-bg);
+  box-shadow: 0 2px 8px rgb(0 0 0 / 12%);
+  font: inherit;
+  pointer-events: auto;
+  cursor: pointer;
+  visibility: visible !important;
+}
+.ink-image-retry:hover { background: var(--lg-well-hover); }
+.ink-image-retry:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.ink-canvas-image[data-interactive='false'] .ink-image-retry,
+.ink-pdf-clip[data-interactive='false'] .ink-image-retry { pointer-events: auto; }
+@keyframes ink-image-shimmer {
+  to { transform: translateX(100%); }
+}
 .ink-pdf-clip {
   padding: 0;
   border: 0;
@@ -392,6 +455,12 @@ html[data-optical-tier='satin'] .ink-note > :is(.ink-note-toolbar, .ink-note-liv
   border-radius: 5px;
   background: white;
   overflow: visible;
+}
+.ink-pdf-clip:has(.ink-image-state) {
+  background: transparent;
+  outline-color: transparent;
+  border-radius: 10px;
+  box-shadow: 0 4px 16px rgb(0 0 0 / 10%);
 }
 .ink-canvas-image[data-interactive='true'], .ink-pdf-clip[data-interactive='true'] > img { cursor: grab; }
 .ink-canvas-image[data-interactive='true']:active, .ink-pdf-clip[data-interactive='true'] > img:active { cursor: grabbing; }

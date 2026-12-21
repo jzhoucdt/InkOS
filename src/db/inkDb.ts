@@ -1,7 +1,8 @@
 import Dexie, { type Table } from 'dexie';
-import type { CanvasImage, CanvasPageFrame, DocRefCard, Folder, InkDocument, MarkdownNote, PdfClipCard, SpatialLink, Stroke, ToolSet, WorkspaceSnapshotEntry } from '../types/ink';
+import type { CanvasImage, CanvasPageFrame, DocRefCard, Folder, InkDocument, MarkdownNote, PdfClipCard, SpatialLink, StoredWorkspaceSnapshotEntry, Stroke, ToolSet } from '../types/ink';
 import type { SyncOperation, SyncVersion } from '../sync/syncClient';
 import type { IndexedFtsEntry } from './ftsIndex';
+import { registerSyncOpsDirtyTracking } from './syncOpsDirty';
 
 export interface InkDbValue {
   key: string;
@@ -12,6 +13,13 @@ export interface SourceBlob {
   sha256: string;
   blob: Blob;
 }
+
+export interface AccountOwned {
+  ownerAccountId?: string | null;
+}
+
+export type CachedDocument = InkDocument & AccountOwned & { serverRevision?: unknown; remoteUpdatedAt?: unknown };
+export type CachedFolder = Folder & AccountOwned;
 
 export interface BlobChunk {
   sha256: string;
@@ -37,8 +45,8 @@ export class InkOSDB extends Dexie {
   pageFrames!: Table<CanvasPageFrame, string>;
   images!: Table<CanvasImage, string>;
   kv!: Table<InkDbValue, string>;
-  documents!: Table<InkDocument, string>;
-  folders!: Table<Folder, string>;
+  documents!: Table<CachedDocument, string>;
+  folders!: Table<CachedFolder, string>;
   blobs!: Table<SourceBlob, string>;
   blob_chunks!: Table<BlobChunk, [string, number]>;
   thumbnails!: Table<PageThumbnail, string>;
@@ -46,7 +54,7 @@ export class InkOSDB extends Dexie {
   syncVersions!: Table<SyncVersion, string>;
   ftsEntries!: Table<IndexedFtsEntry, string>;
   spatialLinks!: Table<SpatialLink, string>;
-  workspaceSnapshots!: Table<WorkspaceSnapshotEntry, string>;
+  workspaceSnapshots!: Table<StoredWorkspaceSnapshotEntry, string>;
   toolSets!: Table<ToolSet, string>;
 
   constructor(name = 'InkOSDB') {
@@ -94,10 +102,11 @@ export class InkOSDB extends Dexie {
     });
     this.version(12).stores({ blob_chunks: '[sha256+chunkIndex], lastAccessedAt, cachedAt' });
     this.syncOps = this.table('syncOpsV2');
+    registerSyncOpsDirtyTracking(this);
   }
 }
 
-const personalInkDb = new InkOSDB();
+export const personalInkDb = new InkOSDB();
 export let inkDb = personalInkDb;
 
 export function openGuestInkDb() {

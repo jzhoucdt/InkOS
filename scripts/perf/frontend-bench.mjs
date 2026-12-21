@@ -10,7 +10,7 @@
  *
  * CLI:
  *   node scripts/perf/frontend-bench.mjs --sizes 1e4,5e4,1e5 --iterations 5 \
- *     --out bench/output/frontend-baseline.json
+ *     --out bench/results/frontend-baseline.json
  */
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -134,7 +134,7 @@ function main() {
   const args = parseArgs(process.argv.slice(2));
   const sizes = parseSizes(args.sizes);
   const iterations = Number(args.iterations ?? 5);
-  const out = args.out ?? 'bench/output/frontend-baseline.json';
+  const out = args.out ?? 'bench/results/frontend-baseline.json';
 
   const boardResults = sizes.map((size) => benchBoard(size, iterations));
 

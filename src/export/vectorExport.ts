@@ -1,7 +1,7 @@
 import { getSelectionBounds } from '../canvas/geometry';
 import { groupLayerContent } from '../canvas/layerContent';
 import { escapeHtml } from '../canvas/markdown';
-import { paperColors } from '../canvas/paperRenderer';
+import { paperColors, resolvePaperTone } from '../canvas/paperRenderer';
 import { shapePaint, traceShapeStroke, type StrokePath } from '../canvas/shapePaint';
 import { neonPaintLayers, strokeStyle, tracePencilGrain, traceStroke } from '../canvas/strokeRenderer';
 import { activeRulerSnap, smoothPoints } from '../engine/pressure';
@@ -87,7 +87,7 @@ function svgPaper(paper: PaperConfig, bounds: BBox): string {
 
   // Import helper functions from paperRenderer
   const resolveBg = paper.customBgColor && /^#[0-9a-f]{3}([0-9a-f]{3})?$/i.test(paper.customBgColor.trim())
-    ? paper.customBgColor : (paperColors[paper.tone] ?? paperColors.kokuyo);
+    ? paper.customBgColor : (paperColors[resolvePaperTone(paper.tone)] ?? paperColors.kokuyo);
   const resolveLine = paper.customLineColor && /^#[0-9a-f]{3}([0-9a-f]{3})?$/i.test(paper.customLineColor.trim())
     ? paper.customLineColor : ((() => {
       // Inline simple line color resolution
@@ -208,7 +208,7 @@ export function generateSvg(content: InkSelection, bounds: BBox, paper?: PaperCo
   // Check if paper is dark using simple luminance check
   const isDark = paper && (() => {
     const resolveBg = paper.customBgColor && /^#[0-9a-f]{3}([0-9a-f]{3})?$/i.test(paper.customBgColor.trim())
-      ? paper.customBgColor : (paperColors[paper.tone] ?? paperColors.kokuyo);
+      ? paper.customBgColor : (paperColors[resolvePaperTone(paper.tone)] ?? paperColors.kokuyo);
     const hex = resolveBg.trim().replace(/^#/, '');
     let r: number, g: number, b: number;
     if (/^[0-9a-f]{3}$/i.test(hex)) {

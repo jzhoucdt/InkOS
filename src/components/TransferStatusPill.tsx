@@ -102,13 +102,15 @@ function TransferRow({ item, pdfOpenError }: { item: TransferItem; pdfOpenError?
     : item.direction === 'upload' ? ArrowUp : ArrowDown;
   const telemetry = progressText(item, percent);
   const name = transferDisplayName(item.name);
+  const canRetry = !item.terminal || (item.errorCode === 'QUOTA_EXCEEDED' && Boolean(item.retry));
+  const makeLocalOnly = item.terminal ? item.makeLocalOnly : undefined;
   return <li className="transfer-queue-row" data-transfer-channel={item.channel} data-transfer-row-status={unreadable ? 'error' : item.status}>
     <div className="transfer-queue-row-heading">
       <Direction className="transfer-queue-direction" size={13} strokeWidth={1.5} aria-hidden="true" />
       <span className="transfer-queue-filename" title={name}>{name}</span>
       <span className="transfer-queue-channel">
         {(item.channel === 'range' || item.channel === 'direct') && <Cloud size={10} strokeWidth={1.5} aria-hidden="true" />}
-        {channelLabels[item.channel]}
+        <span>{channelLabels[item.channel]}</span>
       </span>
     </div>
     {unreadable ? <span className="transfer-queue-error">PDF 无法打开</span> : <>
@@ -121,12 +123,18 @@ function TransferRow({ item, pdfOpenError }: { item: TransferItem; pdfOpenError?
         {item.status === 'active' && item.speedBps > 0 && <span>{formatTransferSpeed(item.speedBps)}</span>}
         {item.status === 'queued' && <span>排队中</span>}
         {item.status === 'done' && <span>已完成</span>}
-        {item.status === 'error' && <span className="transfer-queue-error">
-          <span title={item.error}>{item.error || '传输失败'}</span>
-          <LiquidPillButton size="sm" variant="subtle" bucket="lg-refract-pill-sm" className="transfer-queue-action" disabled={!item.retry}
-            onClick={() => { void Promise.resolve(item.retry?.()).catch(() => undefined); }}>重试</LiquidPillButton>
-        </span>}
       </div>
+      {item.status === 'error' && <div className="transfer-queue-error" data-transfer-error-code={item.errorCode}>
+        <span className="transfer-queue-error-message">{item.error || '传输失败'}</span>
+        {(makeLocalOnly || canRetry) && <div className="transfer-queue-error-actions">
+          {makeLocalOnly && <LiquidPillButton size="sm" variant="subtle" bucket="lg-refract-pill-sm"
+            className="transfer-queue-action" onClick={() => { void Promise.resolve().then(makeLocalOnly).catch(() => undefined); }}>
+            改为仅本地
+          </LiquidPillButton>}
+          {canRetry && <LiquidPillButton size="sm" variant="subtle" bucket="lg-refract-pill-sm" className="transfer-queue-action"
+            disabled={!item.retry} onClick={() => { void Promise.resolve(item.retry?.()).catch(() => undefined); }}>重试</LiquidPillButton>}
+        </div>}
+      </div>}
     </>}
   </li>;
 }
@@ -333,7 +341,7 @@ export function TransferStatusPill({ pdfOpenError, syncStatus, syncDiagnostic, s
         </div>
         {syncFeedback}
         {diagnostic}
-        <div className="transfer-queue-details">{!syncProgress && (!pdfOpenError || failed || syncing) && syncStatus && syncStatus !== lastSyncText && <span>{syncStatus}</span>}{syncDetails}</div>
+        <div className="transfer-queue-details">{!syncProgress && (!pdfOpenError || failed || syncing) && syncStatus && syncStatus !== lastSyncText && !(lastSyncedAt !== null && syncStatus === '尚未同步') && <span>{syncStatus}</span>}{syncDetails}</div>
         <ul className="transfer-queue-list" tabIndex={0} aria-label="传输记录">
           {queue.map((item) => <TransferRow key={item.id} item={item} pdfOpenError={pdfOpenError} />)}
         </ul>

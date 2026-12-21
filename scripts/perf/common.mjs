@@ -3,7 +3,7 @@
  *
  * 本模块仅服务于 v0.2.6-A 性能基准采集，不引用任何 `src/` 产品实现。
  * 所有脚本均可在任意 worktree 下用同一命令复跑：
- *   node scripts/perf/<script>.mjs --sizes 1e4,5e4,1e5 --out bench/output/xxx.json
+ *   node scripts/perf/<script>.mjs --sizes 1e4,5e4,1e5 --out bench/results/xxx.json
  */
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';

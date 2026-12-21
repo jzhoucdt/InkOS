@@ -1,5 +1,6 @@
 import type { StrokePoint } from '../types/ink';
 import type { SyncOperation } from './syncClient';
+import { decodeStrokeFromWire } from './strokeCompactCodec';
 
 // These fields and scales are the d1 wire format, mirrored in server/app/room_strokes.py.
 const fields = ['x', 'y', 'pressure', 'tiltX', 'tiltY', 'timestamp'] as const;
@@ -32,28 +33,32 @@ function encodeDeltas(points: StrokePoint[], stride: number) {
 }
 
 export function serializeRoomOperation(op: SyncOperation, compact: boolean): string | undefined {
-  const value = op.value as { points?: StrokePoint[] } | undefined;
+  const rawValue = op.value as Record<string, unknown> | undefined;
+  const normalized = op.collection === 'strokes' && op.action === 'put' && rawValue && 'compactPoints' in rawValue
+    ? { ...op, value: decodeStrokeFromWire(rawValue) }
+    : op;
+  const value = normalized.value as { points?: StrokePoint[] } | undefined;
   const points = value?.points;
-  if (op.collection === 'strokes' && op.action === 'put' && Array.isArray(points) && points.length) {
+  if (normalized.collection === 'strokes' && normalized.action === 'put' && Array.isArray(points) && points.length) {
     // At least 12 bytes per sample, even for six zeroes. Bound work for very long paths.
     let stride = Math.ceil(points.length / 5500);
     while (true) {
       let samples: StrokePoint[] | { d1: (number | null)[] };
       if (compact) {
         const d1 = encodeDeltas(points, stride);
-        if (!d1) return serializeRoomOperation(op, false);
+        if (!d1) return serializeRoomOperation(normalized, false);
         samples = { d1 };
       } else {
         // Older servers persist operation values verbatim.
         samples = points.filter((_, index) => index % stride === 0 || index === points.length - 1);
       }
-      const json = JSON.stringify({ type: 'op', op: { ...op, value: { ...value, points: samples } } });
+      const json = JSON.stringify({ type: 'op', op: { ...normalized, value: { ...value, points: samples } } });
       if (json.length <= strokeFrameBudget && encoder.encode(json).byteLength <= strokeFrameBudget) return json;
       if (stride >= points.length - 1) return;
       stride *= 2;
     }
   }
-  return JSON.stringify({ type: 'op', op });
+  return JSON.stringify({ type: 'op', op: normalized });
 }
 
 export function decodeRoomOperation<T extends SyncOperation>(op: T): T | undefined {

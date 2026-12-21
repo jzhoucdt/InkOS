@@ -11,12 +11,14 @@ from server.app.main import create_app
 
 
 SRC = Path(__file__).resolve().parents[2] / "src"
-LOCAL = {"syncState", "syncError", "lastOpenedAt", "coverDataUrl"}
+LOCAL = {"syncState", "syncError", "lastOpenedAt", "coverDataUrl", "pinnedOffline", "onDemandCachedAt",
+         "sourceLocalOnly", "externalOrigin"}
 SYNCED = {
     "id": "doc", "kind": "board", "title": "Study", "parentWorkspaceId": None,
     "workspace": {"groups": []}, "toolWheel": {"slots": []}, "folderId": None,
     "tags": ["reading"], "starred": False, "pinned": True, "trashedAt": None,
     "sourceSha256": None, "thumbnailPacks": {"pdfSha256": "a" * 64, "batches": []},
+    "coverBlobSha256": "a" * 64,
     "pageCount": 1, "readingState": {"page": 1, "zoom": 1, "scrollY": 0},
     "createdAt": 1, "updatedAt": 2, "paper": {}, "paperOverride": {},
     "scratchpadPaperOverride": {}, "layers": [], "layerMode": "simple", "activeLayerId": "a",

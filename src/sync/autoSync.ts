@@ -6,6 +6,7 @@ interface AutoSyncOptions {
   changed(): boolean;
   hasConflicts(): Promise<boolean>;
   inFlight?(): boolean;
+  shouldRetry?(): boolean;
 }
 
 const retryDelays = [20_000, 60_000, 180_000, 600_000];
@@ -16,15 +17,16 @@ export function installAutoSync(options: AutoSyncOptions) {
   let retryTimer: ReturnType<typeof setTimeout> | undefined;
   let cancelDeferred: (() => void) | undefined;
   let editDue: number | undefined;
+  let halted = false;
   const active = () => !closed && document.visibilityState === 'visible';
 
   function scheduleNext(delay: number) {
     clearTimeout(retryTimer);
-    if (active()) retryTimer = setTimeout(sync, delay);
+    if (!halted && active()) retryTimer = setTimeout(sync, delay);
   }
 
   async function sync() {
-    if (running || !active()) return;
+    if (running || halted || !active()) return;
     clearTimeout(retryTimer);
     cancelDeferred?.();
     cancelDeferred = undefined;
@@ -46,8 +48,9 @@ export function installAutoSync(options: AutoSyncOptions) {
       failed = true;
     } finally {
       running = false;
+      if (options.shouldRetry?.() === false) halted = true;
       const attempts = options.attempts();
-      if (active() && !blocked && attempts < 8) {
+      if (!halted && active() && !blocked && attempts < 8) {
         const delay = attempts || failed ? retryDelays[Math.min(Math.max(0, attempts - 1), retryDelays.length - 1)]
           : options.changed() ? 20_000 : 60_000;
         scheduleNext(editDue === undefined ? delay : Math.max(0, editDue - Date.now()));
@@ -69,9 +72,16 @@ export function installAutoSync(options: AutoSyncOptions) {
   scheduleNext(150);
   return {
     sync,
+    halt() {
+      halted = true;
+      clearTimeout(retryTimer);
+      cancelDeferred?.();
+      cancelDeferred = undefined;
+    },
+    resetHalt() { halted = false; },
     queueChanged(added: boolean, pending: number) {
       if (!pending) editDue = undefined;
-      if (!added || !active()) return;
+      if (!added || halted || !active()) return;
       editDue = Date.now() + 2000;
       if (!running) scheduleNext(2000);
     },

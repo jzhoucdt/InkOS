@@ -13,7 +13,7 @@ import type { SyncProgressState } from '../sync/syncProgress';
 import type { CanvasTargetId, InkDocument } from '../types/ink';
 import { LiquidSurface } from '../ui/glass/LiquidSurface';
 import { LiquidPillButton } from '../ui/glass/LiquidPillButton';
-import { InkMark, RecentDropdown, WorkspaceTabs } from './LibraryView';
+import { RecentDropdown, WorkspaceTabs } from './LibraryView';
 import { LayerPanel } from './LayerPanel';
 import { MarginControl } from './MarginControl';
 import { PaperSettingsPopover } from './PaperSettingsPopover';
@@ -23,7 +23,10 @@ import { TransferStatusPill } from './TransferStatusPill';
 import { CollabFollowStatus, CollabPresence } from './CollabPresence';
 import { ShareWorkspaceModal, type SyncBeforeShare } from './ShareWorkspaceModal';
 import { WorkspaceReferencesPopover } from './WorkspaceReferencesPopover';
+import { WindowControls, WindowDragRegion } from './WindowControls';
 import type { FocusedContext } from '../store/focusedContext';
+import { runtimeAdapter } from '../runtime/adapter';
+import { buildDesktopDeepLinkUrl } from '../runtime/deepLink';
 
 interface TopBarProps {
   zoom: number;
@@ -54,6 +57,7 @@ interface TopBarProps {
   onCreateCanvas?(): void;
   onCreateBlockDoc?(): void;
   onDeleteQuickPdf?(): void;
+  collaborationTabs?: ReactNode;
 }
 
 const layoutPresets: { id: DockLayoutPreset; label: string }[] = [
@@ -122,7 +126,7 @@ const documentPillClass = (active: boolean) => `ws-tool-pill flex h-7 shrink-0 i
 
 export function TopBar({ zoom, onZoomChange, onFit, onOpen, onSettings, onCloudAuth, onAbout, historyTarget, document: doc,
   workspaceStage = Boolean(doc), activeReader, focusedContext, onExport, onCommand, onScratchpad, syncStatus, syncDiagnostic, syncProgress,
-  onSync, onCancelSync, onSyncForShare, onAttachResource, onConvertQuickPdf, onCreateCanvas, onCreateBlockDoc, onDeleteQuickPdf }: TopBarProps) {
+  onSync, onCancelSync, onSyncForShare, onAttachResource, onConvertQuickPdf, onCreateCanvas, onCreateBlockDoc, onDeleteQuickPdf, collaborationTabs }: TopBarProps) {
   const zen = useInkStore((state) => state.zenMode && Boolean(state.activeTabId));
   const setZen = useInkStore((state) => state.setZenMode);
   const zenHoverReadyAt = useRef(Infinity);
@@ -140,6 +144,9 @@ export function TopBar({ zoom, onZoomChange, onFit, onOpen, onSettings, onCloudA
   const syncEnabled = useInkStore((state) => state.workspaceSettings.syncEnabled);
   const serverUrl = useInkStore((state) => state.workspaceSettings.serverUrl);
   const authToken = useInkStore((state) => state.workspaceSettings.authToken);
+  const isSharedWorkspace = useInkStore((state) => state.isSharedWorkspace);
+  const allowForkExport = useInkStore((state) => state.allowForkExport);
+  const exportAllowed = !isSharedWorkspace || allowForkExport;
   const share = useCollabStore((state) => doc && state.activeShareByWorkspace[doc.id]);
   const following = useCollabStore((state) => state.workspaceId === doc?.id && state.followingClientId !== null);
   const pauseFollow = useCollabStore((state) => state.pauseFollow);
@@ -266,6 +273,7 @@ export function TopBar({ zoom, onZoomChange, onFit, onOpen, onSettings, onCloudA
 
   const workspaceTabs = <>
     <WorkspaceTabs />
+    {collaborationTabs}
     <IconButton label="新建工作区" title="新建工作区" className="ws-new-workspace" onClick={() => void addBoard()}>
       <Plus className="h-3.5 w-3.5" strokeWidth={1.5} />
     </IconButton>
@@ -276,13 +284,15 @@ export function TopBar({ zoom, onZoomChange, onFit, onOpen, onSettings, onCloudA
   return <header className="ink-top-bar ink-material-l1 relative z-30 flex shrink-0 items-center border-b border-[var(--ink-border)] px-2.5 select-none"
     aria-label="工作区工具栏" data-collab-following={following || undefined}
     data-workspace-stage={workspaceStage ? 'true' : undefined} data-context-paper={canvasPaper || undefined}>
-    <LiquidSurface tier="control" bucket="lg-refract-pill-sm" className="ws-capsule ws-capsule-left ink-topbar-navigation"
+    <WindowDragRegion />
+    <div className="ws-capsule ws-capsule-left ink-topbar-navigation workspace-glass"
       data-lg-proximity-target="true">
-      <div className="ws-primary-app-switcher"><AppSwitcher /></div>
+      <div className="ws-primary-app-switcher"><AppSwitcher onSettings={onSettings} /></div>
+      {divider}
       <button type="button" onClick={showLibrary} aria-label="返回书架" title="返回书架"
         className="ws-icon-button ws-library-button flex h-7 shrink-0 items-center gap-1 px-1.5 text-[12px] font-medium whitespace-nowrap">
         <ChevronLeft className="h-3.5 w-3.5" strokeWidth={1.5} />
-        <span className="ws-library-mark"><InkMark size={20} /></span><span className="ws-library-label">书架</span>
+        <span className="ws-library-label">书架</span>
       </button>
       {onConvertQuickPdf ? <LiquidPillButton variant="prominent" size="sm" className="ws-convert-quick" onClick={onConvertQuickPdf}>
         <PanelsTopLeft size={14} strokeWidth={1.5} />转为工作区
@@ -296,16 +306,15 @@ export function TopBar({ zoom, onZoomChange, onFit, onOpen, onSettings, onCloudA
       <Popover label="切换工作区" className="ws-compact-tabs"
         trigger={<PanelsTopLeft className={icon} strokeWidth={1.5} />}>
         <div className="ws-compact-tab-list">
-          <AppSwitcher />
           {workspaceTabs}
         </div>
       </Popover>
       {divider}
       <IconButton label="撤销 (Ctrl+Z)" disabled={!canUndo} onClick={() => store.undo(historyTarget, doc.id)}><Undo2 className={icon} strokeWidth={1.5} /></IconButton>
       <IconButton label="重做 (Ctrl+Y)" disabled={!canRedo} onClick={() => store.redo(historyTarget, doc.id)}><Redo2 className={icon} strokeWidth={1.5} /></IconButton>
-    </LiquidSurface>
+    </div>
 
-    {focusedContext?.kind !== 'empty' && <LiquidSurface tier="control" bucket="lg-refract-pill-lg" className="ws-capsule ws-capsule-center"
+    {focusedContext?.kind !== 'empty' && <div className="ws-capsule ws-capsule-center workspace-glass"
       data-lg-proximity-target="true">
       <div className="ink-topbar-view-controls">{zoomPill}</div>
       <div className="ink-topbar-document-tools">
@@ -320,10 +329,12 @@ export function TopBar({ zoom, onZoomChange, onFit, onOpen, onSettings, onCloudA
           {contextActions}
         </div>
       </Popover>
-    </LiquidSurface>}
+    </div>}
 
-    <LiquidSurface tier="control" bucket="lg-refract-pill-sm" className="ws-capsule ws-capsule-right ink-topbar-actions"
+    <div className="ws-capsule ws-capsule-right ink-topbar-actions workspace-glass"
       data-lg-proximity-target="true">
+      {runtimeAdapter.platform !== 'tauri' && window.location.pathname.startsWith('/w/') &&
+        <LiquidPillButton size="sm" onClick={() => { window.location.href = buildDesktopDeepLinkUrl(window.location.href); }}>在桌面端打开</LiquidPillButton>}
       {onAttachResource && <IconButton label="添加资料" title="向当前工作区添加资料" className="ws-desktop-action" onClick={onAttachResource}>
         <Plus className={icon} strokeWidth={1.5} />
       </IconButton>}
@@ -355,7 +366,7 @@ export function TopBar({ zoom, onZoomChange, onFit, onOpen, onSettings, onCloudA
           <MenuRow icon={History} label={timeMachineOpen ? '关闭时光机' : '时光机'} onClick={() => setTimeMachineOpen(!timeMachineOpen)} />
           <MenuRow icon={Share2} label={shareLabel} onClick={() => setShareOpen(true)}
             indicator={onlineCount > 0 && <span className="collab-live-dot mr-1.5" aria-hidden="true" />} />
-          <MenuRow icon={Download} label="导出" onClick={onExport} />
+          {exportAllowed && <MenuRow icon={Download} label="导出" onClick={onExport} />}
           <MenuRow icon={FilePlus2} label="导入 PDF / DOCX / .inkos" onClick={onOpen} />
           <MenuRow icon={ScanSearch} label="搜索与命令" hint="Ctrl K" onClick={onCommand} />
           <MenuRow icon={Settings} label="设置" onClick={onSettings} />
@@ -368,9 +379,10 @@ export function TopBar({ zoom, onZoomChange, onFit, onOpen, onSettings, onCloudA
         className="ws-icon-button ws-compact-action grid h-7 w-7 shrink-0 place-items-center">
         <Maximize2 className={icon} strokeWidth={1.5} />
       </button>
-    </LiquidSurface>
+    </div>
+    <WindowControls className="ws-window-controls workspace-glass" />
     <CollabFollowStatus workspaceId={doc.id} />
-    {shareOpen && <ShareWorkspaceModal key={doc.id} workspaceId={doc.id} resourceKind="workspace" title={doc.title}
+    {shareOpen && <ShareWorkspaceModal key={doc.id} workspaceId={doc.id} resourceKind="workspace" unified title={doc.title}
       config={syncEnabled && serverUrl.trim() ? { serverUrl, authToken } : null}
       onClose={() => setShareOpen(false)} onSync={onSyncForShare}
       onCloudAuth={() => { setShareOpen(false); onCloudAuth(); }} />}

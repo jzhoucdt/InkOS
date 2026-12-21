@@ -296,6 +296,7 @@ describe('multiplayer overlays', () => {
         </SpatialLinkContext.Provider>
       </CanvasInteractionProvider>));
       const canvas = mount.querySelector<HTMLElement>('.ink-canvas')!;
+      expect(canvas.classList.contains('ink-pan')).toBe(true);
       act(() => {
         canvas.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, pointerType: 'mouse', pointerId: 1,
           button: 0, buttons: 1, clientX: 20, clientY: 30, isPrimary: true }));

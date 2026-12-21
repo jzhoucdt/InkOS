@@ -341,7 +341,8 @@ describe('PDF page clip capture', () => {
       </CanvasInteractionProvider>));
       const upgradedUrl = pngHeader(400, 80);
       await act(() => vi.waitFor(async () => {
-        expect(await inkDb.clips.get(unopened.id)).toEqual({ ...unopened, imageDataUrl: upgradedUrl });
+        expect(await inkDb.clips.get(unopened.id)).toMatchObject({ ...unopened, imageDataUrl: '',
+          imageSha256: expect.stringMatching(/^[a-f0-9]{64}$/), imageMime: 'image/png', imageBytes: expect.any(Number) });
         const state = useInkStore.getState();
         const [upgraded, untouched] = state.clipsByTarget[targetId]!;
         expect(upgraded).toEqual({ ...legacy, imageDataUrl: upgradedUrl });
@@ -355,7 +356,8 @@ describe('PDF page clip capture', () => {
       expect(render.mock.calls.flatMap(([{ viewport }]) => viewport.offsetX === undefined ? [] : [viewport.offsetX]))
         .toEqual([-40, -40]);
       await useInkStore.getState().flushPersistence();
-      expect(await inkDb.clips.get(legacy.id)).toEqual({ ...legacy, imageDataUrl: upgradedUrl });
+      expect(await inkDb.clips.get(legacy.id)).toMatchObject({ ...legacy, imageDataUrl: '',
+        imageSha256: expect.stringMatching(/^[a-f0-9]{64}$/), imageMime: 'image/png', imageBytes: expect.any(Number) });
     } finally {
       await act(() => root.unmount());
       await useInkStore.getState().flushPersistence();

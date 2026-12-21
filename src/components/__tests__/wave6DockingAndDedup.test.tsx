@@ -39,10 +39,10 @@ const noteTarget = `pdf-scratch-page:${workspaceId}:18` as const;
 const legacyTarget = `pdf-scratch-doc:${workspaceId}` as const;
 const noop = () => undefined;
 
-function Harness() {
+function Harness({ readOnly = false }: { readOnly?: boolean } = {}) {
   const documents = useInkStore((state) => state.documents);
   return <CanvasInteractionProvider onOpenPdf={noop}>
-    <StudyWorkspaceView doc={documents.find(({ id }) => id === workspaceId)!} documents={documents} />
+    <StudyWorkspaceView doc={documents.find(({ id }) => id === workspaceId)!} documents={documents} readOnly={readOnly} />
   </CanvasInteractionProvider>;
 }
 
@@ -123,6 +123,29 @@ describe('Wave 6 docking UI', () => {
     await act(async () => { for (const request of pending.reverse()) request.resolve('group'); });
     await act(() => useCollabStore.getState().pauseFollow());
     expect(pending.every((request) => !request.current())).toBe(true);
+  });
+
+  it('keeps a view-only guest dock layout in its share-scoped session override', async () => {
+    const ownerRoot = saved().dockRoot;
+    await act(() => useCollabStore.setState({ mode: 'guest', workspaceId, shareToken: 'view-layout-share', permission: 'view' }));
+    await act(() => root.render(<Harness readOnly />));
+    expect(mount.querySelector('[aria-label="向右拆分"]')).not.toBeNull();
+    expect(row(topicId).querySelector('[aria-label="重命名资料"]')).toBeNull();
+
+    await act(async () => { row(topicId).querySelector('button')!.click(); await flushLibrary(); });
+    expect(saved().dockRoot).toEqual(ownerRoot);
+    const split = mount.querySelector<HTMLButtonElement>('[aria-label="向下拆分"]')!;
+    await act(async () => { split.click(); await flushLibrary(); });
+    expect(groups()).toHaveLength(2);
+    expect(saved().dockRoot).toEqual(ownerRoot);
+    const key = `inkos:guest-dock:view-layout-share:${workspaceId}`;
+    expect(JSON.parse(window.sessionStorage.getItem(key) ?? 'null').dockRoot.type).toBe('split');
+    const reset = [...mount.querySelectorAll<HTMLButtonElement>('button')].find(({ textContent }) => textContent === '恢复房主排版');
+    expect(reset).toBeDefined();
+    await act(() => reset!.click());
+    expect(groups()).toHaveLength(1);
+    expect(saved().dockRoot).toEqual(ownerRoot);
+    expect(window.sessionStorage.getItem(key)).toBeNull();
   });
 
   it('pauses only out-of-view unfocused ink panes and resumes them without remounting', async () => {

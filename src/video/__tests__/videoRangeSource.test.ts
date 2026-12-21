@@ -1,8 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createVideoRangeSource } from '../videoRangeSource';
+import { sha256Bytes } from '../../utils/folderDropImport';
 
 const get = vi.hoisted(() => vi.fn());
-vi.mock('../../db/inkDb', () => ({ inkDb: { blobs: { get } } }));
+const documentGet = vi.hoisted(() => vi.fn());
+const put = vi.hoisted(() => vi.fn());
+const cache = vi.hoisted(() => ({ recordOnDemandCacheAccess: vi.fn(), evictOnDemandCacheLru: vi.fn(async () => undefined) }));
+vi.mock('../../db/inkDb', () => ({ inkDb: { blobs: { get, put }, documents: { get: documentGet } } }));
+vi.mock('../../sync/onDemandCache', () => cache);
+vi.mock('../../store/useInkStore', () => ({ useInkStore: { getState: () => ({ workspaceSettings: {} }) } }));
 vi.mock('../../sync/workspaceSync', () => ({ assertWorkspaceSyncAccount: vi.fn() }));
 
 const sha256 = '8'.repeat(64);
@@ -15,6 +21,10 @@ const signed = (suffix: string) => Response.json({
 describe('video playback sources', () => {
   beforeEach(() => {
     get.mockReset();
+    documentGet.mockReset();
+    put.mockReset();
+    cache.recordOnDemandCacheAccess.mockClear();
+    cache.evictOnDemandCacheLru.mockClear();
     vi.useFakeTimers();
   });
 
@@ -102,5 +112,36 @@ describe('video playback sources', () => {
     source.dispose();
     await expect(source.ready).rejects.toMatchObject({ name: 'AbortError' });
     expect(onUrl).not.toHaveBeenCalled();
+  });
+
+  it('downloads and verifies cloud-only video into the on-demand cache before playback', async () => {
+    const blob = new Blob(['video bytes'], { type: 'video/mp4' });
+    const hash = await sha256Bytes(await blob.arrayBuffer());
+    documentGet.mockResolvedValue({ id: 'workspace', syncState: 'cloud-only' });
+    const server = vi.fn().mockImplementation((input: string) => Promise.resolve(input.includes('/url?')
+      ? new Response('{}', { status: 404 }) : new Response(blob)));
+    vi.stubGlobal('fetch', server);
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:cached-video');
+    const onUrl = vi.fn();
+    const source = createVideoRangeSource(hash, sync, onUrl, 'video/mp4', 'workspace');
+    await source.ready;
+    expect(put).toHaveBeenCalledWith({ sha256: hash, blob: expect.objectContaining({ size: blob.size }) });
+    expect(cache.recordOnDemandCacheAccess).toHaveBeenCalledWith('workspace', hash, blob.size, 'video');
+    expect(cache.evictOnDemandCacheLru).toHaveBeenCalledWith(expect.objectContaining({ activeWorkspaceId: 'workspace' }));
+    expect(onUrl).toHaveBeenCalledWith('blob:cached-video');
+    source.dispose();
+  });
+
+  it('rejects corrupted cloud-only video without caching or publishing it', async () => {
+    documentGet.mockResolvedValue({ id: 'workspace', syncState: 'cloud-only' });
+    vi.stubGlobal('fetch', vi.fn().mockImplementation((input: string) => Promise.resolve(input.includes('/url?')
+      ? new Response('{}', { status: 404 }) : new Response('corrupted'))));
+    const onUrl = vi.fn();
+    const source = createVideoRangeSource(sha256, sync, onUrl, 'video/mp4', 'workspace');
+    await expect(source.ready).rejects.toThrow('SHA-256');
+    expect(put).not.toHaveBeenCalled();
+    expect(cache.recordOnDemandCacheAccess).not.toHaveBeenCalled();
+    expect(onUrl).not.toHaveBeenCalled();
+    source.dispose();
   });
 });

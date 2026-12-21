@@ -1,5 +1,8 @@
 import Dexie, { type Table } from 'dexie';
-import { inkDb, type InkOSDB } from '../db/inkDb';
+import { inkDb, personalInkDb, type AccountOwned, type CachedDocument, type CachedFolder, type InkOSDB } from '../db/inkDb';
+import { accountCacheBlocked, accountSessionGeneration, hasForeignAccountCache, isAccountRecordVisible, readSyncAccountScope,
+  registerSyncAccountScope } from '../db/accountSessionGuard';
+import { withIdbQuotaRetry } from '../db/idbQuotaGuard';
 import { readWorkspaceDocuments, workspaceContainsTarget, workspaceContentScope } from '../db/workspaceContent';
 import { flushLibrary } from '../store/library';
 import { defaultReadingState } from '../store/libraryState';
@@ -14,7 +17,8 @@ import type { CanvasTargetId, Folder, InkDocument, InkSelection, SpatialLink, St
 import { stripLegacyTranscriptionStrokeIds } from '../engine/transcriptionFingerprint';
 import { multiWindowSync } from './multiWindowSync';
 import { assemblePdf, cachedPdfLength } from './pdfChunkCache';
-import { uploadBlobSmart } from './smartBlobUpload';
+import { cancelBlobUploadsForDocuments, uploadBlobSmart } from './smartBlobUpload';
+import { ensurePreCloudMergeSafetySnapshot } from './localSafetySnapshot';
 import {
   isRemoteSessionState, isSessionStateOperation, persistRemoteSessionState, processRemoteSessionHandoff, REMOTE_SESSION_KV_KEY,
 } from './sessionHandoff';
@@ -31,6 +35,14 @@ import { compactPendingSyncOps, putCoalescedSyncOps, readLatestPendingSyncOps } 
 import { registerLocalDevice, updateDeviceRecord } from './deviceSyncState';
 import { stripSyncOperationLegacyPayload } from './legacySyncPayload';
 import { WorkspacePullPreview } from './workspaceSyncUiState';
+import { blockedSyncDocumentIds, cleanDocumentForSync, cloudDocumentSources, hasLocalCoverSources, isBlobUploadBlocked,
+  isCoverBlobHash, isLocalOnlyDocument, isTrashedDocument, localOnlyDocumentIds, retainLocalCover, retainLocalDocumentSources,
+  trashedDocumentIds, entityImageBlobHashes, type BlobUploadOwner } from './workspaceBlobReferences';
+import { emitCloudQuotaNotice } from './cloudQuotaNotice';
+import { isCloudQuotaError } from './syncClient';
+import { evictOnDemandCacheLru, recordOnDemandCacheAccess, touchWorkspaceOnDemandCache } from './onDemandCache';
+import { decodeStrokeFromWire, encodeStrokeForWire } from './strokeCompactCodec';
+import { mergeStrokeMetadata } from './strokeMetadataPatch';
 
 type Client = ReturnType<typeof createSyncClient>;
 type WorkspaceSnapshotState = Omit<InkSelection, 'pageFrames'> & { document: InkDocument; pageFrames?: InkSelection['pageFrames'] };
@@ -54,7 +66,7 @@ const seedBatchSize = 200;
 const PUSH_BATCH_BYTE_BUDGET = 1.5 * 1024 * 1024;
 export const LAGGING_BOOTSTRAP_CURSOR_GAP = 2000;
 const blobKeyPattern = /^[a-f0-9]{64}$/;
-const accountBindingKey = 'workspace-sync-account';
+const activeScopes = new Map<string, { generation: number; accountId?: string }>();
 
 async function readPendingSyncOps(): Promise<SyncOperation[]> {
   return readLatestPendingSyncOps();
@@ -83,7 +95,7 @@ interface SyncState {
 }
 
 export type SyncFailureCode = 'cursor_expired' | 'cursor_ahead' | 'needs_replay' | 'queue_overflow'
-  | 'conflict_409' | 'network';
+  | 'conflict_409' | 'network' | 'blob_upload';
 
 const FAILURE_LABELS: Record<SyncFailureCode, string> = {
   cursor_expired: '本地游标已过期，正在补收重放',
@@ -92,10 +104,12 @@ const FAILURE_LABELS: Record<SyncFailureCode, string> = {
   queue_overflow: '离线积压超上限，待补收',
   conflict_409: '409 冲突：操作载荷与服务端不一致',
   network: '网络中断，稍后重试',
+  blob_upload: '云端文件上传未完成，修改仍在本机队列中，稍后会重试',
 };
 
 /** 把同步错误分型，供 SyncPanel 按原因展示，不再统一显示"同步失败"。 */
 export function classifySyncFailure(error: unknown): { code: SyncFailureCode; label: string } {
+  if (error instanceof BlobUploadError) return { code: 'blob_upload', label: FAILURE_LABELS.blob_upload };
   if (error instanceof SyncHttpError) {
     if (isCursorGapError(error)) {
       const code: SyncFailureCode = error.conflict?.code === 'cursor_ahead' ? 'cursor_ahead' : 'cursor_expired';
@@ -146,15 +160,83 @@ function scopeFor(config: SyncConfig): Promise<string> {
   return sha256(new TextEncoder().encode(input).buffer);
 }
 
-async function assertAccountBinding(scope?: string, db = inkDb): Promise<void> {
-  const binding = await db.kv.get(accountBindingKey);
-  if (binding && binding.value !== scope) {
-    throw new Error('此本地工作区已关联另一个云端账户，请使用原账户同步');
+function assertAccountBinding(scope?: string, db = inkDb): void {
+  const known = scope ? activeScopes.get(scope) : undefined;
+  if (db === personalInkDb && (accountCacheBlocked() || known && known.generation !== accountSessionGeneration())) {
+    throw new DOMException('账号会话已切换', 'AbortError');
   }
 }
 
 export async function assertWorkspaceSyncAccount(config: SyncConfig): Promise<void> {
-  await assertAccountBinding(config.accountId?.trim() ? await scopeFor(config) : undefined);
+  assertAccountBinding();
+  const legacy = await inkDb.kv.get('workspace-sync-account');
+  if (legacy && legacy.value !== (config.accountId?.trim() ? await scopeFor(config) : undefined)) {
+    throw new Error('此本机旧版缓存仍关联原账户，请先完成缓存迁移');
+  }
+}
+
+async function beginAccountScope(config: SyncConfig, scope: string, generation: number) {
+  if (generation !== accountSessionGeneration()) throw new DOMException('账号会话已切换', 'AbortError');
+  assertAccountBinding();
+  const accountId = config.authToken?.trim() ? config.accountId?.trim() : undefined;
+  activeScopes.set(scope, { generation, accountId });
+  await registerSyncAccountScope(scope, accountId, inkDb);
+}
+
+function belongsToSyncAccount(row: AccountOwned | undefined, accountId: string | undefined) {
+  return !row?.ownerAccountId || row.ownerAccountId === accountId;
+}
+
+async function accountQueue(queuedRows: SyncOperation[], accountId: string | undefined) {
+  const ids = [...new Set(queuedRows.map(({ documentId }) => documentId))];
+  const foreign = await blockedAccountIds(inkDb, ids, accountId);
+  const folderIds = queuedRows.filter(({ collection }) => collection === 'folders').map(({ documentId }) => documentId);
+  const folders = new Map((await inkDb.folders.bulkGet([...new Set(folderIds)])).flatMap((folder) => folder ? [[folder.id, folder]] : []));
+  const known = hasForeignAccountCache()
+    ? new Set(await inkDb.documents.where('id').anyOf(ids).primaryKeys()) : undefined;
+  return queuedRows.filter((op: SyncOperation & AccountOwned) => {
+    const value = op.value as AccountOwned | undefined;
+    if (!belongsToSyncAccount(op, accountId) || !belongsToSyncAccount(value, accountId)) return false;
+    if (known && op.action === 'delete' && !op.ownerAccountId && !value?.ownerAccountId &&
+        !(op.collection === 'folders' ? folders.has(op.documentId) : known.has(op.documentId))) return false;
+    return op.collection === 'folders' ? belongsToSyncAccount(folders.get(op.documentId), accountId) : !foreign.has(op.documentId);
+  });
+}
+
+export async function readAccountSyncOperations(config: SyncConfig): Promise<SyncOperation[]> {
+  const ops = await accountQueue(await readPendingSyncOps(), config.authToken ? config.accountId : undefined);
+  const local = localOnlyDocumentIds(await inkDb.documents.toArray());
+  return ops.filter((op) => !local.has(op.documentId) && op.collection !== 'workspaceSnapshots');
+}
+
+export async function countPendingAccountSyncOps(config: SyncConfig): Promise<number> {
+  return (await readAccountSyncOperations(config)).length;
+}
+
+async function blockedAccountIds(db: InkOSDB, ids: string[], accountId: string | undefined) {
+  const docs = (await db.documents.bulkGet(ids)).filter((doc) => doc !== undefined);
+  const foreign = new Set(docs.filter((doc) => !belongsToSyncAccount(doc, accountId)).map(({ id }) => id));
+  const parents = [...new Set(docs.flatMap(({ parentWorkspaceId }) => parentWorkspaceId ? [parentWorkspaceId] : []))];
+  for (const parent of await db.documents.bulkGet(parents)) {
+    if (parent && !belongsToSyncAccount(parent, accountId)) foreign.add(parent.id);
+  }
+  for (const doc of docs) if (doc.parentWorkspaceId && foreign.has(doc.parentWorkspaceId)) foreign.add(doc.id);
+  return foreign;
+}
+
+async function claimCloudRecords(accountId: string | undefined) {
+  if (!accountId) return;
+  await inkDb.transaction('rw', [inkDb.documents, inkDb.folders], async () => {
+    const docs = await inkDb.documents.toArray();
+    const blocked = localOnlyDocumentIds(docs);
+    const locked = new Set(docs.filter((doc) => !belongsToSyncAccount(doc, accountId)).map(({ id }) => id));
+    const eligible = docs.filter((doc) => !doc.ownerAccountId && !blocked.has(doc.id) &&
+      !locked.has(doc.parentWorkspaceId ?? '') && !isStarterBoard(doc));
+    await inkDb.documents.bulkPut(eligible.map((doc) => ({ ...doc, ownerAccountId: accountId })));
+    const ownedFolderIds = new Set(eligible.flatMap(({ folderId }) => folderId ? [folderId] : []));
+    const folders = await inkDb.folders.filter((folder) => !folder.ownerAccountId && ownedFolderIds.has(folder.id)).toArray();
+    await inkDb.folders.bulkPut(folders.map((folder) => ({ ...folder, ownerAccountId: accountId })));
+  });
 }
 
 function stateKey(scope: string): string {
@@ -169,11 +251,7 @@ async function writeState(scope: string, value: SyncState): Promise<void> {
   await inkDb.kv.put({ key: stateKey(scope), value });
 }
 
-function cleanDocument(document: InkDocument): InkDocument {
-  return { ...document, syncState: 'synced', syncError: undefined, coverDataUrl: null };
-}
-
-function isStarterBoard(document: InkDocument | undefined): document is InkDocument {
+function isStarterBoard(document: InkDocument | undefined): document is InkDocument & { id: 'default'; kind: 'board'; updatedAt: 0 } {
   return !!document && document.id === 'default' && document.kind === 'board' && document.updatedAt === 0;
 }
 
@@ -190,9 +268,11 @@ function isStarterDocumentPut(op: SyncOperation): boolean {
 }
 
 async function seedEndpoint(scope: string, accountScope?: string, legacyScope?: string): Promise<void> {
+  const accountId = activeScopes.get(scope)?.accountId ??
+    (Dexie.currentTransaction?.storeNames.includes('kv') ? await readSyncAccountScope(scope, inkDb) : undefined);
   const stateTables = [inkDb.syncVersions, inkDb.kv];
   const needsSeed = await inkDb.transaction('rw', stateTables, async () => {
-    await assertAccountBinding(accountScope);
+    assertAccountBinding(accountScope);
     const state = await readState(scope);
     if (state && state.seeded !== false) return false;
     if (legacyScope && legacyScope !== scope) {
@@ -234,6 +314,11 @@ async function seedEndpoint(scope: string, accountScope?: string, legacyScope?: 
   ]);
 
   const seenKeys = new Set<string>();
+  const documents = await inkDb.documents.toArray();
+  const blockedIds = localOnlyDocumentIds(documents);
+  for (const doc of documents) {
+    if (!belongsToSyncAccount(doc, accountId)) blockedIds.add(doc.id);
+  }
   const seenContentDocIds = new Set<string>();
   const backfilledVersions: SyncVersion[] = [];
   const starter = await inkDb.documents.get('default');
@@ -258,6 +343,7 @@ async function seedEndpoint(scope: string, accountScope?: string, legacyScope?: 
         seenKeys.add(key);
         const docId = getDocumentId(row);
         if (docId === undefined) return;
+        if (blockedIds.has(docId)) return;
         if (workspaceCollections.some((name) => name === collection)) seenContentDocIds.add(docId);
         let timestamp = row.updatedAt ?? row.createdAt ?? 0;
         const acknowledged = acknowledgedVersions.get(key);
@@ -278,8 +364,9 @@ async function seedEndpoint(scope: string, accountScope?: string, legacyScope?: 
   }
 
   const documentIds = new Set<string>();
-  await seedRows(inkDb.folders, 'folders', ({ id }) => id);
+  await seedRows(inkDb.folders, 'folders', (folder) => belongsToSyncAccount(folder, accountId) ? folder.id : undefined);
   await seedRows(inkDb.documents, 'documents', (document) => {
+    if (blockedIds.has(document.id) || blockedIds.has(document.parentWorkspaceId ?? '')) return undefined;
     documentIds.add(document.id);
     return skipStarter && isStarterBoard(document) ? undefined : document.id;
   });
@@ -293,7 +380,7 @@ async function seedEndpoint(scope: string, accountScope?: string, legacyScope?: 
   await seedRows(inkDb.images, 'images', seedInkDocumentId);
   await seedRows(inkDb.docRefs, 'docRefs', seedInkDocumentId);
   await seedRows(inkDb.pageFrames, 'pageFrames', seedInkDocumentId);
-  await seedRows(inkDb.spatialLinks, 'spatialLinks', ({ workspaceId }) => workspaceId);
+  await seedRows(inkDb.spatialLinks, 'spatialLinks', ({ workspaceId }) => documentIds.has(workspaceId) ? workspaceId : undefined);
   await seedRows(inkDb.toolSets, 'toolPresets', ({ id }) => id);
 
   if (backfilledVersions.length) await inkDb.syncVersions.bulkPut(backfilledVersions);
@@ -301,7 +388,7 @@ async function seedEndpoint(scope: string, accountScope?: string, legacyScope?: 
   const hydrated = syncState?.remoteHydratedWorkspaces ?? {};
   const localWorkspaces = syncState?.localWorkspaces ?? {};
   const reconcilableDocIds = new Set([...Object.keys(hydrated), ...Object.keys(localWorkspaces), ...seenContentDocIds]);
-  for (const doc of await inkDb.documents.toArray()) {
+  for (const doc of documents.filter(({ id }) => documentIds.has(id))) {
     const rootId = doc.parentWorkspaceId ?? doc.id;
     if (!syncState?.metadataBootstrapped || Object.hasOwn(hydrated, rootId) || Object.hasOwn(localWorkspaces, rootId) || seenContentDocIds.has(rootId)) {
       reconcilableDocIds.add(doc.id);
@@ -323,7 +410,7 @@ async function seedEndpoint(scope: string, accountScope?: string, legacyScope?: 
   if (tombstones.length) await putCoalescedSyncOps(tombstones);
 
   await inkDb.transaction('rw', inkDb.kv, async () => {
-    await assertAccountBinding(accountScope);
+    assertAccountBinding(accountScope);
     const state = await readState(scope) ?? { cursor: 0, dirtySnapshots: {}, snapshotDates: {} };
     delete state.seeded;
     await writeState(scope, state);
@@ -333,49 +420,128 @@ async function seedEndpoint(scope: string, accountScope?: string, legacyScope?: 
 let activeBlobUploads = 0;
 const blobUploadWaiters: Array<() => void> = [];
 
-async function uploadWorkspaceBlob(config: SyncConfig, hash: string, signal?: AbortSignal): Promise<void> {
-  signal?.throwIfAborted();
-  const document = await inkDb.documents.where('sourceSha256').equals(hash).first();
-  const workspaceId = document?.parentWorkspaceId ?? document?.id;
-  let name = document?.title?.trim();
-  if (!name && document && workspaceId) {
-    const workspace = workspaceId === document.id ? document : await inkDb.documents.get(workspaceId);
-    name = workspace?.workspace?.resources.find((resource) => (resource.docId ?? resource.id) === document.id)?.label.trim();
-  }
-  signal?.throwIfAborted();
-  const source = await inkDb.blobs.get(hash);
-  if (!source) throw new Error(`同步源文件缺失（${hash.slice(0, 12)}）`);
-  const { blob } = source;
-  if (!name && typeof File !== 'undefined' && blob instanceof File) name = blob.name;
-  await uploadBlobSmart(config, { sha256: hash, blob, name, documentId: document?.id, workspaceId, signal });
+type NamedBlobOwner = BlobUploadOwner & { name?: string };
+
+export interface FailedBlobUpload {
+  sha256: string;
+  workspaceId?: string;
+  documentId?: string;
+  reason: string;
 }
 
-async function uploadDocumentBlobs(config: SyncConfig, client: Client, documents: unknown[], signal?: AbortSignal): Promise<void> {
-  const sources = new Set<string>();
-  const batches = new Set<string>();
+export class BlobUploadError extends Error {
+  readonly retryable: boolean;
+  readonly httpError?: SyncHttpError;
+  constructor(readonly failedBlobs: FailedBlobUpload[], options?: { retryable?: boolean; cause?: unknown; httpError?: SyncHttpError }) {
+    super(`Cloud sync paused because ${failedBlobs.length} required blob${failedBlobs.length === 1 ? '' : 's'} could not be uploaded.`,
+      options?.cause === undefined ? undefined : { cause: options.cause });
+    this.name = 'BlobUploadError';
+    this.retryable = options?.retryable ?? true;
+    this.httpError = options?.httpError;
+  }
+}
+
+const BLOB_UPLOAD_MAX_ATTEMPTS = 3;
+const BLOB_UPLOAD_RETRY_BASE_MS = 20;
+
+function isRetryableBlobError(error: unknown): boolean {
+  if (!(error instanceof SyncHttpError)) return true;
+  return error.status === 408 || error.status === 429 || error.status >= 500;
+}
+
+export function waitForBlobRetry(attempt: number, signal?: AbortSignal, retryAfterMs?: number, rateLimited = false): Promise<void> {
+  const delay = rateLimited ? Math.min(60_000, Math.max(1000, retryAfterMs ?? 1000 * (2 ** (attempt - 1))))
+    : BLOB_UPLOAD_RETRY_BASE_MS * (2 ** (attempt - 1));
+  signal?.throwIfAborted();
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(resolve, delay);
+    signal?.addEventListener('abort', () => {
+      clearTimeout(timer);
+      reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
+    }, { once: true });
+  });
+}
+
+async function uploadRequiredBlob(config: SyncConfig, hash: string, source: Blob,
+  owner: NamedBlobOwner, signal?: AbortSignal): Promise<void> {
+  if (source.size <= 0) throw new BlobUploadError([{ sha256: hash, workspaceId: owner.workspaceId,
+    documentId: owner.documentId, reason: 'Local blob is empty.' }], { retryable: false });
+  for (let attempt = 1; attempt <= BLOB_UPLOAD_MAX_ATTEMPTS; attempt++) {
+    signal?.throwIfAborted();
+    try {
+      const name = owner.name || (typeof File !== 'undefined' && source instanceof File ? source.name : undefined);
+      const result = await uploadBlobSmart(config, { ...owner, sha256: hash, blob: source, name, signal });
+      if (result.skipped) {
+        if (await isBlobUploadBlocked(owner)) return;
+        throw new Error('Blob upload was skipped while its operation remained queued.');
+      }
+      const terminal = Object.values(useTransferStore.getState().items).some((item) => item.sha256 === hash && item.terminal &&
+        item.workspaceId === owner.workspaceId && item.documentId === owner.documentId && item.resourceId === owner.resourceId);
+      if (terminal) throw new BlobUploadError([{ sha256: hash, workspaceId: owner.workspaceId,
+        documentId: owner.documentId, reason: 'Server rejected the blob upload.' }], { retryable: false });
+      return;
+    } catch (error) {
+      if (error instanceof BlobUploadError) throw error;
+      signal?.throwIfAborted();
+      const retryable = isRetryableBlobError(error);
+      if (!retryable || attempt === BLOB_UPLOAD_MAX_ATTEMPTS) {
+        throw new BlobUploadError([{ sha256: hash, workspaceId: owner.workspaceId, documentId: owner.documentId,
+          reason: error instanceof Error ? error.message : String(error) }], { retryable, cause: error,
+          httpError: error instanceof SyncHttpError ? error : undefined });
+      }
+      const rateLimited = error instanceof SyncHttpError && error.status === 429;
+      await waitForBlobRetry(attempt, signal, rateLimited ? error.retryAfterMs : undefined, rateLimited);
+    }
+  }
+}
+
+export async function uploadDocumentBlobs(config: SyncConfig, client: Client, documents: unknown[], signal?: AbortSignal): Promise<void> {
+  const sources = new Map<string, NamedBlobOwner[]>();
+  const batches = new Map<string, NamedBlobOwner[]>();
+  const optionalCoverHashes = new Set<string>();
+  const add = (map: Map<string, NamedBlobOwner[]>, hash: string, owner: NamedBlobOwner) => {
+    const owners = map.get(hash);
+    if (owners) owners.push(owner);
+    else map.set(hash, [owner]);
+  };
   for (const value of documents) {
-    const resources = isRecord(value) && isRecord(value.workspace) && value.workspace.resources;
-    if (Array.isArray(resources)) {
-      for (const resource of resources) {
-        if ((resource?.kind === 'image' || resource?.kind === 'video') && typeof resource.blobId === 'string'
-          && blobKeyPattern.test(resource.blobId)) sources.add(resource.blobId);
+    if (!isRecord(value) || value.syncState === 'local-only' || value.trashedAt != null) continue;
+    const document = value as unknown as InkDocument;
+    const workspaceId = document.parentWorkspaceId ?? document.id;
+    const owner = { workspaceId, documentId: document.id, name: document.title?.trim() };
+    // Blocked documents are filtered from the push batch after preparation, leaving their queued operations deferred.
+    if (await isBlobUploadBlocked({ workspaceId })) continue;
+    if (isCoverBlobHash(document.coverBlobSha256) && !hasLocalCoverSources(document) && !await isBlobUploadBlocked(owner)) {
+      add(batches, document.coverBlobSha256, owner);
+      optionalCoverHashes.add(document.coverBlobSha256);
+    }
+    const resources = document.workspace?.resources;
+    if (Array.isArray(resources)) for (const resource of resources) {
+      if ((resource?.kind === 'image' || resource?.kind === 'video') && !resource.externalSource && !resource.sourceLocalOnly &&
+        typeof resource.blobId === 'string' && blobKeyPattern.test(resource.blobId)) {
+        const mediaOwner = { workspaceId, resourceId: resource.id, name: resource.label };
+        if (!await isBlobUploadBlocked(mediaOwner)) add(sources, resource.blobId, mediaOwner);
       }
     }
+    const detached = document.workspace?.detachedSourceSha256;
+    if (detached && !document.sourceLocalOnly && blobKeyPattern.test(detached) && !await isBlobUploadBlocked(owner)) {
+      add(batches, detached, owner);
+    }
     const hash = sourceHash(value);
-    if (!hash) continue;
-    sources.add(hash);
-    const packs = (value as InkDocument).thumbnailPacks;
+    if (!hash || document.sourceLocalOnly || await isBlobUploadBlocked(owner)) continue;
+    add(sources, hash, owner);
+    const packs = document.thumbnailPacks;
     if (packs?.pdfSha256 !== hash || !Array.isArray(packs.batches)) continue;
     for (const key of packs.batches) {
-      if (typeof key === 'string' && blobKeyPattern.test(key)) batches.add(key);
+      if (typeof key === 'string' && blobKeyPattern.test(key)) add(batches, key, owner);
     }
   }
-  // Imported backups and remote edits may reference optional packs absent from this device.
+  // Imported backups and remote edits may reference optional thumbnails absent from this device.
   if (batches.size) {
-    const local = await inkDb.blobs.where('sha256').anyOf([...batches]).primaryKeys();
-    for (const hash of local) sources.add(hash);
+    const local = await inkDb.blobs.where('sha256').anyOf([...batches.keys()]).primaryKeys();
+    for (const hash of local) for (const owner of batches.get(hash) ?? []) add(sources, hash, owner);
   }
-  const hashes = [...sources];
+  const hashes = [...sources.keys()];
   for (let start = 0; start < hashes.length; start += 250) {
     const { missing } = await client.checkBlobs(hashes.slice(start, start + 250), signal);
     for (const hash of missing) {
@@ -383,13 +549,53 @@ async function uploadDocumentBlobs(config: SyncConfig, client: Client, documents
       if (activeBlobUploads < 2) activeBlobUploads++;
       else await new Promise<void>((resolve) => blobUploadWaiters.push(resolve));
       try {
-        await uploadWorkspaceBlob(config, hash, signal);
+        for (const owner of sources.get(hash) ?? []) {
+          signal?.throwIfAborted();
+          if (await isBlobUploadBlocked(owner)) continue;
+          const source = await inkDb.blobs.get(hash);
+          if (!source && optionalCoverHashes.has(hash)) continue;
+          if (!source || !source.blob || source.blob.size <= 0) throw new BlobUploadError([{ sha256: hash,
+            workspaceId: owner.workspaceId, documentId: owner.documentId,
+            reason: source ? 'Local blob is missing or empty.' : 'Required local blob is missing.' }], { retryable: false });
+          await uploadRequiredBlob(config, hash, source.blob, owner, signal);
+          break;
+        }
+        // A blocked owner is removed from the same sync batch by stillPushable, so its blob stays deferred with the queued operation.
       } finally {
         const next = blobUploadWaiters.shift();
         if (next) next();
         else activeBlobUploads--;
       }
     }
+  }
+}
+
+async function uploadEntityImageBlobs(config: SyncConfig, client: Client, operations: readonly SyncOperation[], signal?: AbortSignal): Promise<void> {
+  const imageOperations = operations.filter((operation) =>
+    (operation.collection === 'clips' || operation.collection === 'images') && operation.action === 'put' && isRecord(operation.value));
+  const hashes = entityImageBlobHashes(imageOperations.map(({ value }) => value as { imageSha256?: string; imageBlobHash?: string }));
+  if (!hashes.length) return;
+  const { missing } = await client.checkBlobs(hashes, signal);
+  for (const hash of missing) {
+    signal?.throwIfAborted();
+    const source = await inkDb.blobs.get(hash);
+    const operation = imageOperations.find(({ value }) => {
+      const entity = value as Record<string, unknown>;
+      return entity.imageSha256 === hash || entity.imageBlobHash === hash;
+    });
+    if (!operation) throw new BlobUploadError([{ sha256: hash, reason: 'Queued image operation has no owner.' }], { retryable: false });
+    const document = await inkDb.documents.get(operation.documentId);
+    const owner: BlobUploadOwner = {
+      workspaceId: document?.parentWorkspaceId ?? document?.id ?? operation.documentId,
+      documentId: operation.documentId,
+    };
+    if (await isBlobUploadBlocked(owner)) throw new BlobUploadError([{ sha256: hash,
+      workspaceId: owner.workspaceId, documentId: owner.documentId,
+      reason: 'Image owner became blocked before its required blob could be uploaded.' }], { retryable: true });
+    if (!source?.blob || source.blob.size <= 0) throw new BlobUploadError([{ sha256: hash,
+      workspaceId: owner.workspaceId, documentId: owner.documentId,
+      reason: source ? 'Local blob is empty.' : 'Required local blob is missing.' }], { retryable: false });
+    await uploadRequiredBlob(config, hash, source.blob, owner, signal);
   }
 }
 
@@ -420,6 +626,14 @@ interface BlobDownloadOptions {
 export async function downloadDocumentBlob(config: SyncConfig, hash: string, onProgress?: ProgressListener,
   options: BlobDownloadOptions = {}): Promise<Blob> {
   const { signal, backgroundCache, documentId, name } = options;
+  const document = documentId ? await inkDb.documents.get(documentId) : undefined;
+  const rootId = document?.parentWorkspaceId ?? document?.id;
+  const root = rootId ? await inkDb.documents.get(rootId) : undefined;
+  const session = { authToken: config.authToken, accountId: config.accountId };
+  if (accountCacheBlocked() || [document, root].some((row) => row && !isAccountRecordVisible(row, session))) {
+    throw new DOMException('工作区不可用', 'AbortError');
+  }
+  if (rootId && root?.syncState === 'cloud-only') await touchWorkspaceOnDemandCache(rootId);
   signal?.throwIfAborted();
   if (!blobKeyPattern.test(hash)) throw new Error('文档信息不完整，请重新同步');
   const cached = await inkDb.blobs.get(hash);
@@ -466,7 +680,18 @@ export async function downloadDocumentBlob(config: SyncConfig, hash: string, onP
           if (await sha256(await blob.arrayBuffer()) !== hash) throw new Error('文件校验失败，请重新下载');
         }
         controller.signal.throwIfAborted();
-        await inkDb.blobs.put({ sha256: hash, blob });
+        const db = inkDb;
+        await withIdbQuotaRetry(() => {
+          controller.signal.throwIfAborted();
+          return db.blobs.put({ sha256: hash, blob });
+        });
+        if (rootId && root?.syncState === 'cloud-only') {
+          await recordOnDemandCacheAccess(rootId, hash, blob.size,
+            document?.kind === 'pdf' ? 'pdf' : blob.type.startsWith('video/') ? 'video' : 'blob');
+          const settings = useInkStore.getState().workspaceSettings;
+          void evictOnDemandCacheLru({ maxBytes: settings.onDemandCacheMaxBytes, ttlDays: settings.onDemandCacheTtlDays,
+            activeWorkspaceId: useInkStore.getState().activeTabId ?? rootId }).catch(() => undefined);
+        }
         if (workspaceDiagnosticsEnabled) {
           const { documents, activeTabId } = useInkStore.getState();
           const source = documents.find((doc) => documentId ? doc.id === documentId : doc.sourceSha256 === hash);
@@ -518,12 +743,24 @@ export async function downloadDocumentBlob(config: SyncConfig, hash: string, onP
 }
 
 function outgoingOperation(operation: SyncOperation): SyncOperation {
-  operation = stripSyncOperationLegacyPayload(operation);
+  const { ownerAccountId: _owner, ...wireOperation } = stripSyncOperationLegacyPayload(operation) as SyncOperation & AccountOwned;
+  operation = wireOperation;
+  if (operation.collection === 'folders' && operation.action === 'put') {
+    const { ownerAccountId: _folderOwner, ...folder } = operation.value as CachedFolder;
+    return { ...operation, value: folder };
+  }
   if (operation.collection === 'documents' && operation.action === 'put') {
-    return { ...operation, value: cleanDocument(operation.value as InkDocument) };
+    return { ...operation, value: cleanDocumentForSync(cloudDocumentSources(operation.value as InkDocument)) };
   }
   if (operation.collection === 'strokes' && operation.value && isRecord(operation.value)) {
-    return { ...operation, value: stripLegacyTranscriptionStrokeIds(operation.value as unknown as Stroke) };
+    if (operation.action === 'patch') return operation;
+    const stroke = stripLegacyTranscriptionStrokeIds(decodeStrokeFromWire(operation.value));
+    return { ...operation, value: encodeStrokeForWire(stroke) };
+  }
+  if ((operation.collection === 'clips' || operation.collection === 'images') && operation.action === 'put' &&
+      operation.value && isRecord(operation.value) && typeof operation.value.imageDataUrl === 'string' &&
+      operation.value.imageDataUrl.startsWith('data:')) {
+    return { ...operation, value: { ...operation.value, imageDataUrl: '' } };
   }
   return operation;
 }
@@ -540,6 +777,35 @@ function groupOperations(operations: SyncOperation[]) {
     }
   }
   return groups;
+}
+
+async function stillPushable(operations: SyncOperation[], scope: string): Promise<Set<string>> {
+  const ids = [...new Set(operations.map(({ documentId }) => documentId))];
+  const [queued, documents] = await Promise.all([
+    inkDb.syncOps.bulkGet(operations.map(({ opId }) => opId)),
+    inkDb.documents.bulkGet(ids),
+  ]);
+  const current = new Map(documents.flatMap((doc) => doc ? [[doc.id, doc]] : []));
+  const parentIds = [...new Set([...current.values()].flatMap((doc) => doc.parentWorkspaceId ? [doc.parentWorkspaceId] : []))];
+  const parents = await inkDb.documents.bulkGet(parentIds);
+  const trashed = trashedDocumentIds([...parents.filter((doc) => doc !== undefined), ...current.values()]);
+  for (const id of trashedDocumentIds(useInkStore.getState().documents)) trashed.add(id);
+  const allowed = new Set<string>();
+  const metadata: SyncOperation[] = [];
+  for (const op of queued) {
+    if (!op) continue;
+    if (!trashed.has(op.documentId)) {
+      allowed.add(op.opId);
+      continue;
+    }
+    const date = (op.value as InkDocument | undefined)?.trashedAt;
+    if (op.collection === 'documents' && op.action === 'put' && date != null && current.get(op.documentId)?.trashedAt === date) {
+      metadata.push(op);
+    }
+  }
+  const versions = await inkDb.syncVersions.bulkGet(metadata.map((op) => `${scope}:documents:${op.entityId}`));
+  for (const [index, version] of versions.entries()) if (version && !version.deleted) allowed.add(metadata[index].opId);
+  return allowed;
 }
 
 function hasPendingStarterContent(operations: SyncOperation[]): boolean {
@@ -563,13 +829,14 @@ async function pushLocalChanges(config: SyncConfig, client: Client, scope: strin
   syncSignal?: AbortSignal,
 ): Promise<boolean> {
   const signal = share?.signal ?? syncSignal;
-  if (share && !isWorkspaceSyncActive(inkDb)) await compactPendingSyncOps();
+  if (share && !hasForeignAccountCache() && !isWorkspaceSyncActive(inkDb)) await compactPendingSyncOps();
   const accountScope = config.accountId?.trim() ? scope : undefined;
-  const pendingTables = share ? [inkDb.documents, ...syncTables] : [...dataTables, ...syncTables];
+  const accountId = config.authToken?.trim() ? config.accountId?.trim() : undefined;
+  const pendingTables = share ? [inkDb.documents, inkDb.folders, ...syncTables] : [...dataTables, ...syncTables];
   const pending = await inkDb.transaction('rw', pendingTables, async () => {
     signal?.throwIfAborted();
-    if (share) await assertAccountBinding(accountScope);
-    const queued = await readLatestPendingSyncOps();
+    if (share) assertAccountBinding(accountScope);
+    const queued = await accountQueue(await readLatestPendingSyncOps(), accountId);
     const legacySnapshots = queued.filter(({ collection }) => collection === 'workspaceSnapshots');
     if (legacySnapshots.length) await inkDb.syncOps.bulkDelete(legacySnapshots.map(({ opId }) => opId));
     const operations: SyncOperation[] = [];
@@ -580,7 +847,7 @@ async function pushLocalChanges(config: SyncConfig, client: Client, scope: strin
         !(await inkDb.syncVersions.get(`${scope}:documents:${share.workspaceId}`))) {
       let document = await inkDb.documents.get(share.workspaceId);
       signal?.throwIfAborted();
-      if (document) {
+      if (document && belongsToSyncAccount(document, accountId)) {
         if (isStarterBoard(document)) {
           // Sharing the starter board makes it a regular workspace.
           document = { ...document, updatedAt: Date.now() };
@@ -671,17 +938,29 @@ async function pushLocalChanges(config: SyncConfig, client: Client, scope: strin
     // Publish the workspace before preparing any unrelated source blobs.
     if (start === 0 && targetIndex >= 0 && batch.slice(1).some(({ newest }) => operationHash(newest))) batch = batch.slice(0, 1);
     start += batch.length;
+    const blocked = await blockedSyncDocumentIds(batch.map(({ newest }) => newest.documentId));
+    batch = batch.filter(({ newest }) => !blocked.has(newest.documentId));
     if (!supportsExtendedCollections) batch = batch.filter(legacyGroup);
     if (!batch.length) continue;
     batchIndex++;
     let operations = batch.map(({ newest }) => outgoingOperation(newest));
     onProgress?.({ stage: 'push', batchIndex, batchCount,
       opsProcessed, opsTotal: operationGroups.length, cursor: (await readState(scope))?.cursor });
-    const documents = operations.filter((operation) => operation.collection === 'documents').map((operation) => operation.value);
+    const documents = batch.filter(({ newest }) => newest.collection === 'documents').map(({ newest }) => newest.value);
     await uploadDocumentBlobs(config, client, documents, signal);
+    await uploadEntityImageBlobs(config, client, batch.map(({ newest }) => outgoingOperation(newest)), signal);
+    // An upload can yield long enough for Trash to supersede the queued operation.
+    const allowed = await stillPushable(operations, scope);
+    batch = batch.filter(({ newest }) => allowed.has(newest.opId));
+    operations = operations.filter(({ opId }) => allowed.has(opId));
+    if (!batch.length) continue;
     try {
       await pushBatch(operations);
     } catch (error) {
+      if (isCloudQuotaError(error)) {
+        const doc = await inkDb.documents.get(operations[0]?.documentId ?? '');
+        emitCloudQuotaNotice(error, doc?.parentWorkspaceId ?? doc?.id);
+      }
       if (error instanceof SyncHttpError && error.status === 409) {
         const conflict = error.conflict ?? { code: 'conflict', opId: batch[0]?.newest.opId,
           collection: batch[0]?.newest.collection };
@@ -707,12 +986,8 @@ async function pushLocalChanges(config: SyncConfig, client: Client, scope: strin
     onProgress?.({ stage: 'push', batchIndex, batchCount,
       opsProcessed, opsTotal: operationGroups.length, cursor: (await readState(scope))?.cursor });
     await inkDb.transaction('rw', syncTables, async () => {
-      if (share) {
-        await assertAccountBinding(accountScope);
-        if (accountScope && !(await inkDb.kv.get(accountBindingKey))) {
-          await inkDb.kv.put({ key: accountBindingKey, value: accountScope });
-        }
-      }
+      signal?.throwIfAborted();
+      assertAccountBinding(accountScope);
       const state: SyncState = (await readState(scope)) ?? { cursor: 0, dirtySnapshots: {}, snapshotDates: {}, seeded: false };
       const versions = operations.map((operation) => versionFor(scope, operation));
       const existing = await inkDb.syncVersions.bulkGet(versions.map(({ key }) => key));
@@ -765,31 +1040,36 @@ async function pushLocalChanges(config: SyncConfig, client: Client, scope: strin
 }
 
 export async function pushPendingOpsForShare(config: SyncConfig, workspaceId: string, signal: AbortSignal): Promise<void> {
+  const generation = accountSessionGeneration();
   signal.throwIfAborted();
   await Promise.all([useInkStore.getState().flushPersistence(), flushLibrary()]);
   const scope = await scopeFor(config);
   signal.throwIfAborted();
+  await beginAccountScope(config, scope, generation);
   await pushLocalChanges(config, createSyncClient(config), scope, { workspaceId, signal });
 }
 
-function remoteDocument(operation: SyncOperation, current?: InkDocument): InkDocument {
-  const value = operation.value as Partial<InkDocument>;
+function remoteDocument(operation: SyncOperation, current?: CachedDocument, accountId?: string): CachedDocument {
+  const { ownerAccountId: _owner, ...value } = operation.value as Partial<CachedDocument>;
   if (!['board', 'pdf', 'docx'].includes(value.kind ?? '') || typeof value.title !== 'string') {
     throw new Error('同步返回的文档元数据无效');
   }
-  return {
+  const document: CachedDocument = {
     ...value,
+    ownerAccountId: accountId || current?.ownerAccountId,
     id: operation.entityId, kind: value.kind!, title: value.title,
     folderId: value.folderId ?? null, trashedAt: value.trashedAt ?? null,
     tags: Array.isArray(value.tags) ? value.tags.filter((tag) => typeof tag === 'string') : [],
     pinned: value.pinned === true, starred: value.starred === true,
     sourceSha256: sourceHash(value) ?? null, pageCount: value.pageCount ?? 1,
     syncState: current?.syncState ?? 'synced', syncError: current?.syncError,
+    pinnedOffline: current?.pinnedOffline, onDemandCachedAt: current?.onDemandCachedAt,
     updatedAt: operation.timestamp, createdAt: value.createdAt ?? operation.timestamp,
     readingState: value.readingState ? { ...defaultReadingState, ...current?.readingState, ...value.readingState }
       : current?.readingState ?? { ...defaultReadingState },
-    lastOpenedAt: current?.lastOpenedAt ?? 0, coverDataUrl: current?.coverDataUrl ?? null,
+    lastOpenedAt: current?.lastOpenedAt ?? 0, ...retainLocalCover(value, current),
   };
+  return retainLocalDocumentSources(document, current);
 }
 
 export function retainRoomNavigation(document: InkDocument, current?: InkDocument): InkDocument {
@@ -821,10 +1101,12 @@ function remoteInkRow(operation: SyncOperation): InkRow {
   if (collection === 'pageFrames' && (value.id !== entityId || typeof value.docId !== 'string' || !value.docId)) {
     throw new Error('同步页框的源文档或实体 ID 无效');
   }
-  return collection === 'strokes' ? stripLegacyTranscriptionStrokeIds(value as unknown as Stroke) : value as unknown as InkRow;
+  return collection === 'strokes'
+    ? stripLegacyTranscriptionStrokeIds(decodeStrokeFromWire(value))
+    : value as unknown as InkRow;
 }
 
-async function applyOperation(operation: SyncOperation, db = inkDb, preserveNavigation = false): Promise<void> {
+async function applyOperation(operation: SyncOperation, db = inkDb, preserveNavigation = false, accountId?: string): Promise<void> {
   const { action, collection, entityId, value } = operation;
   if (collection === 'workspaceSnapshots') return;
   if (collection === 'workspaces' || collection === 'sessionState') {
@@ -838,6 +1120,13 @@ async function applyOperation(operation: SyncOperation, db = inkDb, preserveNavi
     return;
   }
   if (collection === 'settings' || collection === 'preferences') return;
+  if (action === 'patch') {
+    if (collection !== 'strokes' || !isRecord(value)) return;
+    const current = await db.strokes.get(entityId);
+    if (!current || current.targetId !== value.targetId || documentIdForTarget(current.targetId) !== operation.documentId) return;
+    await db.strokes.put(mergeStrokeMetadata(current, value));
+    return;
+  }
   if (collection === 'spatialLinks' || collection === 'toolPresets') {
     const table = collection === 'toolPresets' ? db.toolSets : db[collection];
     if (action === 'delete') {
@@ -853,11 +1142,12 @@ async function applyOperation(operation: SyncOperation, db = inkDb, preserveNavi
     await db[collection].delete(entityId);
   } else if (collection === 'documents') {
     const stored = await db.documents.get(entityId);
-    const document = retainMissingWorkspaceGroups(remoteDocument(operation, stored), stored);
+    const document = retainMissingWorkspaceGroups(remoteDocument(operation, stored, accountId), stored);
+    if (document.trashedAt !== null) cancelBlobUploadsForDocuments(new Set([document.id]));
     await db.documents.put(preserveNavigation ? retainRoomNavigation(document, stored) : document);
   } else if (collection === 'folders') {
     const folder = value as Folder;
-    await db.folders.put({ ...folder, updatedAt: operation.timestamp });
+    await db.folders.put({ ...folder, updatedAt: operation.timestamp, ownerAccountId: accountId });
   } else {
     const table: Table<InkRow, string> = db[collection];
     await table.put(remoteInkRow(operation));
@@ -865,13 +1155,21 @@ async function applyOperation(operation: SyncOperation, db = inkDb, preserveNavi
 }
 
 export async function prepareOwnerRoomOperation(config: SyncConfig, operation: SyncOperation): Promise<SyncOperation> {
+  await assertWorkspaceSyncAccount(config);
   operation = await retainQueuedWorkspaceGroups(operation, inkDb);
   if (operation.collection === 'documents') await uploadDocumentBlobs(config, createSyncClient(config), [operation.value]);
+  if (operation.collection === 'clips' || operation.collection === 'images') {
+    await uploadEntityImageBlobs(config, createSyncClient(config), [operation]);
+  }
   return outgoingOperation(operation);
 }
 
 export function ownerRoomVersionScope(config: SyncConfig): Promise<string> {
-  return scopeFor(config);
+  const generation = accountSessionGeneration();
+  return scopeFor(config).then(async (scope) => {
+    await beginAccountScope(config, scope, generation);
+    return scope;
+  });
 }
 
 export async function applyRoomOperation<T>(db: InkOSDB, operation: SyncOperation, scope: string, guest: boolean,
@@ -880,7 +1178,9 @@ export async function applyRoomOperation<T>(db: InkOSDB, operation: SyncOperatio
   if (operation.collection === 'workspaceSnapshots') return false;
   const tables = [db.documents, ...inkCollections.map((name) => db[name]), db.spatialLinks, db.syncVersions, db.syncOps];
   return db.transaction('rw', guest ? tables : [...tables, db.kv], async () => {
-    if (!guest) await assertAccountBinding(scope, db);
+    if (!guest) assertAccountBinding(scope, db);
+    const accountId = guest ? undefined : await readSyncAccountScope(scope, db);
+    if (!guest && (await blockedAccountIds(db, [operation.documentId], accountId)).size) return false;
     const change = await validate();
     if (!change) return false;
     const version = versionFor(scope, operation);
@@ -890,7 +1190,7 @@ export async function applyRoomOperation<T>(db: InkOSDB, operation: SyncOperatio
       if (local.documentId === operation.documentId) pending.push(local);
     });
     if (pending.some((local) => !isNewer(operation, local))) return false;
-    await applyOperation(operation, db, true);
+    await applyOperation(operation, db, true, accountId);
     await db.syncVersions.put(version);
     if (pending.length) await db.syncOps.bulkDelete(pending.map(({ opId }) => opId));
     return change;
@@ -914,10 +1214,16 @@ function bundleOperations(
 
 function bundlePut(collection: SyncCollection, row: BundleRow, version?: SyncEntityVersionMeta): SyncOperation {
   const documentId = 'targetId' in row ? documentIdForTarget(row.targetId) : 'workspaceId' in row ? row.workspaceId : row.id;
+  const value = collection === 'strokes'
+    ? encodeStrokeForWire(row as unknown as Stroke)
+    : (collection === 'clips' || collection === 'images') && 'imageDataUrl' in row &&
+      typeof row.imageDataUrl === 'string' && row.imageDataUrl.startsWith('data:')
+      ? { ...row, imageDataUrl: '' }
+      : row;
   return stripSyncOperationLegacyPayload({
     collection, entityId: row.id, documentId: version?.documentId ?? documentId,
     timestamp: version?.timestamp ?? row.updatedAt ?? row.createdAt ?? 0, opId: version?.opId ?? '',
-    action: 'put', value: row,
+    action: 'put', value,
   });
 }
 
@@ -942,12 +1248,24 @@ export async function applyRemoteOperations(
   skip?: (operation: SyncOperation) => boolean,
 ): Promise<boolean> {
   if (!operations.length) return false;
+  assertAccountBinding(scope);
+  const accountId = activeScopes.get(scope)?.accountId ??
+    (Dexie.currentTransaction?.storeNames.includes('kv') ? await readSyncAccountScope(scope, inkDb) : undefined);
+  const accountBlocked = await blockedAccountIds(inkDb, [...new Set(operations.map(({ documentId }) => documentId))], accountId);
+  const folderIds = operations.filter(({ collection }) => collection === 'folders').map(({ entityId }) => entityId);
+  const foreignFolders = new Set((folderIds.length ? await inkDb.folders.bulkGet([...new Set(folderIds)]) : [])
+    .filter((folder) => folder && !belongsToSyncAccount(folder, accountId)).map((folder) => folder!.id));
+  const blockedIds = await blockedSyncDocumentIds(operations.map((operation) => operation.documentId));
+  operations = operations.filter((operation) => !blockedIds.has(operation.documentId) &&
+    (operation.collection === 'folders' ? !foreignFolders.has(operation.entityId) : !accountBlocked.has(operation.documentId)));
+  if (!operations.length) return false;
   operations = operations.map(stripSyncOperationLegacyPayload);
   const versions = operations.map((operation) => versionFor(scope, operation));
   const [pendingRows, current] = await Promise.all([
     readPendingSyncOps(), inkDb.syncVersions.bulkGet(versions.map(({ key }) => key)),
   ]);
-  const pending = groupOperations(pendingRows);
+  const pending = groupOperations(pendingRows.filter((operation: SyncOperation & AccountOwned) =>
+    belongsToSyncAccount(operation, accountId) && belongsToSyncAccount(operation.value as AccountOwned | undefined, accountId)));
   const batches = new Map<RemoteTable, { operation: SyncOperation; track: boolean }[]>();
   const sessions: SyncOperation[] = [];
   let selectionColors: string[] | undefined;
@@ -964,7 +1282,8 @@ export async function applyRemoteOperations(
   }
   for (const [index, operation] of operations.entries()) {
     if (!isNewer(operation, current[index]) || skip?.(operation)) continue;
-    const local = pending.get(entityKey(operation));
+    const matching = pending.get(entityKey(operation));
+    const local = matching?.newest.documentId === operation.documentId ? matching : undefined;
     if (local && !isNewer(operation, local.newest)) {
       if (operation.collection === 'documents' && operation.action === 'put' && local.newest.action === 'put') {
         const queued = local.newest.value as InkDocument;
@@ -998,6 +1317,12 @@ export async function applyRemoteOperations(
     if (collection === 'documents') {
       for (const { operation } of batch) if (operation.action === 'put') readIds.add(operation.entityId);
     }
+    if (collection === 'strokes') {
+      for (const { operation } of batch) if (operation.action === 'patch') readIds.add(operation.entityId);
+    }
+    if (hasForeignAccountCache() && isWorkspaceCollection(collection)) {
+      for (const { operation } of batch) readIds.add(operation.entityId);
+    }
     if (hasRows && (beforeApply || collection === 'spatialLinks' || collection === 'toolPresets')) {
       for (const id of deleteIds) readIds.add(id);
     }
@@ -1014,7 +1339,20 @@ export async function applyRemoteOperations(
     for (const { operation, track } of batch) {
       const { action, entityId, documentId, value } = operation;
       const previous = staged.has(entityId) ? staged.get(entityId) : stored.get(entityId);
+      if (previous && isWorkspaceCollection(collection) &&
+          ('targetId' in previous && documentIdForTarget(previous.targetId) !== documentId ||
+            'workspaceId' in previous && previous.workspaceId !== documentId)) continue;
       if (track) beforeApply?.(operation, previous);
+      if (action === 'patch') {
+        if (collection !== 'strokes' || !previous || !isRecord(previous) || !isRecord(value) ||
+            previous.targetId !== value.targetId || typeof previous.targetId !== 'string' ||
+            documentIdForTarget(previous.targetId as CanvasTargetId) !== documentId) continue;
+        const row = mergeStrokeMetadata(previous as Stroke, value);
+        puts.set(row.id, row);
+        deletes.delete(row.id);
+        staged.set(row.id, row);
+        continue;
+      }
       if (action === 'delete') {
         if (collection === 'spatialLinks' && (!previous ||
             ('workspaceId' in previous && (previous as SpatialLink).workspaceId !== documentId))) continue;
@@ -1027,8 +1365,12 @@ export async function applyRemoteOperations(
       let row: RemoteRow;
       if (collection === 'documents') {
         const document = previous as InkDocument | undefined;
-        row = retainMissingWorkspaceGroups(remoteDocument(operation, document), document);
-      } else if (collection === 'folders') row = { ...value as Folder, updatedAt: operation.timestamp };
+        row = retainMissingWorkspaceGroups(remoteDocument(operation, document, accountId), document);
+        if (row.trashedAt !== null) cancelBlobUploadsForDocuments(new Set([row.id]));
+      } else if (collection === 'folders') {
+        const folder: CachedFolder = { ...value as Folder, updatedAt: operation.timestamp, ownerAccountId: accountId };
+        row = folder;
+      }
       else if (collection === 'spatialLinks' || collection === 'toolPresets') {
         if (!isRecord(value) || value.id !== entityId || (collection === 'spatialLinks' && value.workspaceId !== documentId)) continue;
         row = value as unknown as SpatialLink | ToolSet;
@@ -1049,16 +1391,9 @@ export async function applyRemoteOperations(
   return true;
 }
 
-async function bindAccount(scope?: string): Promise<void> {
-  await assertAccountBinding(scope);
-  if (scope && !(await inkDb.kv.get(accountBindingKey))) {
-    await inkDb.kv.put({ key: accountBindingKey, value: scope });
-  }
-}
-
 async function removeUntouchedStarter(): Promise<boolean> {
   const starter = await inkDb.documents.get('default');
-  if (!isStarterBoard(starter) || starter.title !== '无限白板') return false;
+  if (!isStarterBoard(starter) || starter.title !== '无限白板' || (starter as CachedDocument).ownerAccountId) return false;
   const starterOps: SyncOperation[] = [];
   await inkDb.syncOps.where('documentId').equals('default').each((operation) => starterOps.push(stripSyncOperationLegacyPayload(operation)));
   if (hasPendingStarterContent(starterOps) || await hasStarterContent()) return false;
@@ -1082,7 +1417,7 @@ async function bootstrapRemoteMetadata(
     bundleOperations(collection, response[collection], response.versions?.[collection]));
   if (response.selectionColorsOp?.collection === 'preferences') operations.push(response.selectionColorsOp);
   return inkDb.transaction('rw', [...dataTables, ...syncTables], async () => {
-    await bindAccount(accountScope);
+    assertAccountBinding(accountScope);
     const state = (await readState(scope))!;
     const metadataChanged = await applyRemoteOperations(scope, operations);
     // An account may contain a default board with remote ink absent from this device.
@@ -1176,7 +1511,7 @@ async function streamWorkspaceBootstrap(
   const changes = workspaceChangeTracker(workspaceId);
   const eligible = async () => {
     if (db !== inkDb) return false;
-    await assertAccountBinding(accountScope, db);
+    assertAccountBinding(accountScope, db);
     const latest = await readState(scope);
     return latest?.metadataBootstrapped && latest.metadataBootstrapGeneration === state.metadataBootstrapGeneration
       && typeof latest.remoteHydratedWorkspaces?.[workspaceId] !== 'number' ? latest : undefined;
@@ -1320,9 +1655,8 @@ const workspacePulls = new Map<string, { controller: AbortController; promise: P
 
 /** A remote shelf row has a version before its ink is fetched. Local, unpublished rows have none. */
 export async function workspaceDownloadState(config: SyncConfig, workspaceId: string) {
-  const binding = await inkDb.kv.get(accountBindingKey);
-  if (!binding && !config.serverUrl.trim()) return 'ready';
-  const scope = typeof binding?.value === 'string' ? binding.value : await scopeFor(config);
+  if (!config.serverUrl.trim()) return 'ready';
+  const scope = await scopeFor(config);
   const state = await readState(scope);
   if (!state?.metadataBootstrapped || typeof state.remoteHydratedWorkspaces?.[workspaceId] === 'number') return 'ready';
   if (typeof state.cachedWorkspaces?.[workspaceId] === 'number') return 'cached';
@@ -1334,7 +1668,10 @@ export async function workspaceDownloadState(config: SyncConfig, workspaceId: st
 export async function ensureWorkspaceSynced(
   config: SyncConfig, workspaceId: string, options?: { focusTargetId?: CanvasTargetId; signal?: AbortSignal },
 ): Promise<boolean> {
+  const generation = accountSessionGeneration();
+  if (await isLocalOnlyDocument(workspaceId)) return false;
   const scope = await scopeFor(config);
+  if ((await blockedAccountIds(inkDb, [workspaceId], config.authToken ? config.accountId : undefined)).size) return false;
   const key = `${scope}:${workspaceId}`;
   const signal = options?.signal;
   const previous = workspacePulls.get(key);
@@ -1346,10 +1683,11 @@ export async function ensureWorkspaceSynced(
   const abort = () => controller.abort(signal?.reason);
   signal?.addEventListener('abort', abort, { once: true });
   const pull = existing?.promise ?? (async () => {
+    await beginAccountScope(config, scope, generation);
     const state = await readState(scope);
     if (!state?.metadataBootstrapped || typeof state.remoteHydratedWorkspaces?.[workspaceId] === 'number') return false;
     const accountScope = config.accountId?.trim() ? scope : undefined;
-    await assertAccountBinding(accountScope);
+    assertAccountBinding(accountScope);
     const client = createSyncClient(config);
     await useInkStore.getState().flushPersistence();
     const db = inkDb;
@@ -1371,7 +1709,8 @@ export async function ensureWorkspaceSynced(
     await useInkStore.getState().flushPersistence();
     const changes = workspaceChangeTracker(workspaceId);
     const applyBundle = (bundle: WorkspaceSyncResponse) => inkDb.transaction('rw', [...dataTables, ...syncTables], async () => {
-      await assertAccountBinding(accountScope);
+      controller.signal.throwIfAborted();
+      assertAccountBinding(accountScope);
       const latest = await readState(scope);
       if (!latest?.metadataBootstrapped || latest.metadataBootstrapGeneration !== state.metadataBootstrapGeneration
         || typeof latest.remoteHydratedWorkspaces?.[workspaceId] === 'number') return false;
@@ -1403,7 +1742,9 @@ export async function ensureWorkspaceSynced(
       return false;
     }
     await inkDb.transaction('rw', inkDb.kv, async () => {
-      const latest = (await readState(scope))!;
+      controller.signal.throwIfAborted();
+      const latest = await readState(scope);
+      if (!latest) return;
       if (latest.metadataBootstrapGeneration !== state.metadataBootstrapGeneration) return;
       latest.remoteHydratedWorkspaces = { ...latest.remoteHydratedWorkspaces, [workspaceId]: envelope.cursor };
       await writeState(scope, latest);
@@ -1469,7 +1810,7 @@ async function pageRemoteChanges(
       if (incoming.length) await preview.begin(new Set(incoming.map((op) => op.documentId)), signal);
     }
     const didApply = await inkDb.transaction('rw', [...dataTables, ...syncTables], async () => {
-      await bindAccount(accountScope);
+      assertAccountBinding(accountScope);
       const state = (await readState(scope))!;
       const rowsChanged = await applyRemoteOperations(scope, operations, workspace?.onApply);
       const starterRemoved = operations.some((op) => op.collection === 'documents' && op.action === 'put') && await removeUntouchedStarter();
@@ -1539,7 +1880,7 @@ async function snapshotState(docId: string): Promise<WorkspaceSnapshotState | un
       documentRows('clips', docId), documentRows('images', docId), documentRows('docRefs', docId),
       documentRows('pageFrames', docId),
     ]);
-    return { document: cleanDocument(document), strokes, notes, clips, images, docRefs, pageFrames: pageFrames.map(normalizePageFrame) };
+    return { document: cleanDocumentForSync(document), strokes, notes, clips, images, docRefs, pageFrames: pageFrames.map(normalizePageFrame) };
   });
   if (!state) return;
   const [clips, images] = await Promise.all([
@@ -1553,13 +1894,16 @@ export async function snapshotIfDue(config: SyncConfig, client: Client, scope: s
   const state = (await readState(scope))!;
   const now = Date.now();
   for (const [docId, latestEdit] of Object.entries(state.dirtySnapshots)) {
+    if (await isLocalOnlyDocument(docId) || await isTrashedDocument(docId)) continue;
     if (now - (state.snapshotDates[docId] ?? 0) < minutes * 60_000) continue;
     // 快照是"尽力而为"的旁路：单篇失败（大包超时/服务端拒绝）不能拖垮整次 sync，
     // 保留 dirtySnapshots 让下一轮重试，并把原因记进 state 供诊断。
     try {
       const snapshot = await snapshotState(docId);
       if (snapshot) await uploadDocumentBlobs(config, client, [snapshot.document], signal);
-      if (snapshot) await client.saveSnapshot(docId, { id: `auto-${latestEdit}`, createdAt: now, state: snapshot }, signal);
+      if (await isTrashedDocument(docId)) continue;
+      if (snapshot) await client.saveSnapshot(docId, { id: `auto-${latestEdit}`, createdAt: now,
+        state: { ...snapshot, document: cloudDocumentSources(snapshot.document) } }, signal);
       await inkDb.transaction('rw', inkDb.kv, async () => {
         const next = (await readState(scope))!;
         if (next.dirtySnapshots[docId] === latestEdit) delete next.dirtySnapshots[docId];
@@ -1569,6 +1913,7 @@ export async function snapshotIfDue(config: SyncConfig, client: Client, scope: s
       });
     } catch (error) {
       signal?.throwIfAborted();
+      if (isCloudQuotaError(error)) emitCloudQuotaNotice(error, docId);
       const message = error instanceof Error ? error.message : String(error);
       console.warn(`[sync] snapshot for ${docId} failed, kept dirty for retry: ${message}`);
       try {
@@ -1585,7 +1930,8 @@ export async function snapshotIfDue(config: SyncConfig, client: Client, scope: s
   }
 }
 
-let activeSync: { db: InkOSDB; scope: string; token?: string; promise: Promise<{ cursor: number; changed: boolean }> } | undefined;
+let activeSync: { db: InkOSDB; scope: string; token?: string; controller: AbortController;
+  promise: Promise<{ cursor: number; changed: boolean }> } | undefined;
 const pullCatchupListeners = new Set<() => void>();
 
 export function isSyncPullCatchingUp(): boolean {
@@ -1645,6 +1991,21 @@ export function isWorkspaceSyncActive(db: InkOSDB): boolean {
   return activeSync?.db === db;
 }
 
+export async function waitForWorkspaceSyncIdle(): Promise<void> {
+  while (activeSync) await activeSync.promise.catch(() => undefined);
+}
+
+export async function abortAccountWorkspaceSync(): Promise<void> {
+  const reason = new DOMException('账号会话已结束', 'AbortError');
+  const sync = activeSync;
+  const pulls = [...workspacePulls.values()];
+  const downloads = [...blobDownloads.values()];
+  sync?.controller.abort(reason);
+  for (const request of [...pulls, ...downloads]) request.controller.abort(reason);
+  cancelBlobUploadsForDocuments(new Set((await personalInkDb.documents.toCollection().primaryKeys()) as string[]));
+  await Promise.allSettled([sync?.promise, ...pulls.map(({ promise }) => promise), ...downloads.map(({ promise }) => promise)]);
+}
+
 export async function syncWorkspace(
   config: SyncConfig, onShelfPulled?: () => void | Promise<void>,
   options: {
@@ -1653,9 +2014,12 @@ export async function syncWorkspace(
     finishOpenWorkspace?: () => Promise<void>;
   } = {},
 ): Promise<{ cursor: number; changed: boolean }> {
+  const generation = accountSessionGeneration();
   const scope = await scopeFor(config);
   const token = config.authToken?.trim();
-  const { signal, onProgress } = options;
+  const controller = new AbortController();
+  const signal = options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal;
+  const { onProgress } = options;
   while (activeSync) {
     if (activeSync.scope === scope && activeSync.token === token) return activeSync.promise;
     await activeSync.promise.catch(() => undefined);
@@ -1667,10 +2031,14 @@ export async function syncWorkspace(
       lockTimer = undefined;
     }
     signal?.throwIfAborted();
+    await ensurePreCloudMergeSafetySnapshot(config);
+    await beginAccountScope(config, scope, generation);
+    const accountId = token ? config.accountId?.trim() : undefined;
+    await claimCloudRecords(accountId);
     await recordLocalSyncStart();
     onProgress?.({ stage: 'flush' });
     const { pruneAllWorkspaceSnapshots, syncWorkspaceDiskSnapshots } = await import('../store/timeMachine');
-    await compactPendingSyncOps();
+    if (!hasForeignAccountCache()) await compactPendingSyncOps();
     await pruneAllWorkspaceSnapshots();
     const client = createSyncClient(config);
     const accountScope = config.accountId?.trim() ? scope : undefined;
@@ -1715,18 +2083,25 @@ export async function syncWorkspace(
     }
     onProgress?.({ stage: 'snapshot' });
     await snapshotIfDue(config, client, scope, config.snapshotIntervalMinutes ?? 0, signal);
-    await syncWorkspaceDiskSnapshots(config);
+    if (hasForeignAccountCache()) {
+      const documents = await inkDb.documents.toArray();
+      const visible = documents.filter((doc) => !doc.parentWorkspaceId && belongsToSyncAccount(doc, accountId));
+      for (const { id } of visible) {
+        signal.throwIfAborted();
+        await syncWorkspaceDiskSnapshots(config, id);
+      }
+    } else await syncWorkspaceDiskSnapshots(config);
     await options.finishOpenWorkspace?.();
     signal?.throwIfAborted();
     await recordLocalSyncOutcome(scope, { ok: true });
-    const pending = await inkDb.syncOps.count();
+    const pending = await countPendingAccountSyncOps(config);
     onProgress?.({ stage: pending ? 'pending' : 'done', cursor: result.cursor });
     return result;
   };
   const lock = globalThis.navigator?.locks;
   let lockTimer: ReturnType<typeof setTimeout> | undefined;
   if (lock) lockTimer = setTimeout(() => { onProgress?.({ stage: 'lock' }); }, 5000);
-  const lockWork = lock ? (signal ? lock.request('inkos-workspace-sync', { signal }, work) : lock.request('inkos-workspace-sync', work)) : work();
+  const lockWork = lock ? (options.signal ? lock.request('inkos-workspace-sync', { signal }, work) : lock.request('inkos-workspace-sync', work)) : work();
   const promise = Promise.resolve(lockWork)
     .catch(async (error: unknown) => {
       if (preview.hasCommittedChanges) await onShelfPulled?.();
@@ -1742,7 +2117,7 @@ export async function syncWorkspace(
       activeSync = undefined;
       for (const listener of pullCatchupListeners) listener();
     });
-  activeSync = { db: inkDb, scope, token, promise };
+  activeSync = { db: inkDb, scope, token, controller, promise };
   return promise;
 }
 
@@ -1751,12 +2126,16 @@ export async function listWorkspaceSnapshots(config: SyncConfig, docId: string):
 }
 
 export async function saveWorkspaceSnapshot(config: SyncConfig, docId: string): Promise<WorkspaceSnapshot> {
+  if (await isLocalOnlyDocument(docId)) throw new Error('仅存本地的工作区不会上传云端快照');
+  if (await isTrashedDocument(docId)) throw new Error('回收站中的工作区不会上传云端快照');
   await assertWorkspaceSyncAccount(config);
   const state = await snapshotState(docId);
   if (!state) throw new Error('找不到要创建快照的文档');
   const client = createSyncClient(config);
   await uploadDocumentBlobs(config, client, [state.document]);
-  return client.saveSnapshot(docId, { id: crypto.randomUUID(), createdAt: Date.now(), state });
+  if (await isTrashedDocument(docId)) throw new Error('回收站中的工作区不会上传云端快照');
+  return client.saveSnapshot(docId, { id: crypto.randomUUID(), createdAt: Date.now(),
+    state: { ...state, document: cloudDocumentSources(state.document) } });
 }
 
 export async function restoreWorkspaceSnapshot(
@@ -1770,7 +2149,7 @@ export async function restoreWorkspaceSnapshot(
   if (hash) await downloadDocumentBlob(config, hash, undefined, { pdf: document.kind === 'pdf' });
   const scope = await scopeFor(config);
   await inkDb.transaction('rw', [...dataTables, ...syncTables], async () => {
-    await assertAccountBinding(config.accountId?.trim() ? scope : undefined);
+    assertAccountBinding(config.accountId?.trim() ? scope : undefined);
     const current = await inkDb.documents.get(docId);
     const allOps: SyncOperation[] = [documentOp];
     for (const collection of inkCollections) {

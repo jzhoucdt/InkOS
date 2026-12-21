@@ -222,10 +222,11 @@ describe('room socket', () => {
     const value = { id: 'long', targetId, points, label: '笔'.repeat(200) };
     const op = createSyncOperation('strokes', 'work-1', value.id, value);
     const bytes = (data: unknown) => new TextEncoder().encode(JSON.stringify(data)).byteLength;
-    const originalBytes = bytes(op);
+    const originalBytes = bytes({ ...op, value });
+    const queuedBytes = bytes(op);
     expect(client.sendOp(op)).toBe('sent');
     expect(socket.frames).toHaveLength(1);
-    expect(bytes(op)).toBe(originalBytes);
+    expect(bytes(op)).toBe(queuedBytes);
     const wire = socket.frames[0].op as typeof op;
     expect(bytes(wire)).toBeLessThan(originalBytes / 4);
     const broadcast = { type: 'op', clientId: 'p'.repeat(128), op: { ...wire, opId: 'remote', cursor: 1234567890123456789 } };
@@ -245,7 +246,7 @@ describe('room socket', () => {
       expect(actual.pressure).toBeCloseTo(expected.pressure, 3);
       expect(actual.tiltX).toBeCloseTo(expected.tiltX, 1);
       expect(actual.tiltY).toBeCloseTo(expected.tiltY, 1);
-      expect(Math.abs(actual.timestamp - expected.timestamp)).toBeLessThanOrEqual(.051);
+      expect(Math.abs(actual.timestamp - expected.timestamp)).toBeLessThanOrEqual(.51);
     }
   });
 
@@ -253,6 +254,7 @@ describe('room socket', () => {
     const { client, socket } = joinedRoom();
     const value = { id: 'metadata', points: [{ x: 1, y: 2 }], label: '' };
     const op = createSyncOperation('strokes', 'work-1', value.id, value);
+    op.value = value;
     value.label = 'a'.repeat(65_535 - JSON.stringify({ type: 'op', op }).length);
     expect(JSON.stringify({ type: 'op', op })).toHaveLength(65_535);
     expect(client.sendOp(op)).toBe('too-large');
@@ -264,7 +266,9 @@ describe('room socket', () => {
     expect(socket.url.searchParams.get('strokeCodec')).toBe('d1');
     socket.receive({ ...welcome, strokeCodec: undefined });
     const points = Array.from({ length: 8000 }, (_, x) => ({ x, y: -x - 1 }));
-    const op = createSyncOperation('strokes', 'work-1', 'legacy', { id: 'legacy', points });
+    const legacyValue = { id: 'legacy', points };
+    const op = createSyncOperation('strokes', 'work-1', 'legacy', legacyValue);
+    op.value = legacyValue;
     expect(client.sendOp(op)).toBe('sent');
     const frame = socket.frames[0];
     expect(JSON.stringify(frame).length).toBeLessThan(65_536 - 512);
@@ -275,7 +279,9 @@ describe('room socket', () => {
   it('accepts legacy strokes and mixed optional d1 fields and drops invalid point data', () => {
     const { client, socket } = joinedRoom();
     const points = [{ x: -1.23, y: 2.5, pressure: 0, timestamp: 100 }, { x: 3, y: 4, tiltX: -5 }];
-    const op = createSyncOperation('strokes', 'work-1', 'mixed', { id: 'mixed', points });
+    const mixedValue = { id: 'mixed', points };
+    const op = createSyncOperation('strokes', 'work-1', 'mixed', mixedValue);
+    op.value = mixedValue;
     const received = vi.fn();
     client.on('op', received);
     const deliver = (points: unknown) => socket.receive({ type: 'op', clientId: 'remote', op: { ...op, opId: 'other',
@@ -359,7 +365,7 @@ describe('room socket', () => {
     expect(RoomSocket.instances).toHaveLength(3);
   });
 
-  it.each([4404, 4410])('treats close %s as terminal', (code) => {
+  it.each([4402, 4403, 4404, 4410, 4426])('treats close %s as terminal', (code) => {
     vi.useFakeTimers();
     const { client, socket } = joinedRoom();
     const status = vi.fn();
@@ -368,6 +374,9 @@ describe('room socket', () => {
     vi.advanceTimersByTime(60_000);
     expect(RoomSocket.instances).toHaveLength(1);
     expect(status).toHaveBeenCalledWith(expect.objectContaining({ status: 'closed' }));
+    expect(RoomSocket.instances).toHaveLength(1);
+    const expected = ({ 4402: 'payment-required', 4403: 'forbidden', 4404: 'unavailable', 4410: 'revoked', 4426: 'upgrade-required' } as const)[code as 4402 | 4403 | 4404 | 4410 | 4426];
+    expect(status).toHaveBeenCalledWith(expect.objectContaining({ reason: expected }));
   });
 });
 

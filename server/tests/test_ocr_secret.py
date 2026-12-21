@@ -36,7 +36,7 @@ def test_health_without_header_when_secret_is_configured(make_client, monkeypatc
         response = client.get(path)
 
     assert response.status_code == 200
-    assert response.json() == {"status": "ok"}
+    assert response.json() == {"status": "ok", "server_version": "0.9.0", "api_version": "1"}
 
 
 @pytest.mark.parametrize(

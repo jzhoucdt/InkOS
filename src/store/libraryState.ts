@@ -27,6 +27,8 @@ export const defaultReadingState: ReadingState = {
 };
 
 export const defaultWorkspaceSettings: WorkspaceSettings = {
+  syncMode: 'local', defaultSyncMode: 'cloud', startupBehavior: 'restore_last',
+  onDemandCacheMaxBytes: 2 * 1024 * 1024 * 1024, onDemandCacheTtlDays: 14,
   handedness: 'right', thumbnailConcurrency: 3, syncEnabled: false,
   wheelZoomSensitivity: 'normal', copyWithPaperBackground: true,
   minimizeToTray: true,

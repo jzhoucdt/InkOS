@@ -86,7 +86,7 @@ function replaceSplitSizes(node: DockNode, splitId: string, sizes: number[]): Do
 interface DockViewportProps {
   root: DockNode;
   preset?: string;
-  readOnly?: boolean;
+  layoutReadOnly?: boolean;
   renderGroup(group: DockTabGroupNode, isLowerPane: boolean): ReactNode;
   onResize(splitId: string, dividerIndex: number, sizes: number[]): void;
 }
@@ -95,7 +95,7 @@ interface DockViewportProps {
  * Geometry follows the recursive split tree. Group frames share a stable parent so a
  * neighboring split or collapse never reparents and remounts an existing document view.
  */
-export const DockViewport = memo(function DockViewport({ root, preset, readOnly, renderGroup, onResize }: DockViewportProps) {
+export const DockViewport = memo(function DockViewport({ root, preset, layoutReadOnly = false, renderGroup, onResize }: DockViewportProps) {
   const viewport = useRef<HTMLDivElement>(null);
   const drag = useRef<ResizeDrag | null>(null);
   const frameRequest = useRef(0);
@@ -217,7 +217,7 @@ export const DockViewport = memo(function DockViewport({ root, preset, readOnly,
       style={frameStyle(frame)}>
       {groupViews.get(group.id)}
     </div>)}
-    {!readOnly && dividers.map((divider) => {
+    {!layoutReadOnly && dividers.map((divider) => {
       const { split, frame, index } = divider;
       const horizontal = split.direction === 'horizontal';
       const resizing = live?.split.id === split.id && live.index === index;

@@ -4,119 +4,144 @@ on:
   push:
     tags:
       - 'v*'
+  workflow_dispatch:
+    inputs:
+      min_server_version:
+        description: Minimum self-hosted server version required by this desktop release
+        required: false
+        type: string
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
-  web:
-    name: Web Bundle
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-          cache: npm
-          cache-dependency-path: package-lock.json
-      - run: npm ci
-      - run: npm run build
-      - name: Archive web bundle
-        run: tar -C dist -czf "inkos-web-${GITHUB_REF_NAME}.tar.gz" .
-      - uses: actions/upload-artifact@v4
-        with:
-          name: inkos-web
-          path: inkos-web-*.tar.gz
-          if-no-files-found: error
-
-  desktop-windows:
-    name: Desktop (Windows)
+  desktop:
+    name: Windows NSIS desktop
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: '22'
+          node-version: 22
           cache: npm
-          cache-dependency-path: package-lock.json
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri -> target
-      - run: npm ci
-      - run: npx --no-install tauri build --bundles nsis,msi
-      - name: Collect Windows installers
+      - name: Install frontend dependencies
+        run: npm ci
+      - name: Build signed NSIS installer and updater manifest
         shell: pwsh
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          TAURI_SIGNING_PUBLIC_KEY: ${{ secrets.TAURI_SIGNING_PUBLIC_KEY }}
+          MIN_SERVER_VERSION: ${{ inputs.min_server_version }}
+          RELEASE_TAG: ${{ github.ref_name }}
         run: |
-          New-Item -ItemType Directory -Path release-windows -Force | Out-Null
-          Copy-Item src-tauri/target/release/bundle/nsis/*.exe release-windows/ -ErrorAction Stop
-          Copy-Item src-tauri/target/release/bundle/msi/*.msi release-windows/ -ErrorAction Stop
+          $ErrorActionPreference = 'Stop'
+          $signed = -not [string]::IsNullOrWhiteSpace($env:TAURI_SIGNING_PRIVATE_KEY) -and -not [string]::IsNullOrWhiteSpace($env:TAURI_SIGNING_PUBLIC_KEY)
+          $overlay = @{ bundle = @{ targets = @('nsis'); createUpdaterArtifacts = $signed } }
+          if ($signed) { $overlay.plugins = @{ updater = @{ pubkey = $env:TAURI_SIGNING_PUBLIC_KEY } } }
+          $overlayPath = Join-Path $env:RUNNER_TEMP 'tauri-release-overlay.json'
+          $overlay | ConvertTo-Json -Depth 8 | Set-Content -Encoding utf8 $overlayPath
+          npm run tauri -- build --bundles nsis -c $overlayPath
+
+          $installer = Get-ChildItem 'src-tauri/target/release/bundle/nsis' -Filter '*.exe' | Select-Object -First 1
+          if (-not $installer) { throw 'The NSIS build did not produce an installer executable.' }
+          $out = Join-Path $env:GITHUB_WORKSPACE 'release-assets'
+          New-Item -ItemType Directory -Force $out | Out-Null
+          $installerName = 'InkOS-setup.exe'
+          Copy-Item $installer.FullName (Join-Path $out $installerName)
+          if ($signed) {
+            $signaturePath = "$($installer.FullName).sig"
+            if (-not (Test-Path $signaturePath)) { throw 'Signed build did not produce the NSIS .exe.sig file.' }
+            Copy-Item $signaturePath (Join-Path $out "$installerName.sig")
+            $releaseTag = if ($env:RELEASE_TAG -match '^v\d') { $env:RELEASE_TAG } else { "v$((Get-Content -Raw package.json | ConvertFrom-Json).version)" }
+            $artifactUrl = "https://github.com/jzhoucdt/folven-canvas/releases/download/$releaseTag/$installerName"
+            $signature = (Get-Content -Raw $signaturePath).Trim()
+            $platformEntry = @{ url = $artifactUrl; signature = $signature }
+            $manifest = @{
+              version = $releaseTag.TrimStart('v')
+              notes = "素幅 · Folven Canvas Public Beta $releaseTag"
+              pub_date = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+              platforms = @{
+                'windows-x86_64-nsis' = $platformEntry
+                'windows-x86_64' = $platformEntry
+              }
+            }
+            if (-not [string]::IsNullOrWhiteSpace($env:MIN_SERVER_VERSION)) {
+              if ($env:MIN_SERVER_VERSION -notmatch '^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-[0-9A-Za-z.-]+)?$') { throw 'min_server_version must be a valid semantic version.' }
+              $manifest.min_server_version = $env:MIN_SERVER_VERSION.TrimStart('v')
+            }
+            $manifest | ConvertTo-Json -Depth 8 | Set-Content -Encoding utf8 (Join-Path $out 'latest.json')
+          }
       - uses: actions/upload-artifact@v4
         with:
-          name: inkos-desktop-windows
-          path: release-windows/
+          name: windows-release
+          path: release-assets/*
           if-no-files-found: error
 
-  desktop-macos:
-    name: Desktop (macOS)
-    runs-on: macos-latest
+  web-and-self-host:
+    name: Web and self-host bundle
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: '22'
+          node-version: 22
           cache: npm
-          cache-dependency-path: package-lock.json
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: src-tauri -> target
-      - run: npm ci
-      - name: Generate macOS icon.icns if missing
+      - name: Build web application
         run: |
-          if [ ! -f src-tauri/icons/icon.icns ]; then
-            mkdir -p /tmp/inkos.iconset
-            for sz in 16 32 128 256 512; do
-              sips -z "$sz" "$sz" src-tauri/icons/icon.png --out "/tmp/inkos.iconset/icon_${sz}x${sz}.png" >/dev/null
-              dbl=$((sz * 2))
-              sips -z "$dbl" "$dbl" src-tauri/icons/icon.png --out "/tmp/inkos.iconset/icon_${sz}x${sz}@2x.png" >/dev/null
-            done
-            iconutil -c icns /tmp/inkos.iconset -o src-tauri/icons/icon.icns
-          fi
-      - name: Build macOS DMG
-        env:
-          CI: 'true'
-        run: npx --no-install tauri build --bundles dmg --config '{"bundle":{"icon":["icons/icon.icns","icons/icon.png"]}}'
-      - name: Collect macOS installer
+          npm ci
+          npm run build
+          tar -czf folven-canvas-web.tar.gz dist
+      - name: Validate and package self-host server and MCP server
         run: |
-          mkdir -p release-macos
-          cp src-tauri/target/release/bundle/dmg/*.dmg release-macos/
+          python -m compileall -q server/app mcp
+          tar -czf folven-canvas-self-host.tar.gz server/app server/migrations server/scripts server/requirements.txt server/requirements-postgres.txt mcp
+          sha256sum folven-canvas-web.tar.gz folven-canvas-self-host.tar.gz > SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:
-          name: inkos-desktop-macos
-          path: release-macos/
+          name: web-self-host-release
+          path: |
+            folven-canvas-web.tar.gz
+            folven-canvas-self-host.tar.gz
+            SHA256SUMS
           if-no-files-found: error
 
-  upload-release-assets:
-    name: Upload Release Assets
-    needs: [web, desktop-windows, desktop-macos]
+  publish:
+    name: Publish GitHub Release
+    needs: [desktop, web-and-self-host]
+    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
     steps:
-      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          pattern: inkos-*
-          merge-multiple: true
+          name: windows-release
           path: release-assets
-      - name: Attach assets to GitHub Release
+      - uses: actions/download-artifact@v4
+        with:
+          name: web-self-host-release
+          path: release-assets
+      - name: Set release metadata
+        id: metadata
+        shell: bash
         env:
-          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
         run: |
-          ls -lh release-assets
-          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" release-assets/* --clobber
+          if [[ "$RELEASE_TAG" == v0.* || "$RELEASE_TAG" == *-beta* || "$RELEASE_TAG" == *-rc* ]]; then
+            echo 'prerelease=true' >> "$GITHUB_OUTPUT"
+            echo 'name=素幅 · Folven Canvas Public Beta' >> "$GITHUB_OUTPUT"
           else
-            gh release create "$GITHUB_REF_NAME" release-assets/* --verify-tag --generate-notes
+            echo 'prerelease=false' >> "$GITHUB_OUTPUT"
+            echo 'name=素幅 · Folven Canvas' >> "$GITHUB_OUTPUT"
           fi
+      - uses: softprops/action-gh-release@v2
+        with:
+          name: ${{ steps.metadata.outputs.name }} ${{ github.ref_name }}
+          prerelease: ${{ steps.metadata.outputs.prerelease }}
+          generate_release_notes: true
+          files: release-assets/*

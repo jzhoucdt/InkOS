@@ -42,7 +42,7 @@
 ## ② 新设备 50k 笔快照秒开
 
 ### 现状
-- 服务端有快照 API（`POST/GET /api/documents/{doc_id}/snapshots`、`/api/snapshots`），但新设备进工作区只走 `GET /api/sync/workspace/{id}`，该接口会把全量 ops 折叠成 winners 后整包返回；50k 笔时实测在 50 并发下直接超时（见 `bench/output/concurrency-pg-50k.json`）。
+- 服务端有快照 API（`POST/GET /api/documents/{doc_id}/snapshots`、`/api/snapshots`），但新设备进工作区只走 `GET /api/sync/workspace/{id}`，该接口会把全量 ops 折叠成 winners 后整包返回；50k 笔时实测在 50 并发下直接超时（见 `bench/results/concurrency-pg-50k.json`）。
 - 前端没有"快照先行 → 增量补齐"的读取路径（只有分享包 snapshot-first）。
 
 ### 目标行为

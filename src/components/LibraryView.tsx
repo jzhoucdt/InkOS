@@ -1,21 +1,28 @@
 import {
   liveQuery } from 'dexie';
 import {
-  AlertCircle, ArrowDownToLine, ArrowRight, ArrowUp, BookOpen, Check, CheckSquare, CircleHelp, Clock, CloudDownload, Copy, Download,
-  FilePlus2, FileText, Folder as FolderIcon, FolderInput, FolderPlus, Hash, LayoutGrid, Layers, Link2, List, Moon, MoreHorizontal,
-  Pencil, Pin, Plus, RotateCcw, Search, Settings, Sparkles, Star, Sun, Tag, Trash2, X, type LucideIcon,
+  AlertCircle, ArrowDownToLine, ArrowRight, ArrowUp, BookOpen, Check, CheckSquare, ChevronDown, ChevronRight, CircleHelp, Clock, CloudDownload, Copy, Download,
+  FilePlus2, FileText, Folder as FolderIcon, FolderInput, FolderPlus, Hash, LayoutGrid, Layers, Link2, List, Menu, Moon, MoreHorizontal,
+  Pencil, Pin, Plus, RotateCcw, Search, Settings, Sparkles, Star, Sun, Tag, Trash2, X, Cloud, CloudCheck, HardDrive, Users, Upload, type LucideIcon,
 } from 'lucide-react';
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ComponentProps, type DragEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { useCanvasInteraction } from '../canvas/canvasInteraction';
+import { suiteConfig } from '../config/suiteConfig';
 import { inkDb } from '../db/inkDb';
+import { cacheCoverDataUrl, coverSyncConnection, fetchCoverThumbnail, readLocalCoverThumbnail } from '../services/coverThumbnailSync';
 import { DOC_REF_MIME } from '../store/docRefCards';
 import { useInkStore } from '../store/useInkStore';
-import { closeTab, createStudyWorkspace, deleteFolder, deleteForever, documentOrder, duplicateWorkspace, openTab,
+import { closeTab, createStudyWorkspace, deleteFolder, documentOrder, duplicateWorkspace, openTab,
   removeRecent, reorderTabs, saveFolder, showLibrary, updateDocument } from '../store/library';
 import { formatTransferBytes, selectActiveUploadForWorkspace, useTransferStore } from '../store/transferStore';
 import { isDocumentResource, resolveStudyWorkspace } from '../store/workspaceModel';
 import { listAllGroups } from '../store/dockLayout';
+import { getTrashCountdown, purgeTrashWorkspaces } from '../store/trashRetention';
+import { type DetachedPrivateDraft, type SharedWorkspaceItem, type SyncConfig } from '../sync/syncClient';
+import { exportDetachedPrivateDraft, fetchDetachedPrivateDrafts, fetchSharedWithMeWorkspaces } from '../sync/aclClient';
+import { evictWorkspaceLocalBlobs, pinWorkspaceOffline, setWorkspaceLocalOnly, uploadWorkspaceToCloud } from '../sync/workspaceCloudState';
+import { isCoverBlobHash } from '../sync/workspaceBlobReferences';
 import type { SyncProgressState } from '../sync/syncProgress';
 import type { Folder, InkDocument } from '../types/ink';
 import { captureFolderDrop, extractFolderDrop, type FolderDropExtraction } from '../utils/folderDropImport';
@@ -27,19 +34,30 @@ import { LiquidSurface } from '../ui/glass/LiquidSurface';
 import { Dialog } from './Dialog';
 import { DocRefDestinationDialog, insertDocRefOnWorkspaceCanvas } from './DocRefDestinationDialog';
 import { DocumentBacklinksDialog } from './DocumentBacklinksDialog';
-import { FolderImportPicker, type ImportFolders } from './FolderImportPicker';
+import { BetaBadge } from './BetaBadge';
+import { FolderImportInput, FolderImportPicker, type ImportFolders } from './FolderImportPicker';
+import { libraryWelcomeCopy, resolveLibrarySidebarStatus, resolveLibraryWelcomeLocale, resolveLibraryWelcomeState } from './libraryWelcomeState';
 import { MarginControl } from './MarginControl';
 import { Popover } from './Popover';
-import { AccountBadge, AppSwitcher } from './SuiteControls';
+import { AccountBadge, AppSwitcher, openFolvenAccountSettings } from './SuiteControls';
 import { TransferStatusPill } from './TransferStatusPill';
+import { WindowControls, WindowDragRegion } from './WindowControls';
 import { getWorkspaceDropFiles, hasWorkspaceFileDrag } from './WorkspaceExplorer';
 import './libraryView.css';
+import './libraryWelcome.css';
 
 export type LibraryFilter =
-  | { kind: 'all' | 'recent' | 'starred' | 'trash' }
+  | { kind: 'all' | 'recent' | 'starred' | 'trash' | 'shared' }
   | { kind: 'folder' | 'tag'; value: string };
 
 export type LibrarySort = 'recent' | 'updated' | 'created' | 'title';
+const sortOptions = [
+  { value: 'recent', label: '最近打开' }, { value: 'updated', label: '最近修改' },
+  { value: 'created', label: '创建时间' }, { value: 'title', label: '名称' },
+] as const;
+const viewOptions = [
+  { value: 'grid', label: '网格', icon: LayoutGrid }, { value: 'list', label: '列表', icon: List },
+] as const;
 const workspaceFilters = [
   { id: 'all', label: '全部' },
   { id: 'workspace', label: '工作区' },
@@ -58,12 +76,13 @@ function describeWorkspace(doc: InkDocument, children: InkDocument[]) {
   const category = standalone ? 'pdf' : !sources.length && canvases.length && !groupCount ? 'boards' : 'workspace';
   const members = [doc, ...children.filter(({ trashedAt }) => trashedAt === null)];
   const reader = standalone ? members.find(({ id }) => id === (sources[0]?.docId ?? sources[0]?.id)) : undefined;
+  const hasCover = (member: InkDocument) => !!member.coverDataUrl || isCoverBlobHash(member.coverBlobSha256);
   const badge = [sources.length && `${sources.length} 资料`, groupCount && `${groupCount} 分组`,
     canvases.length && `${canvases.length} 画布`].filter(Boolean).join(' · ');
   return { category, sources, reader, badge, paneCount: listAllGroups(config.dockRoot).length,
     artboard: canvases[0]?.artboard ?? doc.artboard, relatedDocIds: members.map(({ id }) => id),
     hashes: members.flatMap(({ sourceSha256 }) => sourceSha256 ? [sourceSha256] : []),
-    cover: reader ?? members.find(({ coverDataUrl }) => coverDataUrl) ?? doc };
+    cover: reader && hasCover(reader) ? reader : members.find(hasCover) ?? reader ?? doc };
 }
 
 type ShelfSummary = ReturnType<typeof describeWorkspace>;
@@ -208,7 +227,7 @@ export function WorkspaceTabs() {
 
 type Edit = { kind: 'rename' | 'move' | 'tags'; doc: InkDocument }
   | { kind: 'folder'; folder?: Folder; parentId: string | null }
-  | { kind: 'delete'; ids: string[] } | { kind: 'delete-folder'; folder: Folder };
+  | { kind: 'delete'; ids: string[]; all?: boolean } | { kind: 'delete-folder'; folder: Folder };
 
 const fieldClass = 'h-9 w-full rounded-[8px] border border-[var(--ink-border)] bg-[var(--ink-canvas)] px-2.5 text-[12.5px] text-[var(--ink-text-primary)]';
 const GLASS_BTN_STYLE = { boxShadow: 'inset 0 0.5px 0 var(--lg-rim-top), var(--lg-shadow-sm)' } as const;
@@ -246,7 +265,9 @@ function EditLibrary({ edit, folders, close, onFolderDeleted }: {
       if (edit.kind === 'tags') await updateDocument(edit.doc.id, { tags: [...new Set(value.split(/[,，]/).map((tag) => tag.trim()).filter(Boolean))] });
       if (edit.kind === 'move') await updateDocument(edit.doc.id, { folderId: value || null });
       if (edit.kind === 'folder' && value.trim()) await saveFolder(value.trim(), edit.parentId, edit.folder?.id);
-      if (edit.kind === 'delete') await deleteForever(edit.ids);
+      if (edit.kind === 'delete') {
+        await purgeTrashWorkspaces(edit.ids, undefined, edit.all);
+      }
       if (edit.kind === 'delete-folder') {
         await deleteFolder(edit.folder.id);
         onFolderDeleted(edit.folder);
@@ -304,6 +325,28 @@ function folderRows(folders: Folder[]) {
   return rows;
 }
 
+const collapsedFoldersStorageKey = 'inkos.library.collapsedFolders.v1';
+
+function readCollapsedFolders(): Set<string> {
+  try {
+    const value: unknown = JSON.parse(localStorage.getItem(collapsedFoldersStorageKey) ?? '[]');
+    return new Set(Array.isArray(value) ? value.filter((id): id is string => typeof id === 'string') : []);
+  } catch { return new Set(); }
+}
+
+function folderAncestorIds(folderId: string, folders: Folder[]): string[] {
+  const ancestors: string[] = [];
+  const seen = new Set([folderId]);
+  const byId = new Map(folders.map((folder) => [folder.id, folder]));
+  let parentId = byId.get(folderId)?.parentId;
+  while (parentId && !seen.has(parentId)) {
+    seen.add(parentId);
+    ancestors.push(parentId);
+    parentId = byId.get(parentId)?.parentId;
+  }
+  return ancestors;
+}
+
 function collectFolderDocuments(folder: Folder | undefined, folders: Folder[], documents: InkDocument[]) {
   if (!folder) return [];
   const ids = new Set([folder.id]);
@@ -340,11 +383,40 @@ const stationeryCovers = [
 
 function DocumentCover({ doc }: { doc: InkDocument }) {
   const rulingId = useId();
+  const placeholder = useRef<SVGSVGElement>(null);
+  const settings = useInkStore((state) => state.workspaceSettings);
+  const connection = coverSyncConnection(settings);
+  const { id, coverDataUrl, coverBlobSha256: hash, syncState } = doc;
+  const { serverUrl, authToken, accountId } = connection ?? {};
+  useEffect(() => {
+    if (coverDataUrl || !isCoverBlobHash(hash)) return;
+    let active = true;
+    let observer: IntersectionObserver | undefined;
+    const cache = (url: string) => cacheCoverDataUrl(id, hash, url);
+    const download = async () => {
+      if (!active) return;
+      const url = await fetchCoverThumbnail(hash);
+      if (active && url) await cache(url);
+    };
+    void readLocalCoverThumbnail(hash).then(async (url) => {
+      if (!active) return;
+      if (url) { await cache(url); return; }
+      if (!serverUrl || !authToken || syncState === 'local-only') return;
+      if (typeof IntersectionObserver !== 'function' || !placeholder.current) { await download(); return; }
+      observer = new IntersectionObserver((entries) => {
+        if (!entries.some((entry) => entry.isIntersecting)) return;
+        observer?.disconnect();
+        void download().catch(() => undefined);
+      }, { rootMargin: '160px' });
+      observer.observe(placeholder.current);
+    }).catch(() => undefined);
+    return () => { active = false; observer?.disconnect(); };
+  }, [id, hash, coverDataUrl, syncState, serverUrl, authToken, accountId]);
   if (doc.coverDataUrl) {
     return <img className="lib-captured-cover" src={doc.coverDataUrl} alt="" loading="lazy" decoding="async" draggable={false} />;
   }
   const { ruling, sketch, notes, accent } = stationeryCovers[idPaletteIndex(doc.id, stationeryCovers.length)];
-  return <svg className="lib-notebook-cover" viewBox="0 0 320 200" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+  return <svg ref={placeholder} className="lib-notebook-cover" viewBox="0 0 320 200" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
     <defs>
       <pattern id={rulingId} width="12" height={ruling === 'lines' ? 18 : 12} patternUnits="userSpaceOnUse">
         {ruling === 'dots' ? <circle cx="6" cy="6" r="0.7" fill="var(--lib-ink-muted)" />
@@ -380,30 +452,39 @@ function FolderPreview({ covers, folders }: { covers: InkDocument[]; folders: Fo
 
 interface MenuItem { label: string; icon: LucideIcon; run(): void; danger?: boolean; disabled?: boolean }
 
-function CardMenu({ label, items }: { label: string; items: MenuItem[] }) {
-  const [open, setOpen] = useState(false);
+function CardMenu({ label, items, contextPoint, closeContext }: { label: string; items: MenuItem[];
+  contextPoint?: { x: number; y: number }; closeContext?(): void }) {
+  const [expanded, setExpanded] = useState(false);
+  const open = expanded || Boolean(contextPoint);
   const root = useRef<HTMLDivElement>(null);
+  const menu = useRef<HTMLDivElement>(null);
+  const close = useCallback(() => { setExpanded(false); closeContext?.(); }, [closeContext]);
   useEffect(() => {
     if (!open) return;
-    const outside = (event: PointerEvent) => { if (!root.current?.contains(event.target as Node)) setOpen(false); };
-    const escape = (event: globalThis.KeyboardEvent) => { if (event.key === 'Escape') setOpen(false); };
+    const outside = (event: PointerEvent) => { if (!root.current?.contains(event.target as Node) && !menu.current?.contains(event.target as Node)) close(); };
+    const escape = (event: globalThis.KeyboardEvent) => { if (event.key === 'Escape') close(); };
     document.addEventListener('pointerdown', outside);
     document.addEventListener('keydown', escape);
     return () => { document.removeEventListener('pointerdown', outside); document.removeEventListener('keydown', escape); };
-  }, [open]);
+  }, [open, close]);
+  const actions = open && <LiquidSurface ref={menu} tier="modal" bucket="lg-refract-card" role="menu" aria-label={label}
+    className={`lib-card-menu${contextPoint ? ' lib-document-context-menu' : ''}`} style={contextPoint ? {
+      left: Math.max(8, Math.min(contextPoint.x, window.innerWidth - 310)),
+      top: Math.max(8, Math.min(contextPoint.y, window.innerHeight - 420)),
+    } : undefined}>
+    <div className="lib-card-menu-items">
+      {items.map(({ label: text, icon: Icon, run, danger, disabled }) => <GlassAction key={text} role="menuitem"
+        disabled={disabled} variant={danger ? 'danger' : 'subtle'} onClick={() => { close(); run(); }}>
+        <Icon className="h-3.5 w-3.5 shrink-0" strokeWidth={1.5} /><span>{text}</span>
+      </GlassAction>)}
+    </div>
+  </LiquidSurface>;
   return <div className="relative" ref={root}>
     <GlassAction iconOnly aria-label={label} title={label} aria-haspopup="menu" aria-expanded={open}
-      className="lib-card-menu-trigger" onClick={() => setOpen((value) => !value)}>
+      className="lib-card-menu-trigger" onClick={() => setExpanded((value) => !value)}>
       <MoreHorizontal className="h-3.5 w-3.5" strokeWidth={1.5} />
     </GlassAction>
-    {open && <LiquidSurface tier="modal" bucket="lg-refract-card" role="menu" className="lib-card-menu">
-      <div className="lib-card-menu-items">
-        {items.map(({ label: text, icon: Icon, run, danger, disabled }) => <GlassAction key={text} role="menuitem"
-          disabled={disabled} variant={danger ? 'danger' : 'subtle'} onClick={() => { setOpen(false); run(); }}>
-          <Icon className="h-3.5 w-3.5 shrink-0" strokeWidth={1.5} /><span className="truncate">{text}</span>
-        </GlassAction>)}
-      </div>
-    </LiquidSurface>}
+    {contextPoint ? createPortal(actions, document.body) : actions}
   </div>;
 }
 type AttachFolders = (workspaceId: string, extraction: Promise<FolderDropExtraction>) => Promise<void>;
@@ -422,6 +503,22 @@ function DocumentCard({ doc, view, selecting, selected, syncEnabled, cloudOnly, 
   onViewBacklinks(): void;
 }) {
   const trashed = doc.trashedAt !== null;
+  const settings = useInkStore((state) => state.workspaceSettings);
+  const [cloudActionBusy, setCloudActionBusy] = useState(false);
+  const [contextPoint, setContextPoint] = useState<{ x: number; y: number }>();
+  const config: SyncConfig | undefined = settings.syncEnabled && settings.serverUrl.trim()
+    ? { serverUrl: settings.serverUrl, authToken: settings.authToken || undefined, accountId: settings.accountId } : undefined;
+  const closeContext = useCallback(() => setContextPoint(undefined), []);
+  const contextProps = { onContextMenu(event: MouseEvent<HTMLElement>) {
+    if (selecting) return;
+    event.preventDefault();
+    setContextPoint({ x: event.clientX, y: event.clientY });
+  } };
+  async function runCloudAction(action: () => Promise<unknown>) {
+    setCloudActionBusy(true);
+    try { await action(); } catch (error) { reportError(error); }
+    finally { setCloudActionBusy(false); }
+  }
   const [dropKind, setDropKind] = useState<'files' | 'doc-ref' | null>(null);
   const dropProps = !trashed ? {
     'data-file-drop-active': dropKind === 'files' ? 'true' : undefined,
@@ -493,6 +590,15 @@ function DocumentCard({ doc, view, selecting, selected, syncEnabled, cloudOnly, 
     { label: '移动到文件夹', icon: FolderInput, run: () => edit({ kind: 'move', doc }) },
     { label: '编辑标签', icon: Tag, run: () => edit({ kind: 'tags', doc }) },
     { label: doc.pinned ? '取消固定' : '固定到顶部', icon: Pin, run: () => void updateDocument(doc.id, { pinned: !doc.pinned }).catch(reportError) },
+    { label: '仅存本地', icon: HardDrive, disabled: cloudActionBusy || doc.syncState === 'local-only',
+      run: () => void runCloudAction(() => setWorkspaceLocalOnly(doc.id, config)) },
+    { label: '上传至云端', icon: Upload, disabled: cloudActionBusy || !config || doc.syncState === 'synced' || doc.syncState === 'pinned-offline',
+      run: () => void runCloudAction(() => uploadWorkspaceToCloud(doc.id, config)) },
+    { label: '释放本机空间（仅留云端）', icon: Cloud, disabled: cloudActionBusy || !['synced', 'pinned-offline'].includes(doc.syncState),
+      run: () => void runCloudAction(() => evictWorkspaceLocalBlobs(doc.id)) },
+    { label: '下载到本地离线保存（固定本机）', icon: CloudDownload,
+      disabled: cloudActionBusy || !config || doc.syncState === 'local-only' || doc.syncState === 'pinned-offline',
+      run: () => void runCloudAction(() => pinWorkspaceOffline(doc.id, config)) },
     { label: '移到回收站', icon: Trash2, danger: true, run: () => void updateDocument(doc.id, { trashedAt: Date.now() }).catch(reportError) },
   ];
   const subtitle = summary.category === 'pdf' ? 'PDF' : `工作区 · ${summary.paneCount} 栏`;
@@ -513,8 +619,20 @@ function DocumentCard({ doc, view, selecting, selected, syncEnabled, cloudOnly, 
     <ArrowUp className="h-[11px] w-[11px] text-[var(--accent)]" aria-hidden="true" strokeWidth={1.5} />上传中
     <span className="font-mono-tabular">{uploadPercent}%</span>
   </span>;
-  const cloudBadge = cloudOnly && <span title="打开时从云端下载" className="absolute right-2 bottom-2 inline-flex items-center gap-1 rounded-[5px] bg-[var(--ink-surface)] px-1.5 py-0.5 text-[10px] font-medium whitespace-nowrap text-[var(--ink-text-secondary)] shadow-xs">
-    <CloudDownload className="h-3 w-3" aria-hidden="true" strokeWidth={1.5} />云端
+  const countdown = trashed ? getTrashCountdown(doc.trashedAt!) : undefined;
+  const cloudState = doc.pinnedOffline || doc.syncState === 'pinned-offline' ? 'pinned-offline'
+    : doc.syncState === 'local-only' || (!syncEnabled && doc.syncState === 'unsynced') ? 'local-only'
+    : doc.syncState === 'cloud-only' || cloudOnly ? 'cloud-only' : doc.syncState;
+  const statePresentation = cloudState === 'local-only' ? { icon: HardDrive, label: '仅存本地' }
+    : cloudState === 'pinned-offline' ? { icon: Pin, label: '固定离线' }
+    : cloudState === 'cloud-only' ? { icon: CloudDownload, label: '仅留云端' }
+    : cloudState === 'synced' ? { icon: CloudCheck, label: '已同步' }
+    : cloudState === 'syncing' ? { icon: Upload, label: '同步中' }
+    : cloudState === 'error' ? { icon: AlertCircle, label: '同步失败' } : { icon: Cloud, label: '待同步' };
+  const StateIcon = countdown ? Clock : statePresentation.icon;
+  const cloudBadge = <span className={`lib-cloud-state-badge${countdown ? ' is-trash-countdown' : ''}${countdown?.urgent ? ' is-urgent' : ''}`}
+    data-sync-state={trashed ? undefined : cloudState} title={countdown?.label ?? statePresentation.label}>
+    <StateIcon size={11} aria-hidden="true" strokeWidth={1.5} />{countdown?.label ?? statePresentation.label}
   </span>;
   const syncBadge = syncEnabled && (doc.syncState === 'syncing'
     ? <span title="正在同步" className="flex h-5 w-5 items-center justify-center rounded-full bg-[var(--ink-surface)]/90 text-[var(--ink-text-secondary)] shadow-xs">
@@ -541,11 +659,11 @@ function DocumentCard({ doc, view, selecting, selected, syncEnabled, cloudOnly, 
   const frame = `ink-library-workspace-card ink-material-l1 lib-card group${view === 'list' ? ' is-list' : ''}${selected ? ' is-selected' : ''}`;
 
   if (view === 'list') {
-    return <LiquidSurface tier="surface" bucket="lg-refract-card" {...dropProps} draggable={!selecting} onDragStart={startDrag} onDragEnd={endDrag} className={frame}>
+    return <LiquidSurface tier="surface" bucket="lg-refract-card" {...dropProps} {...contextProps} draggable={!selecting} onDragStart={startDrag} onDragEnd={endDrag} className={frame}>
       {dropBadge}
       <button type="button" onClick={activate} aria-label={selecting ? `选择 ${doc.title}` : `打开 ${doc.title}`} aria-pressed={selecting ? selected : undefined}
         className="lib-card-open lib-cover-frame">
-        <DocumentCover doc={summary.cover} />{check}{cloudBadge}
+        <DocumentCover doc={summary.cover} />{check}
       </button>
       <button type="button" onClick={activate} className="min-w-0 flex-1 text-left" tabIndex={-1}>
         <div className="flex items-center gap-1.5">
@@ -563,12 +681,12 @@ function DocumentCard({ doc, view, selecting, selected, syncEnabled, cloudOnly, 
         className="lib-card-list-upload inline-flex shrink-0 flex-col gap-1 rounded-[7px] border border-[var(--ink-border)] px-1.5 py-1 text-[10.5px] leading-none text-[var(--ink-text-secondary)]">
         {uploadLabel}{uploadTrack}
       </span>}
-      {syncBadge}{attachAction}{favorite}
-      {!selecting && <CardMenu label={`文档操作 ${doc.title}`} items={items} />}
+      {cloudBadge}{syncBadge}{attachAction}{favorite}
+      {!selecting && <CardMenu label={`文档操作 ${doc.title}`} items={items} contextPoint={contextPoint} closeContext={closeContext} />}
     </LiquidSurface>;
   }
 
-  return <LiquidSurface tier="surface" bucket="lg-refract-card" {...dropProps} draggable={!selecting} onDragStart={startDrag} onDragEnd={endDrag} className={frame}>
+  return <LiquidSurface tier="surface" bucket="lg-refract-card" {...dropProps} {...contextProps} draggable={!selecting} onDragStart={startDrag} onDragEnd={endDrag} className={frame}>
     {dropBadge}
     <button type="button" onClick={activate} aria-label={selecting ? `选择 ${doc.title}` : `打开 ${doc.title}`} aria-pressed={selecting ? selected : undefined}
       className={`lib-card-open lib-cover-frame${trashed ? ' opacity-60' : ''}`}>
@@ -584,7 +702,7 @@ function DocumentCard({ doc, view, selecting, selected, syncEnabled, cloudOnly, 
           {doc.pinned && <Pin className="mr-1 inline h-3 w-3 -translate-y-px text-[var(--accent)]" aria-label="已固定" strokeWidth={1.5} />}{doc.title}
         </button>
         <div className="-mt-0.5 -mr-1 flex shrink-0 items-center">
-          {attachAction}{favorite}{!selecting && <CardMenu label={`文档操作 ${doc.title}`} items={items} />}</div>
+          {attachAction}{favorite}{!selecting && <CardMenu label={`文档操作 ${doc.title}`} items={items} contextPoint={contextPoint} closeContext={closeContext} />}</div>
       </div>
       <div className="mt-3">
         <div className="flex items-baseline justify-between gap-2 text-[11.5px] text-[var(--ink-text-muted)]">
@@ -615,21 +733,32 @@ function DocumentCard({ doc, view, selecting, selected, syncEnabled, cloudOnly, 
   </LiquidSurface>;
 }
 
-function SidebarNavButton({ icon: Icon, label, count, active, onClick, dot, depth = 0, drop, trailing, onContextMenu, onKeyDown }: {
+function SidebarNavButton({ icon: Icon, label, count, active, onClick, dot, depth = 0, drop, trailing, onContextMenu, onKeyDown, disclosure }: {
   icon: LucideIcon; label: string; count?: number; active: boolean; onClick(): void; dot?: string; depth?: number;
   drop?: ReturnType<FolderDropFactory>; trailing?: ReactNode;
+  disclosure?: { collapsed: boolean; hasChildren: boolean; toggle(): void };
   onContextMenu?: (event: MouseEvent<HTMLButtonElement>) => void;
   onKeyDown?: (event: ReactKeyboardEvent<HTMLButtonElement>) => void;
 }) {
   const dropping = drop?.['data-drop-active'];
-  return <div className="lib-nav-row">
+  return <div className={`lib-nav-row${disclosure ? ' is-folder' : ''}`}>
+    {disclosure && (disclosure.hasChildren ? <button type="button" className="lib-folder-chevron"
+      style={{ insetInlineStart: 8 + Math.min(depth, 6) * 12 }}
+      aria-expanded={!disclosure.collapsed} aria-label={`${disclosure.collapsed ? '展开' : '收起'} ${label}`}
+      onClick={(event) => { event.stopPropagation(); disclosure.toggle(); }}>
+      {disclosure.collapsed ? <ChevronRight size={12} strokeWidth={1.6} aria-hidden="true" />
+        : <ChevronDown size={12} strokeWidth={1.6} aria-hidden="true" />}
+    </button> : <span className="lib-folder-chevron-spacer" aria-hidden="true"
+      style={{ insetInlineStart: 8 + Math.min(depth, 6) * 12 }} />)}
     <button type="button" data-folder-context-trigger={onContextMenu ? '' : undefined}
       onClick={onClick} onContextMenu={onContextMenu} onKeyDown={onKeyDown}
       aria-current={active ? 'page' : undefined} {...drop}
-      style={depth ? { paddingInlineStart: 10 + Math.min(depth, 6) * 12 } : undefined} className="lib-nav-item">
-      <span className="flex min-w-0 items-center gap-2">
-        {dot ? <span className="lib-folder-dot" style={{ backgroundColor: dot }} aria-hidden="true" />
-          : <Icon className="h-3.5 w-3.5 shrink-0" strokeWidth={1.5} />}
+      style={disclosure ? { paddingInlineStart: 30 + Math.min(depth, 6) * 12 } : undefined} className="lib-nav-item">
+      <span className="lib-nav-label">
+        <span className="lib-nav-icon">
+          {dot ? <span className="lib-folder-dot" style={{ backgroundColor: dot }} aria-hidden="true" />
+            : <Icon className="h-3.5 w-3.5 shrink-0" strokeWidth={1.5} />}
+        </span>
         <span className="truncate">{label}</span>
       </span>
       {dropping ? <FolderInput className="h-3.5 w-3.5 shrink-0" aria-hidden="true" strokeWidth={1.5} /> :
@@ -712,11 +841,14 @@ type FolderDropFactory = (folderId: string | null, folderName: string) => {
   onDrop(event: DragEvent<HTMLButtonElement>): void;
 };
 export function LibraryView({ filter, onFilter, onOpen, onExport, onSync, onCancelSync, syncStatus, syncDiagnostic, syncProgress, onSettings, onCloudAuth, onAbout, onCommand,
-  onAttach, onAttachFiles, onAttachFolders, onImportFolders, onResetPdfMode }: {
+  onAttach, onAttachFiles, onAttachFolders, onImportFolders, onResetPdfMode, onJoinCollab, onOpenSharedWorkspace, isInitialCloudHydrating }: {
   filter: LibraryFilter; onFilter(filter: LibraryFilter): void; onOpen(): void;
   onResetPdfMode?(): void;
+  onJoinCollab?(): void;
+  onOpenSharedWorkspace?(workspaceId: string, serverUrl?: string, token?: string): void;
   onExport(docs: InkDocument[], folderName?: string): void; onSync(): void; syncStatus?: string;
   onCancelSync?(): void; syncDiagnostic?: string[]; syncProgress?: SyncProgressState;
+  isInitialCloudHydrating?: boolean;
   /** Attach a resource file to the given top-level workspace document. */
   onAttach?(workspaceId: string): void;
   onAttachFiles?(workspaceId: string, files: File[]): Promise<void>;
@@ -724,12 +856,97 @@ export function LibraryView({ filter, onFilter, onOpen, onExport, onSync, onCanc
   onImportFolders?: ImportFolders;
   onSettings?(): void; onCloudAuth(): void; onAbout?(): void; onCommand?(): void;
 }) {
+  const [welcomeDismissed, setWelcomeDismissed] = useState(() => {
+    try { return localStorage.getItem('folven-canvas-welcome-dismissed') === 'true'; }
+    catch { return false; }
+  });
+  const dismissWelcome = () => {
+    setWelcomeDismissed(true);
+    try { localStorage.setItem('folven-canvas-welcome-dismissed', 'true'); } catch { /* The welcome remains dismissed for this session. */ }
+  };
   const allDocuments = useInkStore((state) => state.documents);
   const summaries = useMemo(() => shelfSummaries(allDocuments), [allDocuments]);
   const documents = useMemo(() => allDocuments.filter((doc) => !doc.parentWorkspaceId), [allDocuments]);
   const folders = useInkStore((state) => state.folders);
   const recentIds = useInkStore((state) => state.recentIds);
+  const [collapsedFolders, setCollapsedFolders] = useState(readCollapsedFolders);
+  useEffect(() => {
+    try { localStorage.setItem(collapsedFoldersStorageKey, JSON.stringify([...collapsedFolders])); }
+    catch { /* Folder navigation also works without browser storage. */ }
+  }, [collapsedFolders]);
+  const activeFolderId = filter.kind === 'folder' ? filter.value : undefined;
+  useEffect(() => {
+    if (!activeFolderId) return;
+    const ancestors = folderAncestorIds(activeFolderId, folders);
+    setCollapsedFolders((before) => {
+      if (!ancestors.some((id) => before.has(id))) return before;
+      const next = new Set(before);
+      for (const id of ancestors) next.delete(id);
+      return next;
+    });
+  }, [activeFolderId, folders, collapsedFolders]);
+  const sidebarFolderRows = useMemo(() => folderRows(folders).filter(({ folder }) =>
+    !folderAncestorIds(folder.id, folders).some((id) => collapsedFolders.has(id))), [folders, collapsedFolders]);
+  const parentFolderIds = useMemo(() => new Set(folders.flatMap(({ parentId }) => parentId ? [parentId] : [])), [folders]);
+  const toggleFolder = (id: string) => setCollapsedFolders((before) => {
+    const next = new Set(before);
+    if (next.has(id)) next.delete(id); else next.add(id);
+    return next;
+  });
   const syncEnabled = useInkStore((state) => state.workspaceSettings.syncEnabled);
+  const syncMode = useInkStore((state) => state.workspaceSettings.syncMode);
+  const serverUrl = useInkStore((state) => state.workspaceSettings.serverUrl);
+  const authToken = useInkStore((state) => state.workspaceSettings.authToken);
+  const accountId = useInkStore((state) => state.workspaceSettings.accountId);
+  const [sharedItems, setSharedItems] = useState<SharedWorkspaceItem[]>([]);
+  const [sharedLoading, setSharedLoading] = useState(false);
+  const [detachedDrafts, setDetachedDrafts] = useState<DetachedPrivateDraft[]>([]);
+  const [draftExporting, setDraftExporting] = useState<string | null>(null);
+  const shareConfig = useMemo(() => ({ serverUrl, authToken: authToken || undefined }), [serverUrl, authToken]);
+  useEffect(() => {
+    if (filter.kind !== 'shared') return;
+    let active = true;
+    setSharedItems([]);
+    if (!syncEnabled || !serverUrl.trim() || navigator.onLine === false) { setSharedLoading(false); return; }
+    setSharedLoading(true);
+    void fetchSharedWithMeWorkspaces(shareConfig)
+      .then((items) => { if (active) setSharedItems(items); })
+      .catch(() => { if (active) setSharedItems([]); })
+      .finally(() => { if (active) setSharedLoading(false); });
+    return () => { active = false; };
+  }, [filter.kind, syncEnabled, serverUrl, authToken, accountId, shareConfig]);
+  useEffect(() => {
+    if (filter.kind !== 'shared') return;
+    let active = true;
+    setDetachedDrafts([]);
+    if (!syncEnabled || !serverUrl.trim() || navigator.onLine === false) return;
+    const controller = new AbortController();
+    void fetchDetachedPrivateDrafts(shareConfig, controller.signal)
+      .then(({ drafts }) => { if (active) setDetachedDrafts(drafts); })
+      .catch(() => { if (active) setDetachedDrafts([]); });
+    return () => { active = false; controller.abort(); };
+  }, [filter.kind, syncEnabled, serverUrl, authToken, accountId, shareConfig]);
+
+  async function downloadDetachedDraft(draft: DetachedPrivateDraft) {
+    if (draftExporting) return;
+    setDraftExporting(draft.id);
+    try {
+      const bundle = await exportDetachedPrivateDraft(shareConfig, draft.id);
+      const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = `${draft.workspace_title || 'private-draft'}-${draft.id.slice(0, 8)}.json`;
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 0);
+    } catch (reason) {
+      reportError(reason);
+    } finally {
+      setDraftExporting(null);
+    }
+  }
   const [cachedHashes, setCachedHashes] = useState<Set<string>>();
   useEffect(() => {
     if (!syncEnabled) return;
@@ -750,6 +967,11 @@ export function LibraryView({ filter, onFilter, onOpen, onExport, onSync, onCanc
   const [view, setView] = useState<'grid' | 'list'>('grid');
   const [sort, setSort] = useState<LibrarySort>('recent');
   const [query, setQuery] = useState('');
+  const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
+  const mobileSearch = useRef<HTMLInputElement>(null);
+  const mobileSearchId = useId();
+  useEffect(() => { if (mobileSearchOpen) mobileSearch.current?.focus(); }, [mobileSearchOpen]);
+  const mobileFolderImport = useRef<HTMLInputElement>(null);
   const [workspaceFilter, setWorkspaceFilter] = useState<WorkspaceFilter>('all');
   const [moveMenu, setMoveMenu] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -764,6 +986,8 @@ export function LibraryView({ filter, onFilter, onOpen, onExport, onSync, onCanc
   const [error, setError] = useState('');
   const reportError = (reason: unknown) => setError(reason instanceof Error ? reason.message : String(reason));
   const exitSelect = () => { setSelecting(false); setSelectedDocIds(new Set()); setMoveMenu(false); };
+  const toggleSelecting = () => selecting ? exitSelect() : setSelecting(true);
+  const changeWorkspaceFilter = (next: WorkspaceFilter) => { exitSelect(); setWorkspaceFilter(next); };
   const switchFilter = (value: LibraryFilter) => { exitSelect(); setSidebarOpen(false); onFilter(value); };
   const closeFolderContextMenu = useCallback(() => {
     folderContextMenuTrigger.current?.focus();
@@ -884,22 +1108,28 @@ export function LibraryView({ filter, onFilter, onOpen, onExport, onSync, onCanc
     springLensRef.current?.sync(true);
     const hasActiveRow = filter.kind !== 'tag' && (filter.kind !== 'folder' || Boolean(activeFolder));
     if (navLensRef.current) navLensRef.current.style.opacity = hasActiveRow ? '' : '0';
-  }, [filter, activeFolder, folders.length, tags.length]);
-  const visible = useMemo(() => {
-    const base = filter.kind === 'recent' ? recentDocuments(documents, recentIds) : sortDocuments(documents.filter((doc) => {
+  }, [filter, activeFolder, folders.length, tags.length, sidebarFolderRows]);
+  const inScope = useMemo(() => {
+    return filter.kind === 'recent' ? recentDocuments(documents, recentIds) : sortDocuments(documents.filter((doc) => {
       if (filter.kind === 'trash') return doc.trashedAt !== null;
       return doc.trashedAt === null && (filter.kind === 'all' || (filter.kind === 'starred' && doc.starred) ||
         (filter.kind === 'folder' && doc.folderId === filter.value) || (filter.kind === 'tag' && doc.tags.includes(filter.value)));
     }), sort);
+  }, [documents, filter, recentIds, sort]);
+  const visible = useMemo(() => {
     const needle = query.normalize('NFKC').toLowerCase().trim();
-    return base.filter((doc) => {
+    return inScope.filter((doc) => {
       if (needle && !`${doc.title} ${doc.tags.join(' ')} ${doc.kind}`.normalize('NFKC').toLowerCase().includes(needle)) return false;
       if (filter.kind === 'trash' || workspaceFilter === 'all') return true;
       return summaries.get(doc.id)?.category === workspaceFilter;
     });
-  }, [summaries, documents, filter, query, recentIds, sort, workspaceFilter]);
+  }, [summaries, inScope, filter.kind, query, workspaceFilter]);
   const chosen = visible.filter((doc) => selectedDocIds.has(doc.id));
   const folderDocuments = useMemo(() => collectFolderDocuments(activeFolder, folders, live), [activeFolder, folders, live]);
+  const totalInScope = activeFolder ? folderDocuments.length : inScope.length;
+  const filterNoMatch = totalInScope > 0 && visible.length === 0 && (workspaceFilter !== 'all' || query.trim().length > 0);
+  const activeWorkspaceFilterLabel = workspaceFilters.find(({ id }) => id === workspaceFilter)?.label;
+  const resetDocumentFilters = () => { changeWorkspaceFilter('all'); setQuery(''); };
   const folderSearch = query.normalize('NFKC').toLowerCase().trim();
   const childFolders = activeFolder ? folders.filter((folder) => folder.parentId === activeFolder.id
     && (!folderSearch || folder.name.normalize('NFKC').toLowerCase().includes(folderSearch)))
@@ -915,7 +1145,8 @@ export function LibraryView({ filter, onFilter, onOpen, onExport, onSync, onCanc
     ];
   };
   const title = filter.kind === 'folder' ? activeFolder?.name ?? '文件夹' : filter.kind === 'tag' ? `#${filter.value}` :
-    filter.kind === 'recent' ? '最近打开' : filter.kind === 'starred' ? '收藏' : filter.kind === 'trash' ? '回收站' : '全部文档';
+    filter.kind === 'recent' ? '最近打开' : filter.kind === 'starred' ? '收藏' : filter.kind === 'trash' ? '回收站' : filter.kind === 'shared' ? '与我共享' : '全部文档';
+  const sharedVisible = sharedItems.filter((item) => `${item.title} ${item.owner_name ?? ''}`.normalize('NFKC').toLowerCase().includes(query.normalize('NFKC').toLowerCase().trim()));
   const trashCount = documents.length - live.length;
   const toggle = (id: string) => setSelectedDocIds((before) => {
     const next = new Set(before);
@@ -924,6 +1155,16 @@ export function LibraryView({ filter, onFilter, onOpen, onExport, onSync, onCanc
   });
 
   const createWorkspace = () => void createStudyWorkspace('未命名工作区', activeFolder?.id).catch(reportError);
+  const welcomeLocale = resolveLibraryWelcomeLocale(document.documentElement.lang || navigator.language);
+  const welcome = libraryWelcomeCopy[welcomeLocale];
+  const welcomeState = resolveLibraryWelcomeState({ syncEnabled, syncMode, serverUrl, isInitialCloudHydrating,
+    syncStatus, officialServerUrl: suiteConfig.cloud?.defaultServerUrl, origin: window.location.origin });
+  const welcomeHydrating = welcomeState === 'hydrating';
+  const sidebarStatus = resolveLibrarySidebarStatus({ syncEnabled, syncMode, serverUrl, authToken, syncStatus, syncProgress,
+    officialServerUrl: suiteConfig.cloud?.defaultServerUrl, origin: window.location.origin }, welcomeLocale);
+  const showWelcome = filter.kind === 'all' && !query && !allDocuments.length && (!welcomeDismissed || welcomeHydrating);
+  const showWorkspaceFilters = filter.kind !== 'trash' && filter.kind !== 'shared';
+  const canImportFolders = filter.kind !== 'trash' && onImportFolders;
   const showContextActions = activeFolder || (filter.kind === 'trash' && visible.length > 0)
     || (filter.kind === 'recent' && visible.some((doc) => !doc.pinned));
 
@@ -931,10 +1172,7 @@ export function LibraryView({ filter, onFilter, onOpen, onExport, onSync, onCanc
     <LiquidSurface as="aside" tier="surface" bucket="lg-refract-sidebar" id="library-sidebar" aria-label="书架筛选"
       className={`lib-sidebar${sidebarOpen ? ' is-open' : ''}`}>
       <div className="lib-sidebar-brand">
-        <div className="flex items-center gap-2.5">
-          <InkMark />
-          <span className="font-display text-[15px] font-semibold tracking-tight">InkOS</span>
-        </div>
+        <div className="lib-brand-group"><AppSwitcher onSettings={onSettings} /><BetaBadge /></div>
         <div className="flex items-center gap-1.5">
           {onSettings && <GlassAction iconOnly bucket="lg-refract-pill-sm" aria-label="设置" title="设置" onClick={onSettings}>
             <Settings className="h-3.5 w-3.5" strokeWidth={1.5} />
@@ -956,6 +1194,7 @@ export function LibraryView({ filter, onFilter, onOpen, onExport, onSync, onCanc
           <SidebarNavButton icon={Clock} label="最近打开" active={filter.kind === 'recent'} onClick={() => switchFilter({ kind: 'recent' })} />
           <SidebarNavButton icon={Star} label="收藏" count={live.filter((doc) => doc.starred).length} active={filter.kind === 'starred'}
             onClick={() => switchFilter({ kind: 'starred' })} />
+          <SidebarNavButton icon={Users} label="与我共享" active={filter.kind === 'shared'} onClick={() => switchFilter({ kind: 'shared' })} />
         </nav>
         <div className="lib-nav-section">
           <div className="lib-nav-heading">
@@ -966,7 +1205,8 @@ export function LibraryView({ filter, onFilter, onOpen, onExport, onSync, onCanc
                 <FolderPlus className="h-3.5 w-3.5" strokeWidth={1.5} />
               </GlassAction>}
           </div>
-          {folderRows(folders).map(({ folder, depth }) => <SidebarNavButton key={folder.id} icon={FolderIcon} label={folder.name} depth={depth}
+          {sidebarFolderRows.map(({ folder, depth }) => <SidebarNavButton key={folder.id} icon={FolderIcon} label={folder.name} depth={depth}
+            disclosure={{ hasChildren: parentFolderIds.has(folder.id), collapsed: collapsedFolders.has(folder.id), toggle: () => toggleFolder(folder.id) }}
             dot={folderColor(folder.id)} count={live.filter((doc) => doc.folderId === folder.id).length}
             active={activeFolder?.id === folder.id} onClick={() => switchFilter({ kind: 'folder', value: folder.id })}
             onContextMenu={(event) => handleFolderContextMenu(event, folder)}
@@ -1001,6 +1241,19 @@ export function LibraryView({ filter, onFilter, onOpen, onExport, onSync, onCanc
             onClick={() => switchFilter({ kind: 'trash' })} />
         </div>
       </div>
+      {sidebarOpen && <div className="lib-mobile-drawer-utilities">
+        <AccountBadge onCloudAuth={onCloudAuth} onSettings={onSettings} onSync={onSync} syncStatus={syncStatus} />
+        <MarginControl />
+        <TransferStatusPill syncStatus={syncStatus} syncDiagnostic={syncDiagnostic} syncProgress={syncProgress}
+          onSync={onSync} onCancelSync={onCancelSync} />
+      </div>}
+      <button type="button" className="lib-sidebar-sync-card" data-sync-state={sidebarStatus.state}
+        onClick={openFolvenAccountSettings} aria-label={sidebarStatus.secondary ? `${sidebarStatus.primary} · ${sidebarStatus.secondary}` : sidebarStatus.primary}>
+        <Cloud size={15} strokeWidth={1.5} aria-hidden="true" />
+        <span className="lib-sidebar-sync-copy"><span>{sidebarStatus.primary}</span>
+          {sidebarStatus.secondary && <span className="lib-sidebar-sync-secondary">{sidebarStatus.secondary}</span>}</span>
+        {sidebarStatus.state === 'attention' && <span className="lib-sidebar-sync-attention" aria-hidden="true" />}
+      </button>
       <div className="lib-sidebar-footer">
         <GlassAction bucket="lg-refract-pill-sm" onClick={() => setTheme({ mode: themeMode === 'dark' ? 'light' : 'dark' })}>
           {themeMode === 'dark' ? <Sun className="h-3.5 w-3.5 shrink-0" strokeWidth={1.5} /> : <Moon className="h-3.5 w-3.5 shrink-0" strokeWidth={1.5} />}
@@ -1022,14 +1275,47 @@ export function LibraryView({ filter, onFilter, onOpen, onExport, onSync, onCanc
       event.stopPropagation();
       void onImportFolders(extractFolderDrop(captured)).catch(reportError);
     }}>
+      <div className="lib-mobile-header">
+        <header className="lib-mobile-topbar">
+          <WindowDragRegion />
+          <div className="lib-mobile-topbar-start">
+            <button className="lib-mobile-icon" type="button" aria-label="打开侧栏" aria-controls="library-sidebar"
+              aria-expanded={sidebarOpen} onClick={() => setSidebarOpen(true)}>
+              <Menu size={20} strokeWidth={1.6} aria-hidden="true" />
+            </button>
+            <div className="lib-brand-group fv-mobile-suite"><AppSwitcher onSettings={onSettings} /><BetaBadge /></div>
+          </div>
+          <div className="lib-mobile-topbar-end">
+            <button className="lib-mobile-icon" type="button" aria-label="搜索" aria-controls={mobileSearchId}
+              aria-expanded={mobileSearchOpen} onClick={() => {
+                if (mobileSearchOpen) setQuery('');
+                setMobileSearchOpen(!mobileSearchOpen);
+              }}>
+              <Search size={19} strokeWidth={1.7} aria-hidden="true" />
+            </button>
+            <button className="lib-mobile-create" type="button" onClick={createWorkspace}>
+              <Plus size={14} strokeWidth={1.8} aria-hidden="true" />新建
+            </button>
+          </div>
+          <WindowControls />
+        </header>
+        <div className="lib-mobile-search" id={mobileSearchId} data-open={mobileSearchOpen} inert={!mobileSearchOpen}
+          aria-hidden={!mobileSearchOpen}>
+          <div className="lib-mobile-search-inner">
+            <div className="lib-mobile-search-bar">
+              <Search size={16} strokeWidth={1.5} aria-hidden="true" />
+              <input ref={mobileSearch} type="search" value={query} onChange={(event) => setQuery(event.currentTarget.value)}
+                aria-label="筛选书架" placeholder="筛选书架…" />
+              <button className="lib-mobile-icon" type="button" aria-label="清除搜索" disabled={!query}
+                onClick={() => { setQuery(''); mobileSearch.current?.focus(); }}><X size={15} strokeWidth={1.7} aria-hidden="true" /></button>
+              {onCommand && <button type="button" className="lib-mobile-global-search" onClick={onCommand}>全局搜索</button>}
+            </div>
+          </div>
+        </div>
+      </div>
       <header className="lib-floating-topbar">
+        <WindowDragRegion />
         <LiquidSurface tier="control" bucket="lg-refract-pill-lg" className="lib-search-pill">
-          <span className="lib-mobile-only">
-            <GlassAction iconOnly aria-label="打开侧栏" title="打开侧栏" aria-controls="library-sidebar" aria-expanded={sidebarOpen}
-              onClick={() => setSidebarOpen(true)}>
-              <List className="h-4 w-4" strokeWidth={1.5} />
-            </GlassAction>
-          </span>
           <Search className="lib-search-icon h-3.5 w-3.5 shrink-0" strokeWidth={1.5} aria-hidden="true" />
           <input type="search" value={query} onChange={(event) => setQuery(event.currentTarget.value)}
             aria-label="筛选书架" placeholder="筛选书架…" />
@@ -1041,6 +1327,9 @@ export function LibraryView({ filter, onFilter, onOpen, onExport, onSync, onCanc
         </LiquidSurface>
         <div className="lib-topbar-actions">
           <div className="lib-primary-actions">
+            {onJoinCollab && <GlassAction size="md" onClick={onJoinCollab} aria-label="加入协作 / 打开链接" title="加入协作 / 打开链接">
+              <Users size={14} strokeWidth={1.5} />加入协作
+            </GlassAction>}
             {onResetPdfMode && <GlassAction size="md" iconOnly onClick={onResetPdfMode}
               aria-label="重置 PDF 打开方式" title="重置 PDF 打开方式">
               <RotateCcw size={14} strokeWidth={1.5} />
@@ -1048,22 +1337,22 @@ export function LibraryView({ filter, onFilter, onOpen, onExport, onSync, onCanc
             <GlassAction size="md" bucket="lg-refract-pill-sm" onClick={onOpen} title="导入 PDF、PPTX、DOCX 或 .inkos 备份">
               <FilePlus2 className="h-3.5 w-3.5 shrink-0" strokeWidth={1.5} />导入资料
             </GlassAction>
-            {filter.kind !== 'trash' && onImportFolders && <FolderImportPicker className={secondaryButtonClass} onImport={onImportFolders} />}
+            {canImportFolders && <FolderImportPicker className={secondaryButtonClass} onImport={canImportFolders} />}
             <LiquidPillButton variant="prominent" size="md" className="lib-create-workspace" onClick={createWorkspace}>
               <Plus className="h-3.5 w-3.5 shrink-0" strokeWidth={1.5} />新建工作区
             </LiquidPillButton>
-            <GlassAction size="md" bucket="lg-refract-pill-sm" active={selecting} onClick={() => selecting ? exitSelect() : setSelecting(true)}>
+            <GlassAction size="md" bucket="lg-refract-pill-sm" active={selecting} onClick={toggleSelecting}>
               <CheckSquare className="h-3.5 w-3.5 shrink-0" strokeWidth={1.5} />{selecting ? '完成' : '选择'}
             </GlassAction>
           </div>
           <LiquidSurface tier="control" bucket="lg-refract-pill-sm" className="lib-utility-capsule">
             <MarginControl />
-            <AppSwitcher align="end" />
             <AccountBadge onCloudAuth={onCloudAuth} onSettings={onSettings} onSync={onSync} syncStatus={syncStatus} />
             <TransferStatusPill syncStatus={syncStatus} syncDiagnostic={syncDiagnostic} syncProgress={syncProgress}
               onSync={onSync} onCancelSync={onCancelSync} />
           </LiquidSurface>
         </div>
+        <WindowControls />
       </header>
       <div className="lib-fullbleed-scroll">
         <div className="lib-ambient-ribbon">
@@ -1071,27 +1360,57 @@ export function LibraryView({ filter, onFilter, onOpen, onExport, onSync, onCanc
             <div className="lib-filter-bar">
               <div className="lib-heading">
                 <h1>{title}</h1>
-                <span className="lib-heading-count font-mono-tabular">{visible.length + childFolders.length} 项</span>
+                <span className="lib-heading-count font-mono-tabular">{filter.kind === 'shared' ? sharedVisible.length : visible.length + childFolders.length} 项</span>
               </div>
+              <Popover label="更多操作" align="end" className="lib-mobile-more" triggerClassName="lib-mobile-icon"
+                triggerTestId="mobile-library-more-btn" closeOnSelect trigger={<MoreHorizontal size={20} strokeWidth={1.7} aria-hidden="true" />}>
+                <button type="button" data-menu-item onClick={onOpen}><FilePlus2 size={15} aria-hidden="true" />导入资料</button>
+                {canImportFolders && <button type="button" data-menu-item onClick={() => mobileFolderImport.current?.click()}>
+                  <FolderInput size={15} aria-hidden="true" />导入文件夹
+                </button>}
+                {onJoinCollab && <button type="button" data-menu-item onClick={onJoinCollab}>
+                  <Users size={15} aria-hidden="true" />加入协作
+                </button>}
+                {onResetPdfMode && <button type="button" data-menu-item onClick={onResetPdfMode}>
+                  <RotateCcw size={15} aria-hidden="true" />重置 PDF 打开方式
+                </button>}
+                <button type="button" data-menu-item aria-pressed={selecting} onClick={toggleSelecting}>
+                  <CheckSquare size={15} aria-hidden="true" />{selecting ? '完成多选' : '多选'}
+                </button>
+                <div className="lib-mobile-more-section" role="group" aria-label="排序">
+                  <div className="lib-mobile-more-label">排序</div>
+                  {sortOptions.map(({ value, label }) => <button key={value} type="button" data-menu-item aria-pressed={sort === value}
+                    disabled={filter.kind === 'recent'} onClick={() => setSort(value)}>
+                    {label}{sort === value && <Check className="lib-mobile-more-check" size={15} aria-hidden="true" />}
+                  </button>)}
+                </div>
+                <div className="lib-mobile-more-section" role="group" aria-label="视图">
+                  <div className="lib-mobile-more-label">视图</div>
+                  <div className="lib-mobile-more-views">
+                    {viewOptions.map(({ value, label, icon: Icon }) => <button key={value} type="button" data-menu-item
+                      aria-pressed={view === value} onClick={() => setView(value)}>
+                      <Icon size={14} aria-hidden="true" />{label}
+                      {view === value && <Check className="lib-mobile-more-check" size={14} aria-hidden="true" />}
+                    </button>)}
+                  </div>
+                </div>
+              </Popover>
+              {canImportFolders && <FolderImportInput input={mobileFolderImport} onImport={canImportFolders} />}
               <div className="lib-filter-controls">
-                {filter.kind !== 'trash' && <LiquidSegmented compact ariaLabel="专题类型" className="ink-library-workspace-filter"
-                  value={workspaceFilter} onChange={(next) => { exitSelect(); setWorkspaceFilter(next); }}
+                {showWorkspaceFilters && <LiquidSegmented compact ariaLabel="专题类型" className="ink-library-workspace-filter"
+                  value={workspaceFilter} onChange={changeWorkspaceFilter}
                   options={workspaceFilters.map(({ id, label }) => ({ value: id, label }))} />}
                 <LiquidSelect<LibrarySort> size="sm" align="end" className="lib-sort-select" ariaLabel="排序"
-                  value={sort} onChange={setSort} disabled={filter.kind === 'recent'} options={[
-                    { value: 'recent', label: '最近打开' }, { value: 'updated', label: '最近修改' },
-                    { value: 'created', label: '创建时间' }, { value: 'title', label: '名称' },
-                  ]} />
-                <LiquidSegmented compact ariaLabel="视图" value={view} onChange={setView} options={[
-                  { value: 'grid', ariaLabel: '网格视图', title: '网格视图', label: <span className="inline-flex items-center gap-1">
-                    <LayoutGrid className="h-3.5 w-3.5" strokeWidth={1.5} /><span>网格</span>
-                  </span> },
-                  { value: 'list', ariaLabel: '列表视图', title: '列表视图', label: <span className="inline-flex items-center gap-1">
-                    <List className="h-3.5 w-3.5" strokeWidth={1.5} /><span>列表</span>
-                  </span> },
-                ]} />
+                  value={sort} onChange={setSort} disabled={filter.kind === 'recent'} options={sortOptions} />
+                <LiquidSegmented compact ariaLabel="视图" value={view} onChange={setView}
+                  options={viewOptions.map(({ value, label, icon: Icon }) => ({ value, ariaLabel: `${label}视图`, title: `${label}视图`,
+                    label: <span className="inline-flex items-center gap-1"><Icon size={14} strokeWidth={1.5} /><span>{label}</span></span> }))} />
               </div>
             </div>
+            {showWorkspaceFilters && <div className="lib-mobile-filters" role="group" aria-label="专题类型">
+              {workspaceFilters.map(({ id, label }) => <button key={id} type="button" aria-pressed={workspaceFilter === id}
+                onClick={() => changeWorkspaceFilter(id)}>{label}</button>)}
+            </div>}
             {showContextActions && <div className="lib-context-actions">
               {activeFolder && <>
                 <span className="mr-1 flex items-center gap-1.5 text-[11.5px] text-[var(--ink-text-muted)]">
@@ -1112,7 +1431,7 @@ export function LibraryView({ filter, onFilter, onOpen, onExport, onSync, onCanc
               </>}
               {filter.kind === 'trash' && visible.length > 0 && <>
                 <span className="mr-1 text-[11.5px] text-[var(--ink-text-muted)]">回收站中的文档可随时还原</span>
-                <GlassAction variant="danger" onClick={() => setEdit({ kind: 'delete', ids: visible.map((doc) => doc.id) })}>
+                <GlassAction variant="danger" onClick={() => setEdit({ kind: 'delete', ids: documents.filter((doc) => doc.trashedAt !== null).map((doc) => doc.id), all: true })}>
                   <Trash2 className="h-3.5 w-3.5" strokeWidth={1.5} />清空回收站
                 </GlassAction>
               </>}
@@ -1124,7 +1443,65 @@ export function LibraryView({ filter, onFilter, onOpen, onExport, onSync, onCanc
               <span>{error}</span>
               <GlassAction iconOnly aria-label="关闭" onClick={() => setError('')}><X className="h-3 w-3" strokeWidth={1.5} /></GlassAction>
             </div>}
-            {visible.length === 0 && childFolders.length === 0 ? <div className="lib-empty">
+            {showWelcome && <section className={`lib-empty fv-welcome${welcomeHydrating ? ' is-hydrating' : ''}`}
+              aria-label={welcome.label} lang={welcomeLocale} data-welcome-state={welcomeState} role={welcomeHydrating ? 'status' : undefined}>
+              {welcomeHydrating ? <>
+                <span className="fv-welcome-spinner" aria-hidden="true" />
+                <p className="fv-welcome-copy">{welcome.hydrating}</p>
+              </> : <>
+                <button type="button" className="fv-welcome-dismiss" aria-label={welcome.dismiss} title={welcome.dismiss} onClick={dismissWelcome}><X size={16} strokeWidth={1.5} /></button>
+                <img src="/icons/folven-canvas-ceramic.svg" width={52} height={52} alt="" className="fv-welcome-mark" />
+                <p className="fv-welcome-copy">{welcome[welcomeState]}</p>
+                <div className="fv-welcome-actions">
+                  <button type="button" className="fv-welcome-primary" onClick={createWorkspace}><Plus size={15} strokeWidth={1.5} />{welcome.create}</button>
+                  <button type="button" className="fv-welcome-secondary" onClick={onOpen}><FilePlus2 size={15} strokeWidth={1.5} />{welcome.import}</button>
+                </div>
+                {welcomeState === 'local' && <div className="fv-welcome-discovery">
+                  <span>{welcome.discovery}</span><button type="button" onClick={openFolvenAccountSettings}>{welcome.discoveryAction}</button>
+                </div>}
+              </>}
+            </section>}
+            {filter.kind === 'shared' && !sharedLoading && detachedDrafts.length > 0 && <section className="lib-detached-drafts-banner" aria-label="已脱离的私有草稿">
+              <div className="lib-detached-drafts-heading"><div><strong>已脱离的私有草稿</strong><span>{detachedDrafts.length} 项 · 仅你可见</span></div>
+                <span className="lib-detached-drafts-count">{detachedDrafts.length}</span></div>
+              <ul>{detachedDrafts.map((draft) => {
+                const days = Math.max(1, Math.ceil((draft.expires_at * 1000 - Date.now()) / 86_400_000));
+                return <li key={draft.id}>
+                  <div><strong>{draft.workspace_title}</strong><span>剩余 {days} 天过期 · {draft.layer_count} 个图层 · {draft.stroke_count} 笔</span></div>
+                  <GlassAction size="sm" disabled={draftExporting !== null} onClick={() => void downloadDetachedDraft(draft)}>
+                    <Download size={13} aria-hidden="true" />{draftExporting === draft.id ? '正在导出…' : '导出私有草稿'}
+                  </GlassAction>
+                </li>;
+              })}</ul>
+            </section>}
+            {filter.kind === 'shared' ? sharedLoading ? <div className="lib-empty" role="status">正在载入共享工作区…</div>
+              : sharedVisible.length ? <div className={`lib-grid lib-shared-grid${view === 'list' ? ' is-list' : ''}`}>
+                {sharedVisible.map((item) => <LiquidSurface key={item.workspace_id} tier="surface" bucket="lg-refract-card" className={`lib-shared-card${view === 'list' ? ' is-list' : ''}`}>
+                  <button type="button" onClick={() => onOpenSharedWorkspace?.(item.workspace_id, serverUrl, item.token)} aria-label={`打开共享工作区 ${item.title}`}>
+                    <span className="lib-shared-owner-avatar">{item.owner_avatar_url ? <img src={item.owner_avatar_url} alt="" /> : (item.owner_name ?? '共享').slice(0, 1)}</span>
+                    <span className="lib-shared-copy"><strong>{item.title}</strong><span>{item.owner_name ?? '协作者'} · {formatRelative(item.updated_at ?? 0)}</span></span>
+                    <span className="lib-shared-permission">{item.role === 'editor' ? '可编辑' : '仅查看'}</span>
+                    <span className="lib-shared-indicators">
+                      <span>{item.allow_fork_export ? '允许另存与导出' : '房主已关闭另存与导出'}</span>
+                      <span>{item.protect_owner_layer ? '原稿已保护' : '公共协作图层'}</span>
+                    </span>
+                    <ArrowRight size={14} aria-hidden="true" />
+                  </button>
+                </LiquidSurface>)}
+              </div> : <div className="lib-empty"><div className="lib-empty-mark"><Users size={20} strokeWidth={1.5} /></div>
+                <p className="m-0 text-[14px] font-medium">{query ? '没有匹配的共享工作区' : '暂无与我共享的工作区'}</p>
+                <p className="mt-1 text-[12.5px] text-[var(--ink-text-muted)]">{syncEnabled && serverUrl && navigator.onLine !== false ? '接受协作邀请后，工作区会显示在这里。' : '连接账号后查看共享工作区，也可粘贴链接加入。'}</p>
+                {onJoinCollab && <GlassAction size="md" onClick={onJoinCollab} aria-label="加入协作 / 打开链接"><Users size={14} />加入协作 / 打开链接</GlassAction>}
+              </div>
+              : filterNoMatch ? <div className="lib-empty lib-filter-empty" role="status" data-testid="library-filter-no-match">
+                <div className="lib-empty-mark" aria-hidden="true"><Search size={20} strokeWidth={1.5} /></div>
+                <p className="m-0 text-[14px] font-medium">{workspaceFilter !== 'all' && !query.trim()
+                  ? `当前筛选「${activeWorkspaceFilterLabel}」下没有匹配文档` : '当前筛选条件下没有匹配文档'}</p>
+                <p className="mt-1 text-[12.5px] text-[var(--ink-text-muted)]">{activeFolder
+                  ? `该文件夹内共有 ${totalInScope} 份文档` : `${['recent', 'starred', 'tag', 'trash'].includes(filter.kind) ? '当前视图内' : '书架中'}共有 ${totalInScope} 份文档`}</p>
+                <LiquidPillButton variant="prominent" size="md" onClick={resetDocumentFilters}>查看全部文档</LiquidPillButton>
+              </div> : visible.length === 0 && childFolders.length === 0 ? showWelcome ? null : <div className="lib-empty">
+
               <div className="lib-empty-mark" aria-hidden="true">
                 {filter.kind === 'trash' ? <Trash2 className="h-5 w-5" strokeWidth={1.5} /> : <BookOpen className="h-5 w-5" strokeWidth={1.5} />}
               </div>
@@ -1235,10 +1612,10 @@ function MoveTarget({ color, label, onClick }: { color: string; label: string; o
   </GlassAction>;
 }
 
-/** Official InkOS brand mark matching the shared quota charcoal squircle suite icon. */
+/** Ceramic application mark shared by shell entry points. */
 export function InkMark({ size = 24 }: { size?: number }) {
   return <img
-    src="/icons/inkos-192.png"
+    src="/icons/folven-canvas-ceramic.svg"
     alt=""
     width={size}
     height={size}

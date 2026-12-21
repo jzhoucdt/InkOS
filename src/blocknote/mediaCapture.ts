@@ -1,9 +1,10 @@
 import { imageBlob } from '../image/ImageWorkspace';
 import { listPdfPages, VIRTUAL_PDF_PAGE_SIZE } from '../pdf/pdfPageOrder';
+import { getGuestShareAuthHeaders, useCollabStore } from '../store/collabStore';
 import { renderSpatialAnchorPreview } from '../store/spatialLinkPreview';
 import { useInkStore } from '../store/useInkStore';
 import type { InkDocument, PdfClipCard, SpatialAnchor, WorkspaceResource } from '../types/ink';
-import { createVideoRangeSource } from '../video/videoRangeSource';
+import { createExternalVideoRangeSource, createVideoRangeSource } from '../video/videoRangeSource';
 import { playbackConfig } from '../video/VideoWorkspace';
 import type { MediaRef } from './blockModel';
 import { toBBox, toBounds } from './canvasPreview';
@@ -43,10 +44,12 @@ function waitForFrame(video: HTMLVideoElement, event: 'loadeddata' | 'seeked') {
 }
 
 async function videoReference(resource: WorkspaceResource, position?: number): Promise<MediaRef> {
-  const player = Array.from(document.querySelectorAll<HTMLVideoElement>('[data-video-resource] video'))
+  const player = Array.from(document.querySelectorAll<HTMLVideoElement>('[data-video-resource] video:not([aria-hidden="true"])'))
     .find((video) => video.closest<HTMLElement>('[data-video-resource]')?.dataset.videoResource === resource.id);
   const timestampSec = position ?? player?.currentTime ?? 0;
   const ref: MediaRef = { kind: 'video', title: resource.label, resourceId: resource.id, timestampSec };
+  const externalSource = resource.externalSource;
+  if (externalSource && (useCollabStore.getState().mode === 'guest' || getGuestShareAuthHeaders())) return ref;
   if (player && timestampSec === player.currentTime) return { ...ref, snapshot: snapshot(player) };
   // Use a separate decoder so a requested timestamp never moves the playing video.
   const video = document.createElement('video');
@@ -54,12 +57,18 @@ async function videoReference(resource: WorkspaceResource, position?: number): P
   video.muted = true;
   video.playsInline = true;
   let url = '';
-  const source = createVideoRangeSource(resource.blobId ?? '', playbackConfig(), (next) => { url = next; }, resource.mimeType);
+  const setUrl = (next: string) => { url = next; };
+  const source = externalSource
+    ? createExternalVideoRangeSource(externalSource, setUrl)
+    : createVideoRangeSource(resource.blobId ?? '', playbackConfig(), setUrl, resource.mimeType);
   try {
     await source.ready;
     const ready = waitForFrame(video, 'loadeddata');
     video.src = url;
-    await ready;
+    if (externalSource) {
+      // Use the time reference if the server doesn't permit CORS frame access.
+      if (!await ready.then(() => true, () => false)) return ref;
+    } else await ready;
     if (timestampSec > video.duration) throw new Error('时间超出视频长度');
     if (timestampSec > 0) {
       const seek = waitForFrame(video, 'seeked');

@@ -2,8 +2,14 @@
 
 import json
 import time
+from hashlib import sha256
 from uuid import uuid4
 
+from ..collab_canvas import (
+    CanvasPrivacy, CanvasRuleError, canvas_privacy, collaborator_layer, document_layers, layer_id, layer_owner,
+    merge_document_layers, owner_layer,
+)
+from ..cloud_storage_db import blob_references
 from ..db import SHARE_ANNOTATIONS, SNAPSHOT_COLLECTION, Database, wire_operation
 from ..transcription import normalize_operation_transcription
 from .acl_service import AclService, PermissionDeniedError, UserIdentity
@@ -64,10 +70,22 @@ class SyncService(WorkspaceOperations):
         if actor.via == "mcp" and not actor.scopes.intersection({"write", "admin", "write_any_layer"}):
             raise PermissionDeniedError("Read-only MCP token")
         if actor.token_hash:
+            if actor.delegated_from == "__service__" and actor.token_hash.startswith("service:"):
+                return
             session = self.db.get_mcp_session(actor.token_hash, run=run)
-            if (not session or session["revoked_at"] is not None or session["scope"] != actor.scope
-                    or session["user_id"] != actor.user_id or session["workspace_id"] != actor.workspace_id
+            if (not session or session["revoked_at"] is not None
                     or (session["expires_at"] is not None and session["expires_at"] <= time.time())):
+                raise PermissionDeniedError("MCP session expired or changed")
+            if actor.delegated_from is not None:
+                session_scopes = frozenset(session["scope"].replace(",", " ").split())
+                if "write" in session_scopes or "admin" in session_scopes:
+                    session_scopes = session_scopes | {"read"}
+                if (session["user_id"] != actor.delegated_from
+                        or session["workspace_id"] is not None
+                        or not actor.scopes <= session_scopes):
+                    raise PermissionDeniedError("MCP session expired or changed")
+            elif (session["scope"] != actor.scope
+                    or session["user_id"] != actor.user_id or session["workspace_id"] != actor.workspace_id):
                 raise PermissionDeniedError("MCP session expired or changed")
 
     def _authorize_target(self, run, actor, op):
@@ -130,28 +148,162 @@ class SyncService(WorkspaceOperations):
     def apply_operation(self, op, actor: UserIdentity):
         return self.apply_batch([op], actor)[0]
 
+    def _check_attachment_access(self, run, workspace, owner, actor, value):
+        references = blob_references(value)
+        if not references:
+            return
+        digests, args = self.db._ids(references)
+        owned = {row["sha256"] for row in run(f"SELECT sha256 FROM blob_owners WHERE owner = ? AND sha256 IN ({digests})",
+                                               (actor, args))}
+        if owned == references:
+            return
+        documents = self.db.read_workspace_documents(run, owner, workspace, postgres=self.db.postgres)
+        privacy = canvas_privacy(self.db, run, owner, workspace, documents=documents)
+        visible = privacy.filter_snapshot({"documents": documents}, actor)
+        owned.update(blob_references(visible))
+        winners = self.db.read_share_annotation_winners(run, owner, [doc["id"] for doc in documents],
+                                                        workspace_id=workspace, blobs_only=True)
+        for existing in winners.values():
+            if existing["action"] == "put" and (filtered := privacy.filter_op(existing, actor)) is not None:
+                owned.update(blob_references(filtered.get("value")))
+        if not owned.issuperset(references):
+            raise CanvasRuleError("BLOB_SCOPE_FORBIDDEN", "Attachment is outside the visible workspace")
+
     def apply_batch(self, ops, actor: UserIdentity, *, publish=True, validate=None, share_id=None,
-                    pending_publications=None, _plan=None):
+                    pending_publications=None, _plan=None, room_share=None):
         operations = []
         for op in ops:
             raw = op.model_dump(exclude_unset=True) if hasattr(op, "model_dump") else op
-            operations.append(normalize_operation_transcription(wire_operation(raw)))
+            cleaned = wire_operation(raw)
+            cleaned.pop("privateOwnerUserId", None)
+            if cleaned["collection"] in SHARE_ANNOTATIONS and isinstance(cleaned.get("value"), dict):
+                cleaned["value"] = {key: item for key, item in cleaned["value"].items()
+                                    if key not in {"authorUserId", "authorName", "privateOwnerUserId"}}
+            operations.append(normalize_operation_transcription(cleaned))
         batch_id = "b_" + uuid4().hex
-        owner = actor.user_id
+        room_owner = room_share["owner"] if room_share else None
+        legacy_room = room_share is not None and room_share.get("link_access") is None
+        storage_owner = room_owner if legacy_room else actor.user_id
+        owner = storage_owner
         initial_versions = {}
+        contexts = {}
+        policy_cache = {}
+        names = {}
+        inserted_layers = set()
+
+        def context(run, op):
+            key = op["collection"], op["entityId"] if op["collection"] in {"documents", "workspaces", "folders"} else op["documentId"]
+            if key not in contexts:
+                _, _, workspace = resolve_target(self.db, run, op)
+                if room_share and not legacy_room:
+                    workspace = room_share["workspace_id"]
+                elif workspace is None and op["collection"] in SHARE_ANNOTATIONS + ("documents",):
+                    physical_owner = room_owner or actor.user_id
+                    row = run("SELECT payload FROM metadata WHERE owner = ? AND kind = 'documents' AND id = ?",
+                              (physical_owner, op["documentId"])).fetchone()
+                    candidate = json.loads(row["payload"]).get("parentWorkspaceId") if row else None
+                    # Governance can be enabled on legacy documents before the ACL tree is populated.
+                    candidate = candidate or op["documentId"]
+                    if self.db.current_workspace_share(physical_owner, candidate, run=run):
+                        workspace = candidate
+                canvas_owner = self.db.workspace_owner(run, workspace, room_owner or actor.user_id) if workspace else (
+                    room_owner or actor.user_id
+                )
+                policy_key = canvas_owner, workspace
+                if policy_key not in policy_cache:
+                    policy_cache[policy_key] = self.db.current_workspace_share(canvas_owner, workspace, run=run) if workspace else None
+                contexts[key] = workspace, canvas_owner, policy_cache[policy_key]
+            return contexts[key]
+
+        def document_at(run, owner, document_id, workspace):
+            existing = self.db.entity_history(run, owner, "documents", document_id, workspace, document_id=document_id)
+            if existing:
+                head = json.loads(existing["payload"])
+                return head.get("value"), head["timestamp"]
+            row = run("SELECT payload FROM metadata WHERE owner = ? AND kind = 'documents' AND id = ?",
+                      (owner, document_id)).fetchone()
+            return (json.loads(row["payload"]) if row else None), 0
+
+        def author_name(run, workspace):
+            if workspace not in names:
+                profile = self.db.collaboration_profile(run, actor.user_id)
+                name = actor.author_name or (profile and profile["display_name"])
+                if not name:
+                    row = run("SELECT username FROM accounts WHERE id = ?", (actor.user_id,)).fetchone()
+                    name = row["username"] if row else actor.user_id
+                names[workspace] = name
+            return names[workspace]
+
+        def bind_child(run, op):
+            if room_share or op["collection"] != "documents" or op["action"] != "put":
+                return
+            key = op["entityId"]
+            parent_id = op["value"].get("parentWorkspaceId")
+            if not isinstance(parent_id, str) or parent_id == key:
+                return
+            parent = self.db.get_acl_node("workspace", parent_id, run=run)
+            if parent is None:
+                return
+            _, _, workspace = resolve_target(self.db, run, op)
+            if workspace == parent_id:
+                return
+            if workspace is not None:
+                raise CanvasRuleError("WORKSPACE_SCOPE_FORBIDDEN", "A document cannot move between workspaces")
+            actual_owner = self.db.workspace_owner(run, parent_id, None)
+            if actor.user_id != actual_owner:
+                raise CanvasRuleError("WORKSPACE_SCOPE_FORBIDDEN", "Only the workspace owner can attach new documents")
+            self.db.upsert_acl_node("document", key, parent["id"], run=run)
+            contexts.clear()
+
+        def plan(run):
+            requested = _plan(run) if _plan else operations[:]
+            operations.clear()
+            planned = []
+            shadow = {}
+            for op in requested:
+                if op["collection"] == "documents" and op["action"] == "put":
+                    shadow[op["entityId"]] = op["value"], op["timestamp"]
+                elif op["collection"] in SHARE_ANNOTATIONS and op["action"] == "put":
+                    workspace, canvas_owner, policy = context(run, op)
+                    if policy and policy.get("protect_owner_layer") and actor.user_id != canvas_owner:
+                        doc_id = op["documentId"]
+                        if doc_id not in shadow:
+                            shadow[doc_id] = document_at(run, canvas_owner, doc_id, workspace)
+                        document, timestamp = shadow[doc_id]
+                        layers = document_layers(document)
+                        target = layer_id(op["value"]) or layer_id(op)
+                        key = f"collab:{actor.user_id}"
+                        requires_layer = target == key or owner_layer(layers, target, canvas_owner)
+                        if document and requires_layer and all(layer["id"] != key for layer in layers):
+                            new_document = {**document, "layers": [*layers, collaborator_layer(actor.user_id, author_name(run, workspace))]}
+                            timestamp = max(timestamp + 1, op["timestamp"])
+                            op_id = "collab-layer:" + sha256(f"{actor.user_id}\0{doc_id}\0{op['opId']}".encode()).hexdigest()
+                            planned.append({"opId": op_id, "documentId": doc_id, "entityId": doc_id,
+                                            "collection": "documents", "action": "put", "value": new_document,
+                                            "timestamp": timestamp})
+                            inserted_layers.add(op_id)
+                            shadow[doc_id] = new_document, timestamp
+                planned.append(op)
+            return planned
 
         def prepare(run, op):
             nonlocal owner
             self.assert_mcp_session(run, actor)
-            workspace = self._authorize_target(run, actor, op)
-            if workspace and actor.via == "mcp":
-                owner = self.db.workspace_owner(run, workspace, actor.user_id)
-            old = self.db.entity_history(run, actor.user_id, op["collection"], op["entityId"], workspace,
+            bind_child(run, op)
+            workspace, canvas_owner, policy = context(run, op)
+            if not room_share:
+                self._authorize_target(run, actor, op)
+            if workspace or room_share:
+                owner = canvas_owner
+            old = self.db.entity_history(run, canvas_owner, op["collection"], op["entityId"], workspace,
                                          document_id=op["documentId"])
             previous = None
+            winner = None
             if old:
                 winner = json.loads(old["payload"])
                 if winner["documentId"] != op["documentId"] and op["collection"] != "documents":
+                    if room_share:
+                        raise CanvasRuleError("WORKSPACE_SCOPE_FORBIDDEN", "Entity belongs to a different document")
                     self._authorize_target(run, actor, winner)
                 previous = winner.get("value")
             base = op.get("baseVersion")
@@ -166,23 +318,95 @@ class SyncService(WorkspaceOperations):
             retry = None
             if stale or (annotate and not op.get("batchId") and old):
                 retry = run("SELECT batch_id FROM operations WHERE owner = ? AND op_id = ?",
-                            (actor.user_id, op["opId"])).fetchone()
+                            (storage_owner, op["opId"])).fetchone()
             if stale and not retry:
                 raise ConflictError(op["entityId"], base, cursor, author)
             if actor.via == "mcp":
                 self._check_layers(run, actor, op, previous, workspace)
+            protect = bool(policy and policy.get("protect_owner_layer"))
+            governed = bool(policy and policy.get("link_access") is not None)
+            nickname = None
+            if op["collection"] == "documents":
+                if op["action"] == "put" and op["opId"] not in inserted_layers:
+                    value = op["value"]
+                    parent = (previous or {}).get("parentWorkspaceId")
+                    if parent and workspace and value.get("parentWorkspaceId", parent) != parent:
+                        raise CanvasRuleError("WORKSPACE_SCOPE_FORBIDDEN", "A document cannot move between workspaces")
+                    if parent and workspace and "parentWorkspaceId" not in value:
+                        value = {**value, "parentWorkspaceId": parent}
+                    value = op["value"] = merge_document_layers(value, previous, actor.user_id, canvas_owner, protect)
+                    if previous is not None and value != previous:
+                        privacy = CanvasPrivacy(documents=(previous, value))
+                        if privacy.has_private:
+                            public_before = privacy.filter_snapshot(previous, None)
+                            public_after = privacy.filter_snapshot(value, None)
+                            if public_before == public_after:
+                                op["privateOwnerUserId"] = actor.user_id
+                elif op["action"] == "delete":
+                    if protect and actor.user_id != canvas_owner:
+                        raise CanvasRuleError("OWNER_LAYER_PROTECTED", "The workspace owner's layer is protected")
+                    if any(layer.get("visibility") == "private" for layer in document_layers(previous)):
+                        raise CanvasRuleError("PRIVATE_LAYER_FORBIDDEN", "Detach private layers before deleting this document")
+            if op["collection"] in SHARE_ANNOTATIONS:
+                nickname = author_name(run, workspace)
+                if workspace and actor.user_id != canvas_owner and not room_share and op["action"] == "put":
+                    self._check_attachment_access(run, workspace, canvas_owner, actor.user_id, op["value"])
+                document, _ = document_at(run, canvas_owner, op["documentId"], workspace)
+                layers = document_layers(document)
+                if winner and winner.get("value"):
+                    old_target = layer_id(winner["value"]) or layer_id(winner)
+                else:
+                    old_target = layer_id(winner or {})
+                target = layer_id(op.get("value") or {}) or layer_id(op)
+                if target is None and previous is not None:
+                    target = old_target
+                private_layers = {layer["id"]: layer_owner(layer) or "" for layer in layers
+                                  if layer.get("visibility") == "private"}
+                old_private = (winner or {}).get("privateOwnerUserId", private_layers.get(old_target))
+                new_private = private_layers.get(target)
+                if old_private is not None or new_private is not None:
+                    if any(private is not None and private != actor.user_id for private in (old_private, new_private)):
+                        raise CanvasRuleError("PRIVATE_LAYER_FORBIDDEN", "Private layers belong to their author")
+                    if previous is not None and old_private != new_private:
+                        raise CanvasRuleError("PRIVATE_LAYER_FORBIDDEN", "An existing element cannot change privacy")
+                    op["privateOwnerUserId"] = actor.user_id
+                if protect and actor.user_id != canvas_owner:
+                    target_owner = owner_layer(layers, target, canvas_owner)
+                    old_owner = owner_layer(layers, old_target, canvas_owner)
+                    same_write = winner and winner.get("opId") == op["opId"]
+                    if previous is not None and (old_owner or (target_owner and not same_write)):
+                        raise CanvasRuleError("OWNER_LAYER_PROTECTED", "The workspace owner's layer is protected")
+                    if target_owner and op["action"] == "put":
+                        target = f"collab:{actor.user_id}"
+                if target is not None:
+                    if op["action"] == "put":
+                        op["value"] = {**op["value"], "layerId": target}
+                    elif old_private is not None:
+                        op["layerId"] = target
+                    if "layerId" in op and op["layerId"] != target:
+                        op["layerId"] = target
+                if governed or "privateOwnerUserId" in op or (room_share and actor.user_id != room_owner and not actor.user_id.startswith("guest:")):
+                    op.update(authorUserId=actor.user_id, authorName=nickname)
+                    if op["action"] == "put":
+                        original_author = (previous or {}).get("authorUserId") or (winner or {}).get("authorUserId")
+                        original_author = original_author or (old and old.get("winner_author"))
+                        original_name = (previous or {}).get("authorName") or (winner or {}).get("authorName")
+                        original_name = original_name or (old and old.get("winner_author_name"))
+                        op["value"] = {**op["value"], "authorUserId": original_author or actor.user_id,
+                                       "authorName": original_name or (nickname if original_author in (None, actor.user_id) else original_author)}
             if annotate:
                 group = op.get("batchId") or (retry and retry["batch_id"]) or batch_id
                 op.update(authorUserId=actor.user_id, via=actor.via, batchId=group)
             return (
                 actor.user_id, actor.via, op.get("batchId") or batch_id, base,
                 json.dumps(previous) if previous is not None else None,
-                "shared" if workspace else "personal", workspace or actor.user_id,
+                "shared" if workspace else "personal", workspace or actor.user_id, nickname,
             )
 
         cursors = self.db.append_operations(
-            actor.user_id, operations, prepare=prepare, warm_bundles=True, validate=validate,
-            share_id=share_id, persist_snapshots=actor.via == "mcp" or _plan is not None, plan=_plan,
+            storage_owner, operations, prepare=prepare, warm_bundles=True, validate=validate,
+            share_id=share_id, share_owner=room_owner, persist_snapshots=actor.via == "mcp" or _plan is not None,
+            plan=plan if _plan or any(op["collection"] in SHARE_ANNOTATIONS and op["action"] == "put" for op in operations) else None,
         )
         if publish and cursors:
             self.publish(operations, cursors, owner=owner)
@@ -190,7 +414,7 @@ class SyncService(WorkspaceOperations):
             self.spatial_index.invalidate(operations)
             if pending_publications is not None and cursors:
                 pending_publications.append((operations, cursors))
-        return cursors
+        return [cursor for op, cursor in zip(operations, cursors, strict=True) if op.get("opId") not in inserted_layers]
 
     def publish(self, ops, cursors, *, owner=None):
         self.spatial_index.invalidate(ops)

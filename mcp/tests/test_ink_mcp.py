@@ -22,10 +22,11 @@ from mcp.ink_mcp_server import (
 )
 from mcp.ink_store import (
     StoreConnection, append_operations, create_pre_write_snapshot, database, document_id_for_target, list_snapshots,
-    live_entities, parse_target_page, pdf_source_for_target, read_blob, resolve_blob_path, resolve_workspace,
+    live_entities, parse_target_page, pdf_source_for_target, read_blob, render_strokes, resolve_blob_path, resolve_workspace,
     target_category,
 )
 from server.app.db import Database
+from server.app.stroke_codec import decode_compact_points, encode_compact_points
 
 
 DOC = "example"
@@ -186,6 +187,38 @@ def test_write_handwritten_note_is_synced_as_editable_ai_layer_strokes(sync_db):
                stroke["brush"]["color"] == "#112233" and stroke["points"] and not stroke["dirty"] for stroke in vectors)
     assert result["bbox"]["maxY"] > 50
     assert len(ink_render_page_overview(DOC, TARGET)["legend"]) == 2
+
+
+def test_mcp_reads_compact_strokes_and_replays_metadata_patches(sync_db):
+    points = [{"x": 17.25, "y": 29.5, "pressure": .4, "timestamp": 10},
+              {"x": 20.75, "y": 35.25, "pressure": .8, "timestamp": 20}]
+    compact_value = {"id": "compact-mcp", "targetId": TARGET, "layerId": "annotation",
+                     "brush": {"kind": "gel", "size": 2}, "compactPoints": encode_compact_points(points)}
+    stale_patch = {"opId": "111-compact-mcp", "documentId": DOC, "collection": "strokes",
+                   "entityId": "compact-mcp", "action": "patch", "timestamp": 112,
+                   "value": {"transcription": {"text": "stale"}}}
+    latest_patch = {**stale_patch, "opId": "120-compact-mcp", "timestamp": 120,
+                    "value": {"transcription": {"text": "recognized"}, "dirty": False}}
+    sync_db.append_operations("local", [
+        operation("strokes", "compact-mcp", compact_value, 115), stale_patch, latest_patch,
+    ])
+
+    with database() as (store, owner):
+        live = {stroke["id"]: stroke for _, _, stroke in live_entities(
+            store, owner, ("strokes",), DOC, target_id=TARGET)["strokes"]}
+        rendered = {stroke[2]["id"]: stroke[2] for stroke in render_strokes(store, owner, DOC, TARGET)}
+
+    for strokes in (live, rendered):
+        decoded = strokes["compact-mcp"]
+        assert decoded["points"] == decode_compact_points(encode_compact_points(points))
+        assert "compactPoints" not in decoded
+        assert decoded["transcription"] == {"text": "recognized"}
+        assert decoded["dirty"] is False
+
+    sync_db.append_operations("local", [operation("strokes", "compact-mcp", None, 130)])
+    with database() as (store, owner):
+        assert all(stroke["id"] != "compact-mcp" for _, _, stroke in
+                   live_entities(store, owner, ("strokes",), DOC, target_id=TARGET)["strokes"])
 
 
 def test_export_has_highlights_markdown_transcription_and_owned_attachments(sync_db):

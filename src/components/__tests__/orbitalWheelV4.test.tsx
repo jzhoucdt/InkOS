@@ -6,9 +6,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CanvasInteractionProvider, useCanvasInteraction, useCanvasTargetInteraction } from '../../canvas/canvasInteraction';
 import { ROUTED_WHEEL_EVENT } from '../../canvas/wheelRouter';
 import { useInkStore } from '../../store/useInkStore';
-import type { BrushPreset, Stroke } from '../../types/ink';
-import { ORBITAL_GEOMETRY as orbit, orbitalPoint, orbitalRibbon, orbitalSpectrum, RadialPenWheel } from '../RadialPenWheel';
-import { PRISM_STOPS } from '../colorWheelPalette';
+import type { BrushPreset, ShapeToolConfig, Stroke } from '../../types/ink';
+import { ORBITAL_GEOMETRY as orbit, orbitalPoint, orbitalRibbon, orbitalSpectrum, projectOrbitalAngle, RadialPenWheel } from '../RadialPenWheel';
+import { MONOCHROME_LENS_RAMP, PRISM_STOPS } from '../colorWheelPalette';
 import wheelStyles from '../radialWheel.css?raw';
 import popoverStyles from '../opticalColorPopover.css?raw';
 import { presetPatch } from '../usePenBoxController';
@@ -22,6 +22,7 @@ const detail = '[data-ink-pen-ui="wheel-detail"]';
 const lens = '[data-orbital-lens]';
 const quick = '[data-orbital-quick-ink]';
 const thickness = '[data-orbital-thickness-trigger]';
+const monochrome = '[data-orbital-monochrome]';
 const eyedropper = '[data-orbital-eyedropper]';
 const picker = '[data-ink-eyedropper]';
 const labels = { size: '粗细', opacity: '不透明', smoothing: '平滑', prism: '棱镜色相滑轨' };
@@ -41,6 +42,12 @@ const primary = () => element('[data-orbital-primary]');
 const slider = (rail: Rail) => element(`[data-orbital-slider][aria-label="${labels[rail]}"]`);
 const historyButton = (kind: 'undo' | 'redo') => element(`[data-wheel-history="${kind}"]`);
 const point = (item: HTMLElement) => ({ x: parseFloat(item.style.left), y: parseFloat(item.style.top) });
+
+function expectLayer(layer: HTMLElement, open: boolean) {
+  expect(layer.dataset.open).toBe(String(open));
+  expect(layer.getAttribute('aria-hidden')).toBe(String(!open));
+  expect(layer.hasAttribute('inert')).toBe(!open);
+}
 
 function stroke(id: string, patch: Partial<BrushPreset>): Stroke {
   return {
@@ -78,6 +85,7 @@ function selectPair() {
   useInkStore.setState({ strokesByTarget: { [target]: structuredClone(original) } });
   mount();
   expect(wheel().dataset.editingSelection).toBe('true');
+  expectLayer(element('.orb-expanded'), true);
   return original;
 }
 
@@ -104,23 +112,42 @@ function expectOneEdit(original: Stroke[], patch: Partial<BrushPreset>) {
   expect(strokes()).toEqual(edited);
 }
 
-function railGesture(rail: Rail) {
+function orbitalClientPoint(rect: DOMRect, scale: number, mirrored: boolean, radius: number, angle: number) {
+  const offset = orbitalPoint(radius, angle, mirrored);
+  return {
+    clientX: (mirrored ? rect.left + orbit.originOffset * scale : rect.right - orbit.originOffset * scale) + offset.x * scale,
+    clientY: rect.bottom - orbit.originOffset * scale + offset.y * scale,
+  };
+}
+
+function railGesture(rail: Rail, supportsCapture = true) {
   const control = slider(rail);
+  const track = control.closest<HTMLElement>('.orb-track')!;
+  expect(track).toBeInstanceOf(HTMLDivElement);
   const size = parseFloat(stage().style.width);
   const rect = new DOMRect(137, 83, size, size);
   const scale = state().themeSettings.uiScale / 100;
   const mirrored = stage().style.left !== '';
   vi.spyOn(stage(), 'getBoundingClientRect').mockReturnValue(rect);
-  const capture = vi.fn();
-  Object.assign(control, { setPointerCapture: capture, releasePointerCapture: vi.fn(), hasPointerCapture: () => true });
-  function send(type: 'pointerdown' | 'pointermove' | 'pointerup' | 'pointercancel' | 'lostpointercapture', angle: number, pointerId = 7) {
-    const offset = orbitalPoint(orbit[rail], angle, mirrored);
-    const clientX = (mirrored ? rect.left + 48 * scale : rect.right - 48 * scale) + offset.x * scale;
-    const clientY = rect.bottom - 48 * scale + offset.y * scale;
-    fireEvent(control, new PointerEvent(type, { bubbles: true, cancelable: true, pointerType: 'pen', pointerId,
-      clientX, clientY, button: type === 'pointermove' ? -1 : 0, buttons: type === 'pointerup' ? 0 : 1 }));
+  const captured = new Set<number>();
+  const capture = vi.fn((pointerId: number) => { captured.add(pointerId); });
+  const release = vi.fn((pointerId: number) => { captured.delete(pointerId); });
+  const captureOnPath = vi.fn();
+  Object.assign(control, { setPointerCapture: captureOnPath });
+  if (supportsCapture) Object.assign(track, {
+    setPointerCapture: capture,
+    releasePointerCapture: release,
+    hasPointerCapture: (pointerId: number) => captured.has(pointerId),
+  });
+  function send(type: 'pointerdown' | 'pointermove' | 'pointerup' | 'pointercancel' | 'lostpointercapture',
+    angle: number, pointerId = 7, outwardOffset = 0) {
+    const coordinates = orbitalClientPoint(rect, scale, mirrored, orbit[rail] + outwardOffset / scale, angle);
+    const target = type === 'pointerdown' ? control : track;
+    if (type === 'lostpointercapture') captured.delete(pointerId);
+    fireEvent(target, new PointerEvent(type, { bubbles: true, cancelable: true, pointerType: 'pen', pointerId,
+      ...coordinates, button: type === 'pointermove' ? -1 : 0, buttons: type === 'pointerup' ? 0 : 1 }));
   }
-  return { send, capture };
+  return { send, track, capture, release, captureOnPath };
 }
 
 beforeEach(() => {
@@ -160,9 +187,38 @@ describe('orbital wheel geometry', () => {
     expect(orbitalRibbon(344, 4.5, 5, 85, mirrored)).toContain('A341.75 341.75');
   });
 
+  it.each([false, true])('projects off-orbit coordinates across the atan2 seam, mirrored=%s', (mirrored) => {
+    const rect = new DOMRect(137, 83, 500, 500);
+    const scale = 1.2;
+    for (const [radius, start, end] of [[orbit.prism, 5, 85], [orbit.size, 14, 68]] as const) {
+      const project = (angle: number) => {
+        const { clientX, clientY } = orbitalClientPoint(rect, scale, mirrored, radius + 200 / scale, angle);
+        return projectOrbitalAngle(clientX, clientY, rect, scale, mirrored, start, end);
+      };
+      expect(project((start + end) / 2)).toBeCloseTo((start + end) / 2);
+      expect(project(start - 8)).toBe(start);
+      for (const angle of [end + 8, 179.9, -179.9, -160]) expect(project(angle)).toBe(end);
+    }
+  });
+
+  it('keeps 24 px transparent hit strokes around all four thin rails', () => {
+    mount();
+    fireEvent.click(primary());
+    const hitStrokes = all('.orb-rail-hit');
+    expect(hitStrokes).toHaveLength(4);
+    expect(hitStrokes.map((path) => Number(path.dataset.radius))).toEqual([184, 159, 134, 344]);
+    for (const rail of ['size', 'opacity', 'smoothing'] as const) {
+      const strokes = slider(rail).parentElement!.querySelectorAll('path[stroke-width="3"]');
+      expect(strokes).toHaveLength(2);
+    }
+    expect(wheelStyles).toMatch(/\.orb-rail-hit\s*\{[^}]*stroke:\s*transparent;[^}]*stroke-width:\s*24px/);
+  });
+
   it('uses recent inks in preference order and commits a quick selection edit once', () => {
     useInkStore.setState({ recentColors: ['#112233', '#abc', '#aabbcc', '#7689AB'] });
     const original = selectPair();
+    fireEvent.click(primary());
+    expectLayer(element('.orb-island'), true);
     const inks = all(quick);
     expect(inks.map((item) => item.dataset.orbitalQuickInk)).toEqual(['#112233', '#AABBCC', '#7689AB']);
     fireEvent.click(inks[1]);
@@ -207,7 +263,8 @@ describe('orbital wheel geometry', () => {
     useInkStore.setState({ themeSettings: { ...state().themeSettings, uiScale: 120 } });
     mount();
     fireEvent.click(primary());
-    const positions = () => [primary(), historyButton('undo'), historyButton('redo'), ...all('[data-wheel-slot]'), ...all(lens), element(eyedropper)].map(point);
+    const positions = () => [primary(), historyButton('undo'), historyButton('redo'), ...all('[data-wheel-slot]'),
+      ...all(lens), element(monochrome), element(eyedropper)].map(point);
     const right = positions();
     expect(point(primary())).toEqual({ x: 368, y: 368 });
     expect(element('.rpw-controls').style.left).toBe('24px');
@@ -283,11 +340,15 @@ describe('orbital wheel geometry', () => {
     useInkStore.setState({ themeSettings: { ...state().themeSettings, uiScale } });
     mount();
     const size = (base: number) => `${Math.round(base * uiScale / 100)}px`;
-    expect(stage().style.width).toBe(size(316));
-    expect(stage().style.height).toBe(size(316));
+    expect(stage().style.width).toBe(size(416));
+    expect(stage().style.height).toBe(size(416));
     expect(stage().style.bottom).toBe('0px');
-    expect(all(lens)).toHaveLength(0);
-    expect(all('[data-orbital-slider]')).toHaveLength(0);
+    const island = element('.orb-island');
+    const expanded = element('.orb-expanded');
+    expectLayer(island, true);
+    expectLayer(expanded, false);
+    expect(all(lens)).toHaveLength(8);
+    expect(all('[data-orbital-slider]')).toHaveLength(4);
     const center = point(primary());
     const mirrored = center.x === 48;
     expect(center).toEqual({ x: mirrored ? 48 : 368, y: 368 });
@@ -314,14 +375,37 @@ describe('orbital wheel geometry', () => {
     expect(stage().style.width).toBe(size(416));
     expect(stage().style.height).toBe(size(416));
     expect(fixed()).toEqual(daily);
-    expect(all(quick)).toHaveLength(0);
+    expect(element('.orb-island')).toBe(island);
+    expect(element('.orb-expanded')).toBe(expanded);
+    expectLayer(island, false);
+    expectLayer(expanded, true);
+    expect(all(quick)).toHaveLength(3);
     expect(all(lens)).toHaveLength(8);
-    for (const item of [...all(lens), element(eyedropper)]) checkOrbit(item, orbit.lenses);
+    const swatches = [...all(lens), element(monochrome), element(eyedropper)];
+    swatches.forEach((item, index) => {
+      checkOrbit(item, orbit.lenses);
+      const angle = index < 8 ? 84.5 - index * 9 : index === 8 ? 13 : 5.5;
+      const offset = orbitalPoint(orbit.lenses, angle, mirrored);
+      expect(point(item)).toEqual({ x: center.x + offset.x, y: center.y + offset.y });
+    });
+    expect(swatches.map((item) => item.style.getPropertyValue('--orb-stagger'))).toEqual(swatches.map((_, index) => String(index)));
     checkOrbit(element('.orb-loupe'), orbit.prism);
     expect(all('[data-orbital-slider]').map((item) => item.getAttribute('aria-label')).sort()).toEqual(Object.values(labels).sort());
     fireEvent.click(primary());
     expect(fixed()).toEqual(daily);
-    expect(stage().style.width).toBe(size(316));
+    expect(stage().style.width).toBe(size(416));
+    expect(element('.orb-island')).toBe(island);
+    expect(element('.orb-expanded')).toBe(expanded);
+    expectLayer(island, true);
+    expectLayer(expanded, false);
+  });
+
+  it('uses transform and opacity for the orbital reveal, with stagger only on entry and reduced-motion support', () => {
+    expect(wheelStyles).toMatch(/transition:\s*[^;{}]*transform[^;{}]*opacity|transition:\s*[^;{}]*opacity[^;{}]*transform/);
+    expect(wheelStyles).toMatch(/cubic-bezier\(\s*0?\.22,\s*1,\s*0?\.36,\s*1\s*\)/);
+    expect(wheelStyles).toMatch(/transition-delay:\s*calc\(var\(--orb-stagger\)\s*\*\s*15ms\)/);
+    expect(wheelStyles).toMatch(/transition-delay:\s*0ms/);
+    expect(wheelStyles).toMatch(/@media\s*\(prefers-reduced-motion:\s*reduce\)/);
   });
 });
 
@@ -336,7 +420,6 @@ describe('orbital selection editing', () => {
   it('applies a lens color without changing brush settings or unselected strokes', () => {
     const original = selectPair();
     const previous = brush();
-    fireEvent.click(primary());
     const swatch = element(lens);
     fireEvent.click(swatch);
     expect(brush()).toEqual(previous);
@@ -346,23 +429,25 @@ describe('orbital selection editing', () => {
   it.each(['size', 'opacity', 'smoothing', 'prism'] as const)('previews %s live and commits once on release', (rail) => {
     const original = selectPair();
     const previous = brush();
-    fireEvent.click(primary());
-    const { send, capture } = railGesture(rail);
+    const { send, track, capture, release, captureOnPath } = railGesture(rail);
     const channel = rail === 'prism' ? 'color' : rail;
     send('pointerdown', 25);
     expect(capture).toHaveBeenCalledWith(7);
+    expect(captureOnPath).not.toHaveBeenCalled();
     const first = draft();
     expect(first).toHaveProperty(channel);
     send('pointermove', 40, 8);
     send('pointerup', 40, 8);
     expect(draft()).toEqual(first);
-    send('pointermove', 64);
+    send('pointermove', 64, 7, 200);
+    expect(slider(rail).closest('.orb-track')).toBe(track);
     const live = draft()!;
     expect(Object.keys(live)).toEqual([channel]);
     expect(live[channel]).not.toBe(first![channel]);
     expect(strokes()).toEqual(original);
     expect(undo()).toHaveLength(0);
-    send('pointerup', 64);
+    send('pointerup', 64, 7, 200);
+    expect(release).toHaveBeenCalledExactlyOnceWith(7);
     expect(brush()).toEqual(previous);
     expectOneEdit(original, live);
   });
@@ -370,7 +455,6 @@ describe('orbital selection editing', () => {
   it('batches native and routed scroll previews until 350 ms after the last event', () => {
     vi.useFakeTimers();
     const original = selectPair();
-    fireEvent.click(primary());
     const leaked = vi.fn();
     element('.ink-workspace').addEventListener('wheel', leaked);
     element('.ink-workspace').addEventListener(ROUTED_WHEEL_EVENT, leaked);
@@ -392,13 +476,14 @@ describe('orbital selection editing', () => {
 
   it.each(['pointercancel', 'lostpointercapture'] as const)('discards a selection draft after %s', (event) => {
     const original = selectPair();
-    fireEvent.click(primary());
-    const { send } = railGesture('size');
+    const { send, release } = railGesture('size');
     send('pointerdown', 20);
     send('pointermove', 60);
     expect(draft()?.size).toBeDefined();
     send(event, 60);
     send('pointerup', 60);
+    if (event === 'pointercancel') expect(release).toHaveBeenCalledExactlyOnceWith(7);
+    else expect(release).not.toHaveBeenCalled();
     expect(draft()).toBeNull();
     expect(strokes()).toEqual(original);
     expect(undo()).toHaveLength(0);
@@ -410,7 +495,7 @@ describe('tool and color gestures', () => {
     mount();
     fireEvent.click(slot(0));
     expect(element(detail).dataset.slotIndex).toBe('0');
-    expect(element(`${detail} input[aria-label="画笔名称"]`)).toBeInstanceOf(HTMLInputElement);
+    expect(all(`${detail} [role="group"][aria-label="画笔"] button`)).toHaveLength(7);
     fireEvent.click(slot(0));
     expect(document.querySelector(detail)).toBeNull();
     fireEvent.click(slot(1));
@@ -420,7 +505,7 @@ describe('tool and color gestures', () => {
     expect(all('[data-wheel-slot], [data-orbital-lens], .rpw-controls')).toHaveLength(0);
     expect(fireEvent.contextMenu(element('.ink-canvas'))).toBe(true);
     fireEvent.click(element('.rpw-compact-orb'));
-    expect(stage().style.width).toBe('316px');
+    expect(stage().style.width).toBe('416px');
     expect(slot(1).getAttribute('aria-pressed')).toBe('true');
     expect(state().wheelPosition).toBeNull();
   });
@@ -450,12 +535,13 @@ describe('tool and color gestures', () => {
     expect(slider('size').getAttribute('aria-disabled')).toBe('false');
     for (const rail of ['opacity', 'smoothing', 'prism'] as const) expect(slider(rail).getAttribute('aria-disabled')).toBe('true');
     for (const item of [...all(lens), element(eyedropper)]) expect(item.hasAttribute('disabled')).toBe(true);
+    expect(element(monochrome).hasAttribute('disabled')).toBe(false);
     fireEvent.keyDown(slider('size'), { key: 'End' });
     expect(brush().size).toBe(64);
     fireEvent.click(slot(5));
     expect(state().activeTool).toBe('select-lasso');
     expect(primary().hasAttribute('disabled')).toBe(true);
-    expect(all(lens)).toHaveLength(0);
+    expectLayer(element('.orb-expanded'), false);
   });
 
   it.each(['mouse', 'pen', 'touch'])('activates a slot on a short %s tap', (pointerType) => {
@@ -513,7 +599,7 @@ describe('tool and color gestures', () => {
     const ink = all(quick).find((item) => item.dataset.orbitalQuickInk !== brush().color)!;
     fireEvent.click(ink);
     expect(brush().color).toBe(ink.dataset.orbitalQuickInk);
-    expect(all(lens)).toHaveLength(0);
+    expectLayer(element('.orb-expanded'), false);
     fireEvent.click(element(thickness));
     const colors = () => all(lens).map((item) => item.dataset.orbitalLens);
     const ramp = colors();
@@ -531,16 +617,65 @@ describe('tool and color gestures', () => {
     expect(undo()).toHaveLength(0);
   });
 
-  it('updates the live brush on drag, clamps beyond the arc and accepts keyboard steps', () => {
+  it('keeps neutral tones active through color selection and returns to the spectrum on prism contact', () => {
     mount();
     fireEvent.click(primary());
-    const { send } = railGesture('size');
+    const toggle = element(monochrome);
+    const colors = () => all(lens).map((item) => item.dataset.orbitalLens);
+    const initialRamp = colors();
+    expect(toggle.getAttribute('aria-label')).toBe('中性黑白灰');
+    expect(toggle.getAttribute('aria-pressed')).toBe('false');
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute('aria-pressed')).toBe('true');
+    expect(colors()).toEqual(MONOCHROME_LENS_RAMP);
+    expect(colors().at(0)).toBe('#14161A');
+    expect(colors().at(-1)).toBe('#FFFFFF');
+    fireEvent.click(all(lens)[7]);
+    expect(brush().color).toBe('#FFFFFF');
+    expect(toggle.getAttribute('aria-pressed')).toBe('true');
+    expect(colors()).toEqual(MONOCHROME_LENS_RAMP);
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute('aria-pressed')).toBe('false');
+    expect(colors()).toEqual(initialRamp);
+    fireEvent.click(toggle);
+    const { send } = railGesture('prism');
+    send('pointerdown', 28);
+    expect(toggle.getAttribute('aria-pressed')).toBe('false');
+    expect(colors()).not.toEqual(MONOCHROME_LENS_RAMP);
+    const contactColor = brush().color;
+    send('pointermove', 46, 7, 200);
+    expect(brush().color).not.toBe(contactColor);
+    expect(brush().color).toBe(slider('prism').getAttribute('aria-valuetext'));
+    send('pointerup', 46, 7, 200);
+  });
+
+  it('applies monochrome to the selection as a single edit and keeps the neutral mode active', () => {
+    const original = selectPair();
+    const previous = brush();
+    fireEvent.click(element(monochrome));
+    fireEvent.click(all(lens)[0]);
+    expect(element(monochrome).getAttribute('aria-pressed')).toBe('true');
+    expect(brush()).toEqual(previous);
+    expectOneEdit(original, { color: '#14161A' });
+  });
+
+  it.each(['right', 'left'] as const)('updates the live brush 200 px off the rail and clamps across the seam, handedness=%s', (handedness) => {
+    useInkStore.setState({ workspaceSettings: { ...state().workspaceSettings, handedness } });
+    mount();
+    fireEvent.click(primary());
+    const { send, capture, release } = railGesture('size');
     send('pointerdown', 80);
     expect(brush().size).toBe(0.5);
-    send('pointermove', 41);
+    expect(capture).toHaveBeenCalledExactlyOnceWith(7);
+    send('pointermove', 41, 7, 200);
     expect(brush().size).toBe(2.6);
-    send('pointerup', 5);
+    for (const angle of [179.9, -179.9, -160]) {
+      send('pointermove', angle, 7, 200);
+      expect(brush().size).toBe(0.5);
+    }
+    send('pointerup', 5, 7, 200);
     expect(brush().size).toBe(20);
+    expect(release).toHaveBeenCalledExactlyOnceWith(7);
     fireEvent.keyDown(slider('opacity'), { key: 'Home' });
     expect(brush().opacity).toBe(0);
     fireEvent.keyDown(slider('opacity'), { key: 'ArrowUp' });
@@ -548,6 +683,32 @@ describe('tool and color gestures', () => {
     fireEvent.keyDown(slider('smoothing'), { key: 'End' });
     expect(brush().smoothing).toBe(1);
     expect(undo()).toHaveLength(0);
+  });
+
+  it('tracks a gesture outside the wheel when pointer capture is unavailable', () => {
+    mount();
+    fireEvent.click(primary());
+    const { send, captureOnPath } = railGesture('size', false);
+    send('pointerdown', 68);
+    expect(brush().size).toBe(0.5);
+    expect(captureOnPath).not.toHaveBeenCalled();
+    send('pointermove', 41, 7, 200);
+    expect(brush().size).toBe(2.6);
+    send('pointerup', 14, 7, 200);
+    expect(brush().size).toBe(20);
+    send('pointermove', 68, 7, 200);
+    expect(brush().size).toBe(20);
+  });
+
+  it('releases a held pointer when folding unmounts the rail', () => {
+    mount();
+    fireEvent.click(primary());
+    const { send, capture, release } = railGesture('size');
+    send('pointerdown', 45);
+    expect(capture).toHaveBeenCalledExactlyOnceWith(7);
+    fireEvent.click(element('.rpw-collapse'));
+    expect(release).toHaveBeenCalledExactlyOnceWith(7);
+    expect(document.querySelector('.orb-track')).toBeNull();
   });
 
   it('dismisses during capture without swallowing the first pen contact on the canvas', () => {
@@ -559,7 +720,327 @@ describe('tool and color gestures', () => {
     canvas.addEventListener('pointerdown', reached);
     expect(fireEvent.pointerDown(canvas, { pointerType: 'pen', buttons: 1 })).toBe(true);
     expect(reached).toHaveBeenCalledTimes(1);
-    expect(all(lens)).toHaveLength(0);
+    expectLayer(element('.orb-expanded'), false);
+  });
+});
+
+describe('orbital detail subarc', () => {
+  const category = '[data-orbital-outer="category"]';
+  const param = '[data-orbital-outer="param"]';
+  const channel = '[data-orbital-shape-channel]';
+  const shapeIndex = 2;
+  const shapeStroke = '#112233';
+  const shapeFill = '#445566';
+  const maskLabel = '刷题遮挡（点击揭晓）';
+  const group = (label: string) => `${detail} [role="group"][aria-label="${label}"]`;
+  const choice = (label: string) => element(`${detail} button[aria-label="${label}"]`);
+  const selectCategory = (label: string) => fireEvent.click(element(`${category}[aria-label="${label}"]`));
+  const pigment = () => primary().closest<HTMLElement>('.orb-plane')!.style.getPropertyValue('--pigment');
+  const brushAngles = Array.from({ length: 7 }, (_, index) => 80 - index * 70 / 6);
+  const toolAngles = Array.from({ length: 8 }, (_, index) => 82 - index * 74 / 7);
+  const shapeAngles = Array.from({ length: 6 }, (_, index) => 78 - index * 66 / 5);
+
+  function openShape(patch: Partial<ShapeToolConfig> = {}) {
+    const slots = [...state().wheelSlots];
+    const shapeConfig = { ...state().shapeConfig, color: shapeStroke, fillColor: shapeFill, ...patch };
+    slots[shapeIndex] = { slotId: slots[shapeIndex].slotId, kind: 'shape', shapeConfig };
+    useInkStore.setState({ wheelSlots: slots, shapeConfig, activeWheelSlotIndex: shapeIndex, activeTool: 'shape' });
+    mount();
+    fireEvent.click(slot(shapeIndex));
+  }
+
+  function expectTracks(options: string, angles: readonly number[], paramAngles: readonly number[], mirrored = false) {
+    expect(orbit.subArc).toBe(308);
+    expect(orbit.outerArc).toBe(368);
+    const center = { x: mirrored ? 48 : 368, y: 368 };
+    expect(point(primary())).toEqual(center);
+    function check(items: HTMLElement[], radius: number, expectedAngles: readonly number[]) {
+      expect(items).toHaveLength(expectedAngles.length);
+      items.forEach((item, index) => {
+        const { x, y } = point(item);
+        const dx = mirrored ? x - center.x : center.x - x;
+        const dy = center.y - y;
+        expect(Math.hypot(dx, dy)).toBeCloseTo(radius);
+        expect(Math.atan2(dy, dx) * 180 / Math.PI).toBeCloseTo(expectedAngles[index]);
+      });
+    }
+    check(all(`${group(options)} button`), orbit.subArc, angles);
+    const categories = all(category);
+    const params = all(param);
+    check(categories, orbit.outerArc, [80, 72, 64]);
+    check(params, orbit.outerArc, paramAngles);
+    const outer = [...categories, ...params];
+    outer.forEach((bead, index) => {
+      const { x, y } = point(bead);
+      for (const other of outer.slice(index + 1)) {
+        const next = point(other);
+        expect(Math.hypot(next.x - x, next.y - y)).toBeGreaterThan(42);
+      }
+    });
+    if (params.length) expect(Math.max(...categories.map((bead) => point(bead).y)))
+      .toBeLessThan(Math.min(...params.map((bead) => point(bead).y)));
+
+    const ribbons = all(`${detail} .orb-ribbon-bounds`);
+    const arcs = paramAngles.length ? [[63.5, 80.5], [Math.min(...paramAngles) - .5, Math.max(...paramAngles) + .5]] : [[63.5, 80.5]];
+    expect(ribbons).toHaveLength(arcs.length);
+    ribbons.forEach((bounds, index) => {
+      const [start, end] = arcs[index];
+      const path = orbitalRibbon(368, 46, start, end, mirrored, 47);
+      expect(bounds.style.inset).toBe('-47px');
+      expect(bounds.style.width).toBe('510px');
+      expect(bounds.style.height).toBe('510px');
+      expect(bounds.style.pointerEvents).toBe('none');
+      expect(bounds.querySelector<HTMLElement>('.orb-ribbon')!.style.clipPath).toBe(`path("${path}")`);
+      expect(bounds.querySelector<HTMLElement>(':scope > .orb-layer')!.style.clipPath).toContain(`M0 0H510V510H0Z ${path}`);
+      expect(bounds.querySelector('.orb-shadow path')!.getAttribute('d')).toBe(path);
+      expect(bounds.querySelector(':scope > svg > path')!.getAttribute('d')).toBe(path);
+    });
+    const trackFour = element(`${detail} > .orb-ribbon`);
+    expect(trackFour.style.clipPath).toBe(`path("${orbitalRibbon(308, 54, 5, 85, mirrored)}")`);
+  }
+
+  function expectShapeColors(color: string, fillColor: string) {
+    expect(state().shapeConfig).toMatchObject({ color, fillColor });
+    expect(state().wheelSlots[shapeIndex]).toMatchObject({ kind: 'shape', shapeConfig: { color, fillColor } });
+  }
+
+  it('renders only concentric beads and switches complete brush and tool sets', () => {
+    mount();
+    fireEvent.doubleClick(slot(0));
+    const subarc = element('[data-orbital-subarc="true"]');
+    expect(subarc.dataset.slotIndex).toBe('0');
+    expect(subarc.getAttribute('role')).toBe('dialog');
+    for (const selector of ['.orb-subarc-header', '.orb-subarc-capsule', '.orb-shape-popover', '.rpw-detail-panel']) {
+      expect(document.querySelector(selector), selector).toBeNull();
+    }
+    expect(subarc.querySelector('input')).toBeNull();
+    expect(all(`${group('槽位类别')} ${category}`).map((bead) => bead.getAttribute('aria-label'))).toEqual(['画笔', '工具', '图形']);
+    const brushes = ['签字笔', '钢笔', '圆珠笔', '荧光笔', '铅笔', '工程笔', '霓虹发光笔'];
+    expect(all(`${group('画笔')} button`).map((bead) => bead.getAttribute('aria-label'))).toEqual(brushes);
+    expectTracks('画笔', brushAngles, []);
+    expect(element(`${category}[aria-label="画笔"]`).getAttribute('aria-pressed')).toBe('true');
+    for (const label of ['圆珠笔', '霓虹发光笔']) {
+      fireEvent.click(choice(label));
+      expectTracks('画笔', brushAngles, []);
+    }
+    fireEvent.click(choice('工程笔'));
+    expectTracks('画笔', brushAngles, [34, 26, 18]);
+    expect(all(`${group('工程笔样式')} ${param}`).map((bead) => bead.getAttribute('aria-label'))).toEqual(['虚线', '点线', '箭头']);
+    fireEvent.click(choice('点线'));
+    expect(choice('点线').getAttribute('aria-pressed')).toBe('true');
+    expect(state().wheelSlots[0]).toMatchObject({ kind: 'brush', preset: { kind: 'engineering', engineeringSubMode: 'dotted' } });
+
+    selectCategory('工具');
+    expect(element(`${category}[aria-label="工具"]`).getAttribute('aria-pressed')).toBe('true');
+    expectTracks('工具', toolAngles, []);
+    selectCategory('画笔');
+    expectTracks('画笔', brushAngles, [34, 26, 18]);
+    selectCategory('工具');
+    fireEvent.click(choice('橡皮擦'));
+    expectTracks('工具', toolAngles, [30, 22]);
+    expect(all(`${group('橡皮擦模式')} ${param}`).map((bead) => bead.getAttribute('aria-label'))).toEqual(['整笔擦除', '局部擦除']);
+    fireEvent.click(choice('整笔擦除'));
+    expect(choice('整笔擦除').getAttribute('aria-pressed')).toBe('true');
+    expect(state().wheelSlots[0]).toMatchObject({ kind: 'tool', tool: 'eraser', eraserMode: 'stroke' });
+    fireEvent.click(choice('框选'));
+    expectTracks('工具', toolAngles, []);
+    expect(state().wheelSlots[0]).toMatchObject({ kind: 'tool', tool: 'select-rect' });
+    expect(state().activeTool).toBe('select-rect');
+  });
+
+  it.each([['圆角', { shapeKind: 'rounded-rect' }], ['仅实心', { fillMode: 'fill' }]])(
+    'converts a brush slot to a shape after choosing %s', (label, patch) => {
+      const { slotId } = state().wheelSlots[0];
+      mount();
+      fireEvent.click(slot(0));
+      selectCategory('图形');
+      expect(element(`${category}[aria-label="图形"]`).getAttribute('aria-pressed')).toBe('true');
+      expectTracks('图形类型', shapeAngles, [42, 34, 26, 18]);
+      expect(all(`${group('图形类型')} button`).map((bead) => bead.getAttribute('aria-label')))
+        .toEqual(['矩形', '圆角', '椭圆', '直线', '箭头', '三角形']);
+      fireEvent.click(choice(label === '仅实心' ? '矩形' : label));
+      if (label === '仅实心') fireEvent.click(choice(label));
+      expect(state().wheelSlots[0]).toMatchObject({ slotId, kind: 'shape', shapeConfig: label === '仅实心' ? { shapeKind: 'rect', ...patch } : patch });
+      expect(state().shapeConfig).toMatchObject(patch);
+      expect(state().activeTool).toBe('shape');
+    },
+  );
+
+  it('keeps shape styles fixed as the dual-color bead and mask enter or leave', () => {
+    openShape();
+    expect(all(`${group('图形样式')} ${param}`)).toHaveLength(4);
+    const base = all(param).map(point);
+    expectTracks('图形类型', shapeAngles, [42, 34, 26, 18]);
+    expect(choice('仅描边').getAttribute('aria-pressed')).toBe('true');
+    fireEvent.click(choice('仅实心'));
+    expect(choice('仅实心').getAttribute('aria-pressed')).toBe('true');
+    expect(all(param).map(point)).toEqual(base);
+    const mask = choice(maskLabel);
+    expect(mask.getAttribute('role')).toBe('switch');
+    fireEvent.click(mask);
+    expect(mask.getAttribute('aria-checked')).toBe('true');
+    expect(state().shapeConfig.maskReveal).toBe(true);
+    fireEvent.click(choice('描边+实心'));
+    expectTracks('图形类型', shapeAngles, [42, 34, 26, 18, 10]);
+    expect(all(param).slice(0, 4).map(point)).toEqual(base);
+    const channelBead = element(channel);
+    expect(channelBead.dataset.orbitalShapeChannel).toBe('stroke');
+    expect(channelBead.querySelector('svg')?.getAttribute('width')).toBe('14');
+    expect(channelBead.querySelectorAll('.orb-channel-label em')).toHaveLength(2);
+    expect(channelBead.querySelector('.orb-channel-label em[data-active="true"]')?.textContent).toBe('描');
+    for (const [label, shapeKind] of [['直线', 'line'], ['箭头', 'arrow']]) {
+      fireEvent.click(choice(label));
+      expect(document.querySelector(`${detail} [role="switch"]`)).toBeNull();
+      expectTracks('图形类型', shapeAngles, [42, 34, 26, 18]);
+      expect(state().shapeConfig).toMatchObject({ shapeKind, maskReveal: false, fillMode: 'both' });
+    }
+  });
+
+  it('routes QuickIsland inks to the only visible shape pigment in stroke and fill modes', () => {
+    const strokeInk = '#7412A0';
+    const fillInk = '#008855';
+    useInkStore.setState({ recentColors: [strokeInk, fillInk] });
+    openShape();
+    expect(pigment()).toBe(shapeStroke);
+    fireEvent.click(element(`[data-orbital-quick-ink="${strokeInk}"]`));
+    expectShapeColors(strokeInk, shapeFill);
+    expect(pigment()).toBe(strokeInk);
+    fireEvent.click(choice('仅实心'));
+    expect(pigment()).toBe(shapeFill);
+    fireEvent.click(element(`[data-orbital-quick-ink="${fillInk}"]`));
+    expectShapeColors(strokeInk, fillInk);
+    expect(pigment()).toBe(fillInk);
+  });
+
+  it('keeps the selected dual-color channel across QuickIsland and ExpandedOrbits edits', () => {
+    useInkStore.setState({ recentColors: ['#7412A0', '#008855'] });
+    openShape({ fillMode: 'both' });
+    const chooseQuick = (hex: string) => fireEvent.click(element(`[data-orbital-quick-ink="${hex}"]`));
+    const chooseLens = (index: number) => {
+      fireEvent.click(primary());
+      expectLayer(element('.orb-expanded'), true);
+      const tone = all(lens)[index];
+      fireEvent.click(tone);
+      return tone.dataset.orbitalLens!;
+    };
+    const toggle = () => element(channel);
+    expect(toggle().getAttribute('aria-label')).toBe('切换调色目标：当前描边色');
+    expect(toggle().getAttribute('aria-pressed')).toBe('false');
+    chooseQuick('#7412A0');
+    expectShapeColors('#7412A0', shapeFill);
+    expect(pigment()).toBe('#7412A0');
+    const strokeTone = chooseLens(1);
+    expectShapeColors(strokeTone, shapeFill);
+    expect(pigment()).toBe(strokeTone);
+
+    fireEvent.click(slot(shapeIndex));
+    fireEvent.click(toggle());
+    expect(toggle().dataset.orbitalShapeChannel).toBe('fill');
+    expect(toggle().getAttribute('aria-label')).toBe('切换调色目标：当前填充色');
+    expect(toggle().getAttribute('aria-pressed')).toBe('true');
+    expect(toggle().querySelector('.orb-channel-label em[data-active="true"]')?.textContent).toBe('填');
+    expect(pigment()).toBe(shapeFill);
+    chooseQuick('#008855');
+    expectShapeColors(strokeTone, '#008855');
+    const fillTone = chooseLens(6);
+    expectShapeColors(strokeTone, fillTone);
+    expect(pigment()).toBe(fillTone);
+
+    fireEvent.click(slot(shapeIndex));
+    expect(toggle().dataset.orbitalShapeChannel).toBe('fill');
+    fireEvent.click(choice('仅描边'));
+    expect(pigment()).toBe(strokeTone);
+    fireEvent.click(choice('描边+实心'));
+    expect(toggle().dataset.orbitalShapeChannel).toBe('fill');
+    expect(pigment()).toBe(fillTone);
+  });
+
+  it('routes prism pointer and wheel edits and eyedropper samples to the active fill pigment', () => {
+    openShape({ fillMode: 'both' });
+    fireEvent.click(element(channel));
+    fireEvent.click(primary());
+    const { send } = railGesture('prism');
+    send('pointerdown', 27);
+    send('pointerup', 43);
+    const prismColor = slider('prism').getAttribute('aria-valuetext')!;
+    expect(prismColor).not.toBe(shapeFill);
+    expectShapeColors(shapeStroke, prismColor);
+    fireEvent.wheel(slider('prism'), { deltaY: -100 });
+    expect(state().shapeConfig.fillColor).not.toBe(prismColor);
+    expectShapeColors(shapeStroke, pigment());
+
+    const canvas = element('.ink-canvas');
+    vi.spyOn(canvas, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 400, 300));
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({ drawImage: vi.fn(),
+      getImageData: () => ({ data: new Uint8ClampedArray([18, 52, 86, 255]) }), fillRect: vi.fn(),
+    } as unknown as CanvasRenderingContext2D);
+    fireEvent.click(element(eyedropper));
+    const layer = element(picker);
+    const press = { pointerType: 'pen', pointerId: 5, clientX: 20, clientY: 20 };
+    fireEvent.pointerDown(layer, press);
+    fireEvent.pointerUp(layer, press);
+    expect(document.querySelector(picker)).toBeNull();
+    expectShapeColors(shapeStroke, '#123456');
+    expect(pigment()).toBe('#123456');
+  });
+
+  it('dismisses on the active slot, Escape and outside pen contact without intercepting the canvas', () => {
+    mount();
+    fireEvent.click(slot(0));
+    expect(element(detail).dataset.slotIndex).toBe('0');
+    fireEvent.click(slot(0));
+    expect(document.querySelector(detail)).toBeNull();
+    fireEvent.click(slot(0));
+    fireEvent.keyDown(choice('签字笔'), { key: 'Escape' });
+    expect(document.querySelector(detail)).toBeNull();
+    fireEvent.click(slot(0));
+    const canvas = element('.ink-canvas');
+    const reached = vi.fn((event: Event) => event.stopPropagation());
+    canvas.addEventListener('pointerdown', reached);
+    expect(fireEvent.pointerDown(canvas, { pointerType: 'pen', buttons: 1 })).toBe(true);
+    expect(reached).toHaveBeenCalledOnce();
+    expect(document.querySelector(detail)).toBeNull();
+    expect(slot(0).getAttribute('aria-pressed')).toBe('true');
+  });
+
+  it.each([[424, 800], [1000, 455]])('refits the detail in a %i × %i workspace', (width, height) => {
+    mount();
+    vi.spyOn(element('.ink-workspace'), 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, width, height));
+    fireEvent(window, new Event('resize'));
+    const daily = Math.round(416 * Math.min(1, (width - 40) / 420, (height - 64) / 420));
+    const withDetail = Math.round(416 * Math.min(1, (width - 24) / 456, (height - 64) / 456));
+    expect(stage().style.width).toBe(`${daily}px`);
+    fireEvent.click(slot(0));
+    expect(stage().style.width).toBe(`${withDetail}px`);
+    expect(stage().style.height).toBe(`${withDetail}px`);
+    expect(element('.orb-plane').style.width).toBe('416px');
+    expect(element('.orb-plane').style.height).toBe('416px');
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(stage().style.width).toBe(`${daily}px`);
+  });
+
+  it('uses smoked dark glass and mirrors all Track 4 and Track 5 beads around the left-handed origin', () => {
+    useInkStore.setState({
+      workspaceSettings: { ...state().workspaceSettings, handedness: 'right' },
+      themeSettings: { ...state().themeSettings, mode: 'dark' },
+    });
+    openShape({ fillMode: 'both' });
+    const subarc = element(detail);
+    expect(subarc.dataset.glassTone).toBe('dark');
+    expect(subarc.dataset.mirrored).toBe('false');
+    const positions = () => [...all(`${group('图形类型')} button`), ...all(category), ...all(param)].map(point);
+    expectTracks('图形类型', shapeAngles, [42, 34, 26, 18, 10]);
+    const right = positions();
+    fireEvent.click(element('[data-orbital-mirror]'));
+    expect(subarc.dataset.mirrored).toBe('true');
+    expect(subarc.dataset.glassTone).toBe('dark');
+    expectTracks('图形类型', shapeAngles, [42, 34, 26, 18, 10], true);
+    const left = positions();
+    expect(left).toHaveLength(right.length);
+    left.forEach(({ x, y }, index) => {
+      expect(x).toBeCloseTo(416 - right[index].x);
+      expect(y).toBeCloseTo(right[index].y);
+    });
   });
 });
 
@@ -569,7 +1050,6 @@ describe('orbital eyedropper', () => {
     const original = selectPair();
     const canvas = element('.ink-canvas');
     vi.spyOn(canvas, 'getBoundingClientRect').mockReturnValue(new DOMRect(20, 30, 400, 300));
-    fireEvent.click(primary());
     fireEvent.click(element(eyedropper));
     const layer = element(picker);
     const loupe = layer.querySelector('canvas')!;

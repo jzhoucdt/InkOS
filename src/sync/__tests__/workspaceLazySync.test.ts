@@ -9,6 +9,7 @@ import type { CanvasPageFrame, CanvasTargetId, DocRefCard, Folder, RemoteSession
 import { listDeviceRecords, resetDeviceSyncState } from '../deviceSyncState';
 import { multiWindowSync } from '../multiWindowSync';
 import { REQUEST_TIMEOUT_MS } from '../requestTimeout';
+import { decodeStrokeFromWire } from '../strokeCompactCodec';
 import { REMOTE_SESSION_KV_KEY } from '../sessionHandoff';
 import { createSyncClient, createSyncOperation, type MetadataBootstrapResponse,
   type SyncOperation, type WorkspaceSyncResponse } from '../syncClient';
@@ -54,6 +55,8 @@ describe('metadata-first workspace sync', () => {
   beforeEach(async () => {
     useInkStore.setState(useInkStore.getInitialState(), true);
     await inkDb.open();
+    await useInkStore.getState().hydrateFromDb();
+    useInkStore.setState({ workspaceSettings: { ...useInkStore.getInitialState().workspaceSettings, ...config } });
     scope = await ownerRoomVersionScope(config);
     stateKey = `workspace-sync:${scope}`;
   });
@@ -129,7 +132,7 @@ describe('metadata-first workspace sync', () => {
   });
 
   it('publishes shelf metadata, versions, and session before uploading offline changes', async () => {
-    const starter = { ...newDocument('board', '无限白板', 'default'), updatedAt: 0 };
+    const starter = { ...newDocument('board', '无限白板', 'default'), updatedAt: 0, ownerAccountId: undefined };
     const offline = { ...workspace, title: 'Offline title', updatedAt: 50 };
     const deleted: Folder = { id: 'old-folder', name: 'Old', parentId: null, createdAt: 1, updatedAt: 2 };
     const folder: Folder = { ...deleted, id: 'new-folder', name: 'New' };
@@ -186,7 +189,7 @@ describe('metadata-first workspace sync', () => {
       expect(await inkDb.syncVersions.get(`${scope}:folders:${deleted.id}`)).toMatchObject({ timestamp: 10, opId: 'delete-folder' });
       expect(await inkDb.syncVersions.get(`${scope}:toolPresets:${preset.id}`)).toMatchObject({ timestamp: 2, opId: 'remote-preset' });
       expect(await inkDb.kv.get(REMOTE_SESSION_KV_KEY)).toMatchObject({ value: sessionState });
-      expect(await inkDb.kv.get('workspace-sync-account')).toMatchObject({ value: scope });
+      expect(await inkDb.kv.get(`workspace-sync-owner:${scope}`)).toMatchObject({ value: config.accountId });
       expect(await inkDb.kv.get(stateKey)).toMatchObject({ value: { cursor: 30, metadataBootstrapped: true, remoteHydratedWorkspaces: {} } });
     });
 
@@ -226,7 +229,7 @@ describe('metadata-first workspace sync', () => {
 
     await expect(syncWorkspace(config)).resolves.toEqual({ cursor: 30, changed: true });
     expect(await inkDb.documents.get(cloudDefault.id)).toMatchObject({ title: cloudDefault.title });
-    expect(await inkDb.documents.get(existing.id)).toEqual(existing);
+    expect(await inkDb.documents.get(existing.id)).toEqual({ ...existing, ownerAccountId: config.accountId });
     expect(await inkDb.syncVersions.get(`${scope}:documents:${existing.id}`)).toMatchObject({ timestamp: 50, opId: 'newer-stored' });
   });
 
@@ -506,8 +509,10 @@ describe('metadata-first workspace sync', () => {
     const incoming = { ...stroke('legacy-incoming', 'board:study', 42), cluster_id: 'cluster-legacy', transcription };
     const outgoing = createSyncOperation('strokes', workspace.id, 'legacy-outgoing', incoming, 42);
     const prepared = await prepareOwnerRoomOperation(config, outgoing);
-    expect(prepared.value).toEqual({ ...incoming, transcription: cleanTranscription });
-    expect((prepared.value as Stroke).transcription).not.toHaveProperty('strokeIds');
+    expect('points' in (prepared.value as Record<string, unknown>)).toBe(false);
+    const decodedOutgoing = decodeStrokeFromWire(prepared.value as Record<string, unknown>);
+    expect(decodedOutgoing).toEqual({ ...incoming, transcription: cleanTranscription });
+    expect(decodedOutgoing.transcription).not.toHaveProperty('strokeIds');
 
     mockApi((url) => {
       expect(url.pathname).toBe('/api/sync/workspace/study');

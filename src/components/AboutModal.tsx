@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react';
 import { runtimeAdapter, type RuntimeInfo } from '../runtime/adapter';
 import { APP_VERSION } from '../runtime/appUpdater';
 import type { DesktopUpdaterController } from '../runtime/useDesktopUpdater';
+import { BetaBadge } from './BetaBadge';
 import { DesktopUpdaterSection } from './DesktopUpdaterSection';
 import { Dialog } from './Dialog';
 import { InkMark } from './LibraryView';
@@ -62,7 +63,9 @@ export function AboutModal({ onClose, updater }: { onClose(): void; updater?: De
           <InkMark size={42} />
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-              <h3 className="font-display m-0 text-xl font-semibold tracking-tight">InkOS</h3>
+              <h3 className="font-display m-0 flex flex-wrap items-center gap-x-2 gap-y-1 text-xl font-semibold tracking-tight">
+                <span className="inline-flex items-center gap-2 whitespace-nowrap">素幅 <BetaBadge /></span><span>· Folven Canvas</span>
+              </h3>
               <span className="font-mono-tabular rounded-full bg-[var(--lg-well-bg)] px-2 py-0.5 text-[11px] text-[var(--ink-text-secondary)]">v{runtime?.version ?? APP_VERSION}</span>
             </div>
             <p className="apple-row-desc">手写笔优先的 PDF 精读与无限画布笔记</p>
@@ -75,12 +78,13 @@ export function AboutModal({ onClose, updater }: { onClose(): void; updater?: De
           </div>)}
         </dl>
       </section>
+      <p className="m-0 text-[12px] text-[var(--ink-text-secondary)]">运营主体 · 折跃（南京）科技有限公司</p>
       <DesktopUpdaterSection updater={updater} />
       <div className="apple-inset-card px-4 py-3.5">
         <p className="m-0 text-[12px] leading-relaxed text-[var(--ink-text-secondary)]">
-          InkOS 是自由软件，依据 GNU Affero 通用公共许可证第 3 版（AGPL-3.0-only）发布，不附带任何担保。若你修改本程序并通过网络向用户提供服务，须向这些用户提供对应的完整源代码。
+          素幅 是自由软件，依据 GNU Affero 通用公共许可证第 3 版（AGPL-3.0-only）发布，不附带任何担保。若你修改本程序并通过网络向用户提供服务，须向这些用户提供对应的完整源代码。
         </p>
-        <a href="https://www.gnu.org/licenses/agpl-3.0.html" target="_blank" rel="noreferrer" className="mt-2 inline-flex items-center gap-1 text-[12px] font-medium text-[light-dark(#007aff,#0a84ff)] no-underline hover:underline">
+        <a href="https://www.gnu.org/licenses/agpl-3.0.html" target="_blank" rel="noreferrer" className="mt-2 inline-flex items-center gap-1 text-[12px] font-medium text-[var(--fv-ink-primary)] no-underline hover:underline">
           阅读许可证全文<ExternalLink size={13} strokeWidth={1.5} aria-hidden="true" />
         </a>
       </div>

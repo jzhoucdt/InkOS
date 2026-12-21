@@ -22,12 +22,117 @@ function height(outline: number[][]) {
   return Math.max(...values) - Math.min(...values)
 }
 
+function headWidth(outline: number[][], boundary: number) {
+  const head = outline.filter(([x]) => x <= boundary)
+  for (const [index, [x, y]] of outline.entries()) {
+    const [nextX, nextY] = outline[(index + 1) % outline.length]
+    if ((x < boundary && nextX > boundary) || (x > boundary && nextX < boundary)) {
+      head.push([boundary, y + (nextY - y) * (boundary - x) / (nextX - x)])
+    }
+  }
+  return height(head)
+}
+
+function crossSectionWidth(outline: number[][], x: number) {
+  const intersections: number[] = []
+  for (const [index, [startX, startY]] of outline.entries()) {
+    const [endX, endY] = outline[(index + 1) % outline.length]
+    if (startX === endX) {
+      if (startX === x) intersections.push(startY, endY)
+    } else if ((startX <= x && endX >= x) || (endX <= x && startX >= x)) {
+      intersections.push(startY + (endY - startY) * (x - startX) / (endX - startX))
+    }
+  }
+  return intersections.length > 0 ? Math.max(...intersections) - Math.min(...intersections) : 0
+}
+
+describe('writing brush starts and taps', () => {
+  it.each([
+    ['fountain', false], ['fountain', true], ['gel', false], ['gel', true],
+  ] as const)('keeps the %s head stable from one to eight samples (final: %s)', (kind, isFinal) => {
+    const preset = { ...brush(kind, .25), size: 1.4 }
+    const points = line(7, 8, .05).map((point) => ({ ...point, x: point.x * 1.1 }))
+    const widths = points.map((_, index) => {
+      const outline = buildStrokeOutline(points.slice(0, index + 1), preset, 1, { pointerType: 'pen', isFinal })
+      return headWidth(outline, 2 * preset.size)
+    })
+
+    if (!isFinal) expect(widths[0]).toBeLessThan(preset.size)
+    let widest = 0
+    for (const [index, width] of widths.entries()) {
+      expect(width, `head width at sample ${index + 1}`).toBeGreaterThan(0)
+      // Allow for subpixel variation in the vertices of the rounded cap.
+      expect(width, `head width at sample ${index + 1}`).toBeGreaterThanOrEqual(widest - .05)
+      widest = Math.max(widest, width)
+    }
+  })
+
+  it.each(['fountain', 'gel'] as const)('keeps the %s head stable as a pen confirms placeholder pressure', (kind) => {
+    const preset = { ...brush(kind, .25), size: 1.4 }
+    for (const pressure of [0, .5]) {
+      const points = line(7, 8, pressure).map((point) => ({ ...point, x: point.x * 1.1 }))
+      const widths = [5, 6, 7, 8].map((count) => headWidth(
+        buildStrokeOutline(points.slice(0, count), preset, 1, { pointerType: 'pen', isFinal: false }),
+        2 * preset.size,
+      ))
+      for (const width of widths.slice(1)) expect(Math.abs(width - widths[0])).toBeLessThan(.05)
+    }
+  })
+
+  it.each(['fountain', 'gel'] as const)('eases the final %s head into a taper beyond the dot cutoff', (kind) => {
+    const preset = { ...brush(kind, .25), size: 1.4 }
+    const widths = [8.99, 9, 9.01, 9.5, 10, 10.5, 11].map((length) => {
+      const points = line(12, 8, .05).map((point) => ({ ...point, x: point.x * length / 12 }))
+      const outline = buildStrokeOutline(points, preset, 1, { pointerType: 'pen', isFinal: true })
+      return headWidth(outline, 2 * preset.size)
+    })
+    expect(Math.abs(widths[2] - widths[0])).toBeLessThan(.05)
+    for (let index = 3; index < widths.length; index++) {
+      expect(Math.abs(widths[index] - widths[index - 1])).toBeLessThan(.15)
+    }
+    expect(widths.at(-1)).toBeLessThan(widths[0])
+  })
+
+  it.each(writing.flatMap((kind) => [0, 4, 8].map((drift) => ({ kind, drift }))))(
+    'keeps a $kind tap with $drift px of drift visibly wide at light pressure', ({ kind, drift }) => {
+      const preset = { ...brush(kind, .25), size: 1.4 }
+      const outline = buildStrokeOutline(line(drift, 8, .05), preset, 1, { pointerType: 'pen', isFinal: true })
+
+      // Motion lies along X, so Y measures ink thickness independently of drift.
+      expect(height(outline)).toBeGreaterThanOrEqual(Math.max(preset.size * .65, 1.35))
+    },
+  )
+})
+
 describe('writing brush morphology', () => {
+  it.each(['fountain', 'gel'] as const)('keeps light %s marks above the physical nib floor', (kind) => {
+    const preset = { ...brush(kind), size: 1.4 }
+    const minimumWidth = Math.max(preset.size * .35, .9)
+    const tap = buildStrokeOutline(line(6, 2, .02), preset, 1, { pointerType: 'pen', isFinal: true })
+    expect(height(tap)).toBeGreaterThanOrEqual(minimumWidth)
+
+    const lightPoints = line(18, 2, .02)
+    const zeroMidpoint = line(18, 2, .02).map((point, index) => index === 9 ? { ...point, pressure: 0 } : point)
+    for (const points of [lightPoints, zeroMidpoint]) {
+      const outline = buildStrokeOutline(points, preset, 1, { pointerType: 'pen', isFinal: true })
+      expect(crossSectionWidth(outline, 9)).toBeGreaterThanOrEqual(minimumWidth)
+    }
+  })
+
+  it('preserves fountain pressure contrast above the nib floor', () => {
+    const preset = { ...brush('fountain'), size: 1.4 }
+    const light = buildStrokeOutline(line(60, 2, .15), preset, 1, { pointerType: 'pen' })
+    const heavy = buildStrokeOutline(line(60, 2, .9), preset, 1, { pointerType: 'pen' })
+    const lightWidth = crossSectionWidth(light, 30)
+    const heavyWidth = crossSectionWidth(heavy, 30)
+    expect(heavyWidth).toBeGreaterThan(lightWidth * 1.4)
+  })
+
   it.each([
     ['fountain', 10, 14], ['gel', 5.8, 8.8], ['ballpoint', 4, 6.6],
   ] as const)('ramps %s from a full dot to asymmetric eased tapers', (kind, entry, exit) => {
     const dot = render(line(3), kind)
-    const medium = render(line(16), kind)
+    const medium = render(line(18), kind)
     const long = render(line(100), kind)
     expect(height(dot.outline)).toBeGreaterThan(3)
     for (const [side, maximum] of [['start', entry], ['end', exit]] as const) {

@@ -93,7 +93,7 @@ def _object_members(data, index, depth):
         index = _WHITESPACE.match(data, index + 1).end()
 
 
-def json_members(source, *, envelope=False):
+def json_members(source, *, envelope=False, inspect=None):
     """Yield top-level key and value spans while validating the entire JSON object."""
     size = os.fstat(source.fileno()).st_size
     if not size:
@@ -116,6 +116,8 @@ def json_members(source, *, envelope=False):
             end = _WHITESPACE.match(data, end).end() + 1
             if _WHITESPACE.match(data, end).end() != size:
                 raise ValueError("Trailing data after snapshot")
+            if inspect is not None:
+                inspect(data)
         except IndexError as exc:
             raise ValueError("Incomplete snapshot JSON") from exc
 
@@ -133,10 +135,11 @@ def write_response(output, snapshot_id, created_at, write_state, write_extras=No
 
 
 class SnapshotPayload:
-    def __init__(self, source, state_span, extras):
+    def __init__(self, source, state_span, extras, blob_refs):
         self.source = source
         self.state_span = state_span
         self.extras = extras
+        self.blob_refs = blob_refs
 
     def write_state(self, output):
         copy_span(self.source, output, *self.state_span)

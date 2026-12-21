@@ -14,6 +14,7 @@ import pytest
 from mcp.ink_mcp_http import create_http_app, create_mcp_server
 from mcp.ink_mcp_server import RpcError, dispatch
 from mcp.ink_store import make_operation, millis
+from mcp.tools.common import frame_untrusted_text
 from server.app.db import Database
 from server.app.main import create_app
 
@@ -245,7 +246,10 @@ def test_crud_live_acl_atomic_conflict_and_selective_undo(study):
     assert set(undo["reverted"]) == {original, "undo"}
     assert undo["skipped"] == [{"entityId": "changed", "reason": "modified_after_batch"}]
     notes = study.canvas("query_elements", kinds=["note"])["elements"]
-    assert {n["elementId"]: n["value"]["content"] for n in notes} == {original: "before", "changed": "human"}
+    assert {n["elementId"]: n["value"]["content"] for n in notes} == {
+        original: frame_untrusted_text("before"),
+        "changed": frame_untrusted_text("human"),
+    }
     study.share("viewer")
     assert study.call("query_permissions", workspaceId=WS)["scopes"] == ["read"]
     denied = study.canvas("import_content", operation="text", text="refused", error=403)
@@ -276,7 +280,8 @@ def test_mutation_contract_and_transaction_rollback(study):
     ]:
         study.canvas("mutate_elements", operation=action, entities=[{**entity, **fields}])
     item, = study.canvas("query_elements", bbox=[500, 190, 550, 225], layerId="ai-student")["elements"]
-    assert item["value"]["content"] == "revised" and item["value"]["z"] == 37
+    assert item["value"]["content"] == frame_untrusted_text("revised")
+    assert item["value"]["z"] == 37
     assert item["bbox"]["width"] == 150 and item["bbox"]["y"] == 200
     study.canvas("mutate_elements", operation="delete", entities=[entity])
     assert not study.canvas("query_spatial", operation="occupied_rects", includeKinds=["note"])["rects"]
@@ -285,12 +290,12 @@ def test_mutation_contract_and_transaction_rollback(study):
 def test_transcription_annotations_and_video_links(study):
     result = study.canvas("anchor_to", targetRef={"clusterId": "ocr:hand"}, placement="right",
                           size={"width": 60, "height": 20})
-    assert result["resolvedBbox"]["x"] == 186
+    assert result["resolvedBbox"]["x"] == 196
     marks = study.canvas("manage_annotations", operation="transcription",
                          items=[{"clusterId": "ocr:hand", "text": "recognized"}])
     key, = marks["elementIds"]
     study.canvas("manage_annotations", operation="update", items=[{"entityId": key, "text": "corrected"}])
-    assert study.canvas("extract_content", operation="text")["text"] == "corrected"
+    assert study.canvas("extract_content", operation="text")["text"] == frame_untrusted_text("corrected")
     original, = study.canvas("query_elements", layerId="paper")["elements"]
     assert "transcription" not in original["value"]
     video = {"kind": "video-timestamp", "targetId": "doc:study", "resourceId": "lecture", "timestampSec": 12.5}

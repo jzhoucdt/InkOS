@@ -1,7 +1,7 @@
 import { liveQuery } from 'dexie';
-import { Check, Cpu, Database, Info, LogIn, Moon, PenLine, RotateCcw, ScanText, Sun, Palette, X } from 'lucide-react';
+import { Check, Cpu, Database, Info, LogIn, LogOut, Moon, PenLine, RotateCcw, ScanText, Sun, Palette, X } from 'lucide-react';
 import { useEffect, useId, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react';
-import { PAPER_TONE_PRESETS, paperColors, paperLineColors, resolvePaperBackground, resolvePaperLineColor } from '../canvas/paperRenderer';
+import { PAPER_TONE_PRESETS, paperColors, paperLineColors, resolvePaperBackground, resolvePaperLineColor, resolvePaperTone } from '../canvas/paperRenderer';
 import { clearTileCaches, getTileCacheStats } from '../canvas/tileCache';
 import { useSyncDisplay } from '../sync/syncDisplay';
 import { DEFAULT_ACCENT, effectiveAccent, suiteConfig } from '../config/suiteConfig';
@@ -14,9 +14,10 @@ import { APP_VERSION } from '../runtime/appUpdater';
 import { clearHandwritingFont, restoreHandwritingFont, setHandwritingFont } from '../runtime/handwritingFont';
 import type { DesktopUpdaterController } from '../runtime/useDesktopUpdater';
 import { flushLibrary, refreshLibrary } from '../store/library';
+import type { ExternalDriveWorkspace } from './ExternalDriveModal';
 import { resolveMathAutoMode } from '../store/libraryState';
 import { resolveBoardPaper, useInkStore } from '../store/useInkStore';
-import { normalizeSyncUrl, type SyncConfig } from '../sync/syncClient';
+import { createSyncClient, normalizeSyncUrl, type SyncConfig } from '../sync/syncClient';
 import { clearActiveSuiteProfile } from '../sync/ssoClient';
 import { listWorkspaceSnapshots, restoreWorkspaceSnapshot, saveWorkspaceSnapshot, type WorkspaceSnapshot } from '../sync/workspaceSync';
 import type { MathAutoMode, PaperPattern, PaperTone, PenBoxStyle, StylusButtonAction, StylusSettings } from '../types/ink';
@@ -27,13 +28,20 @@ import { LiquidSelect } from '../ui/glass/LiquidSelect';
 import { LiquidSlider } from '../ui/glass/LiquidSlider';
 import { LiquidSwitch } from '../ui/glass/LiquidSwitch';
 import { libraries } from './AboutModal';
+import { BetaBadge } from './BetaBadge';
 import { DesktopUpdaterSection } from './DesktopUpdaterSection';
 import { Dialog } from './Dialog';
+import { CloudStorageManager } from './CloudStorageManager';
+import { ExternalDriveSettingsSection } from './ExternalDriveModal';
 import { PersonalGlyphSettings } from './PersonalGlyphSettings';
+import { LifeosAccountLink } from './SuiteControls';
+import { McpTokensSection } from './McpTokensSection';
+import { requestAccountLogout } from './LogoutConfirmModals';
+import { requestOfflineDetachWizard } from './OfflineDetachWizardModal';
 import './settingsModal.css';
 
 const accents = [
-  { color: DEFAULT_ACCENT, name: '系统蓝' },
+  { color: DEFAULT_ACCENT, name: '中性黑白' },
   { color: '#34C759', name: '绿色' },
   { color: '#FF9500', name: '橙色' },
   { color: '#FF3B30', name: '红色' },
@@ -63,8 +71,8 @@ function Section({ title, desc, children, aside }: { title: string; desc?: React
   </section>;
 }
 
-function Row({ label, desc, children }: { label: ReactNode; desc?: ReactNode; children: ReactNode }) {
-  return <div className="apple-row settings-control-row">
+function Row({ label, desc, children, className = '' }: { label: ReactNode; desc?: ReactNode; children: ReactNode; className?: string }) {
+  return <div className={`apple-row settings-control-row ${className}`}>
     <div className="min-w-0">
       <div className="apple-row-title">{label}</div>
       {desc && <div className="apple-row-desc">{desc}</div>}
@@ -251,14 +259,15 @@ const paperPatterns: { value: PaperPattern; label: string }[] = [
 ];
 
 const paperTones: PaperTone[] = [
-  'kokuyo', 'cream', 'white', 'mist', 'sage', 'ice', 'blush', 'kraft', 'dark', 'chalkboard', 'blueprint',
+  'auto', 'cream', 'white', 'mist', 'sage', 'ice', 'blush', 'kraft', 'dark', 'chalkboard', 'blueprint',
 ];
 
 function SettingsPaperControls() {
   const paper = useInkStore((state) => resolveBoardPaper(state));
+  const darkTheme = useInkStore((state) => state.themeSettings.mode === 'dark');
   const change = useInkStore((state) => state.setBoardPaper);
-  const background = resolvePaperBackground(paper);
-  const line = resolvePaperLineColor(paper);
+  const background = resolvePaperBackground(paper, darkTheme);
+  const line = resolvePaperLineColor(paper, darkTheme);
 
   return <Section title="全局默认纸张模板">
     <Row label="网格样式">
@@ -274,8 +283,8 @@ function SettingsPaperControls() {
           const { label, dark } = PAPER_TONE_PRESETS[tone];
           const selected = tone === paper.tone;
           return <button key={tone} type="button" className="settings-swatch" title={label} aria-label={label} aria-pressed={selected} onClick={() => change({ tone })}>
-            <span className="settings-paper-chip" style={{ background: paperColors[tone], color: dark ? '#FFFFFF' : '#1C1C1E' }}>
-              <svg width="30" height="14" viewBox="0 0 30 14" aria-hidden="true"><path d="M0 4.5H30M0 9.5H30" stroke={paperLineColors[tone]} /></svg>
+            <span className="settings-paper-chip" style={{ background: paperColors[resolvePaperTone(tone, darkTheme)], color: dark ? '#FFFFFF' : '#1C1C1E' }}>
+              <svg width="30" height="14" viewBox="0 0 30 14" aria-hidden="true"><path d="M0 4.5H30M0 9.5H30" stroke={paperLineColors[resolvePaperTone(tone, darkTheme)]} /></svg>
               {selected && <Check size={13} aria-hidden="true" />}
             </span>
             <span>{label}</span>
@@ -315,7 +324,7 @@ function InputSettings({ hudOpen, onToggleHud }: { hudOpen?: boolean; onToggleHu
           options={[{ value: 'fine', label: '精细' }, { value: 'normal', label: '适中' }, { value: 'fast', label: '快速' }]} />
       </Row>
       <Toggle label="拷贝选区保留纸张背景"
-        desc="Ctrl+C 粘贴到外部应用时自动附带当前纸张底色与留白；InkOS 内部粘贴仍保持透明矢量"
+        desc="Ctrl+C 粘贴到外部应用时自动附带当前纸张底色与留白；素幅内部粘贴仍保持透明矢量"
         checked={settings.copyWithPaperBackground !== false} change={(copyWithPaperBackground) => setSettings({ copyWithPaperBackground })} />
     </Section>
     <Section title="压感曲线">
@@ -464,27 +473,42 @@ function SnapshotSettings({ config }: { config: SyncConfig }) {
   </Section>;
 }
 
-function SyncSettings({ onSync, syncStatus, onCloudAuth }: Pick<SettingsModalProps, 'onSync' | 'syncStatus' | 'onCloudAuth'>) {
+function SyncSettings({ onSync, syncStatus, onCloudAuth, externalDriveWorkspace }: Pick<
+  SettingsModalProps, 'onSync' | 'syncStatus' | 'onCloudAuth' | 'externalDriveWorkspace'>) {
   const display = useSyncDisplay();
   syncStatus ??= display.status;
   const settings = useInkStore((state) => state.workspaceSettings);
   const change = useInkStore((state) => state.setWorkspaceSettings);
   const [draft, setDraft] = useState<{ serverUrl: string; authToken: string }>();
   const [connectionError, setConnectionError] = useState('');
+  const officialUrl = suiteConfig.cloud?.defaultServerUrl?.trim() ?? '';
+  const [mode, setMode] = useState<'local' | 'cloud' | 'self-hosted'>(() => settings.syncMode && !settings.syncEnabled
+    ? settings.syncMode : settings.syncEnabled
+      ? settings.syncMode === 'cloud' || officialUrl && settings.serverUrl.trim() === officialUrl ? 'cloud' : 'self-hosted'
+      : 'local');
+  useEffect(() => {
+    if (!settings.syncEnabled && !settings.authToken && settings.syncMode === 'local') setMode('local');
+  }, [settings.syncEnabled, settings.authToken, settings.syncMode]);
+  const serverUrlLocked = import.meta.env.VITE_LOCK_SERVER_URL === 'true' && Boolean(settings.serverUrl.trim());
   const serverUrl = settings.serverUrl.trim();
-  const connection = draft ?? settings;
+  const connection = { serverUrl: serverUrlLocked ? settings.serverUrl : (draft?.serverUrl ?? settings.serverUrl),
+    authToken: draft?.authToken ?? settings.authToken };
   const dirty = connection.serverUrl !== settings.serverUrl || connection.authToken !== settings.authToken;
   const failed = syncStatus?.startsWith('同步失败') || syncStatus?.startsWith('登录已过期');
   function saveConnection(): boolean {
     if (!dirty) return true;
+    if (settings.authToken && (settings.accountId || !connection.authToken.trim() || connection.serverUrl !== settings.serverUrl)) {
+      requestAccountLogout();
+      return false;
+    }
     const nextUrl = connection.serverUrl.trim();
-    try { if (nextUrl) normalizeSyncUrl(nextUrl); }
+    try { if (!serverUrlLocked && nextUrl) normalizeSyncUrl(nextUrl); }
     catch (reason) {
       setConnectionError(reason instanceof Error ? reason.message : '同步服务器地址无效');
       return false;
     }
     clearActiveSuiteProfile();
-    change({ serverUrl: nextUrl, authToken: connection.authToken.trim(), accountId: undefined });
+    change({ ...(!serverUrlLocked && { serverUrl: nextUrl }), authToken: connection.authToken.trim(), accountId: undefined });
     setConnectionError('');
     setDraft(undefined);
     return true;
@@ -493,35 +517,100 @@ function SyncSettings({ onSync, syncStatus, onCloudAuth }: Pick<SettingsModalPro
     setDraft({ serverUrl: connection.serverUrl, authToken: connection.authToken, ...patch });
     setConnectionError('');
   };
+  const persistPreference = (patch: { inkos_default_sync_mode?: 'cloud' | 'local'; inkos_startup_behavior?: 'restore_last' | 'always_bookshelf' }) => {
+    change({ ...(patch.inkos_default_sync_mode && { defaultSyncMode: patch.inkos_default_sync_mode }),
+      ...(patch.inkos_startup_behavior && { startupBehavior: patch.inkos_startup_behavior }) });
+    if (settings.syncEnabled && serverUrl && settings.authToken && navigator.onLine !== false) {
+      void createSyncClient({ serverUrl, authToken: settings.authToken, accountId: settings.accountId })
+        .patchPreferences(patch).catch((reason: unknown) => setConnectionError(reason instanceof Error ? reason.message : '偏好已保存在本机，账号同步暂不可用'));
+    }
+  };
+  function chooseMode(next: 'local' | 'cloud' | 'self-hosted') {
+    if (next === 'local' && (settings.syncEnabled || Boolean(settings.authToken))) {
+      requestOfflineDetachWizard();
+      return;
+    }
+    if (next === mode) return;
+    setMode(next);
+    setConnectionError('');
+    if (next === 'local') {
+      change({ syncEnabled: false, syncMode: next, defaultSyncMode: 'local' });
+      return;
+    }
+    change({ syncEnabled: false, syncMode: next });
+    if (next === 'cloud' && officialUrl && !settings.authToken) setDraft({ serverUrl: officialUrl, authToken: '' });
+  }
+  function connect() {
+    if (!connection.serverUrl.trim()) {
+      setConnectionError('请输入并确认同步服务器地址');
+      return;
+    }
+    if (saveConnection()) onCloudAuth?.();
+  }
   return <div className="settings-groups">
-    <Section title="同步模式">
-      <Row label="工作区存储" desc={settings.syncEnabled ? '与自己的 InkOS 同步服务器双向同步' : '数据只保存在本机 IndexedDB'}>
-        <LiquidSegmented compact ariaLabel="同步模式" value={settings.syncEnabled} onChange={(syncEnabled) => change({ syncEnabled })}
-          options={[{ value: false, label: '仅本地' }, { value: true, label: '自托管同步' }]} />
-      </Row>
+    <Section title="云同步与服务器" desc="选择适合你的存储方式，随时可以切换。">
+      <div className="settings-sync-modes" role="radiogroup" aria-label="云同步与服务器">
+        {([
+          ['local', '仅本机离线', '数据保存在这台设备，随时导出 .inkos 备份或 PDF。'],
+          ['cloud', '官方云同步 (Folven Cloud)', '使用织野账号 · Folven ID 连接官方云端。'],
+          ['self-hosted', '自托管服务器 (Self-Hosted)', '连接自己的服务器，支持密码、PAT 与 OIDC。'],
+        ] as const).map(([value, label, description]) => <button key={value} type="button" role="radio" aria-checked={mode === value}
+          className="settings-sync-mode" onClick={() => chooseMode(value)}>
+          <span className="settings-sync-mode-radio" aria-hidden="true" /><span><strong>{label}</strong><small>{description}</small></span>
+        </button>)}
+      </div>
+      {mode === 'local' && <p className="apple-row apple-row-desc" role="status">仅本机离线已启用，云同步与账号网络连接已暂停。</p>}
+      {(settings.syncEnabled || Boolean(settings.authToken)) && <div className="apple-row settings-actions">
+        <LiquidPillButton size="sm" onClick={requestOfflineDetachWizard}>断开同步，退回仅本机模式</LiquidPillButton>
+      </div>}
     </Section>
-    {(settings.syncEnabled || suiteConfig.cloud?.enabled) && <Section title="同步服务器" aside={<span className={`flex items-center gap-1.5 text-[11px] ${failed ? 'text-amber-600 dark:text-amber-400' : 'text-[var(--ink-text-muted)]'}`} role="status">
-      <span className={`h-1.5 w-1.5 rounded-full ${failed ? 'bg-amber-500' : syncStatus?.startsWith('上次同步') ? 'bg-emerald-500' : 'bg-[var(--ink-text-muted)]'}`} />{syncStatus || '尚未同步'}</span>}>
-      <label className="apple-row settings-field-row">
-        <span className="apple-row-title">服务器地址</span>
-        <input className="ink-glass-input font-mono-tabular" type="text" inputMode="url" autoComplete="off" placeholder="https://sync.example.com" value={connection.serverUrl}
+    {mode !== 'local' && <Section title={mode === 'cloud' ? '官方云同步' : '自托管服务器'} aside={<span className="apple-row-desc" role="status">{syncStatus || '尚未连接'}</span>}>
+      {(!serverUrlLocked || !connection.serverUrl) && <label className="apple-row settings-field-row">
+        <span className="apple-row-title">{mode === 'cloud' ? '官方云端地址' : '服务器地址'}</span>
+        <input className="ink-glass-input font-mono-tabular" type="url" inputMode="url" autoComplete="off" placeholder="https://sync.example.com" value={connection.serverUrl}
           onChange={(event) => editConnection({ serverUrl: event.currentTarget.value, authToken: '' })} />
-      </label>
-      <label className="apple-row settings-field-row">
-        <span className="apple-row-title">访问令牌（可选）</span>
+      </label>}
+      {mode === 'cloud' && <p className="apple-row apple-row-desc">确认官方云端地址后，使用织野账号 · Folven ID 登录。</p>}
+      {mode === 'self-hosted' && <label className="apple-row settings-field-row">
+        <span className="apple-row-title">个人访问令牌 (PAT，可选)</span>
         <input className="ink-glass-input" type="password" autoComplete="off" value={connection.authToken}
           onChange={(event) => editConnection({ authToken: event.currentTarget.value })} />
-      </label>
+      </label>}
+      <div className="apple-row settings-actions">
+        {dirty && <LiquidPillButton size="sm" onClick={saveConnection}>保存连接设置</LiquidPillButton>}
+        {onCloudAuth && <LiquidPillButton size="sm" variant="prominent" onClick={connect}><LogIn size={14} />{mode === 'self-hosted' ? '登录 / 注册服务器账号' : '登录织野账号 · Folven ID'}</LiquidPillButton>}
+        {mode === 'self-hosted' && <LiquidPillButton size="sm" disabled={!connection.serverUrl.trim()} onClick={() => { if (saveConnection()) change({ syncEnabled: true, syncMode: mode }); }}>启用服务器同步</LiquidPillButton>}
+        {mode === 'cloud' && settings.authToken && <LiquidPillButton size="sm" onClick={() => change({ syncEnabled: true, syncMode: mode })}>启用云同步</LiquidPillButton>}
+        {settings.authToken && <LiquidPillButton size="sm" onClick={requestAccountLogout}><LogOut size={14} />退出登录</LiquidPillButton>}
+      </div>
+      {connectionError && <p className="settings-feedback text-red-600 dark:text-red-400" role="alert">{connectionError}</p>}
+    </Section>}
+    <Section title="存储偏好">
+      <Row label="新文档默认同步策略" desc={mode === 'local' ? '开启云同步后生效' : undefined}
+        className={mode === 'local' ? 'settings-row-deferred' : undefined}>
+        <LiquidSegmented<'cloud' | 'local'> compact className="settings-cloud-choice" ariaLabel="新文档默认同步策略" value={settings.defaultSyncMode ?? 'local'}
+          onChange={(inkos_default_sync_mode) => persistPreference({ inkos_default_sync_mode })}
+          options={[{ value: 'cloud', label: '默认自动上传到云端' }, { value: 'local', label: '默认仅保存在本机，按需手动上云' }]} />
+      </Row>
+      <Row label="启动时打开">
+        <LiquidSegmented<'restore_last' | 'always_bookshelf'> compact className="settings-cloud-choice" ariaLabel="启动时打开" value={settings.startupBehavior ?? 'restore_last'}
+          onChange={(inkos_startup_behavior) => persistPreference({ inkos_startup_behavior })}
+          options={[{ value: 'restore_last', label: '恢复上次打开的位置' }, { value: 'always_bookshelf', label: '始终打开书架' }]} />
+      </Row>
+    </Section>
+    <CloudStorageManager />
+    {mode !== 'local' && settings.syncEnabled && Boolean(settings.serverUrl.trim()) && Boolean(settings.authToken.trim()) &&
+      <McpTokensSection serverUrl={settings.serverUrl} authToken={settings.authToken} accountId={settings.accountId} />}
+    <ExternalDriveSettingsSection {...externalDriveWorkspace} />
+    {mode !== 'local' && settings.syncEnabled && <Section title="同步状态" aside={<span className={`flex items-center gap-1.5 text-[11px] ${failed ? 'text-amber-600 dark:text-amber-400' : 'text-[var(--ink-text-muted)]'}`} role="status">
+      <span className={`h-1.5 w-1.5 rounded-full ${failed ? 'bg-amber-500' : syncStatus?.startsWith('上次同步') ? 'bg-emerald-500' : 'bg-[var(--ink-text-muted)]'}`} />{syncStatus || '尚未同步'}</span>}>
       <Slider label="自动快照间隔" min={0} max={120} step={5} value={settings.snapshotInterval}
         formatted={settings.snapshotInterval ? `${settings.snapshotInterval} 分钟` : '关闭'} change={(snapshotInterval) => change({ snapshotInterval })} />
       <div className="apple-row settings-actions">
-        {dirty && <LiquidPillButton size="sm" onClick={saveConnection}>保存连接设置</LiquidPillButton>}
-        {onCloudAuth && <LiquidPillButton size="sm" onClick={() => { if (saveConnection()) onCloudAuth(); }}><LogIn size={14} />{settings.authToken ? '切换账号' : '登录账号'}</LiquidPillButton>}
-        <LiquidPillButton size="sm" variant="prominent" disabled={!settings.syncEnabled || !connection.serverUrl.trim() || !onSync}
-          onClick={() => { if (saveConnection()) onSync?.(); }}>立即同步</LiquidPillButton>
+        <LifeosAccountLink className="settings-lifeos-account-link" />
+        <LiquidPillButton size="sm" disabled={!serverUrl || !onSync} onClick={onSync}>立即同步</LiquidPillButton>
         <span className="apple-row-desc">每 20 秒及恢复联网时自动同步</span>
       </div>
-      {connectionError && <p className="settings-feedback text-red-600 dark:text-red-400" role="alert">{connectionError}</p>}
     </Section>}
     <Section title="桌面常驻">
       <Toggle label={<>
@@ -605,7 +694,7 @@ function OcrSettings() {
           }}>移除</LiquidPillButton>
         </>}
       </div>
-      <div className="apple-row"><p className="ink-settings-font-preview font-handwriting">纸上有序，思绪自由。 InkOS · ∑ x² = 42</p></div>
+      <div className="apple-row"><p className="ink-settings-font-preview font-handwriting">纸上有序，思绪自由。 素幅 · ∑ x² = 42</p></div>
       {fontStatus && <Feedback>{fontStatus}</Feedback>}
     </Section>
   </div>;
@@ -630,7 +719,7 @@ function AboutSettings({ onAbout, updater }: Pick<SettingsModalProps, 'onAbout' 
       <div className="apple-row settings-identity">
         <span className="flex h-9 w-9 items-center justify-center rounded-[9px] bg-[var(--accent)] text-white"><PenLine className="h-4 w-4" /></span>
         <div>
-          <div className="font-display text-[15px] font-semibold">InkOS <span className="font-mono-tabular text-[11px] font-normal text-[var(--ink-text-muted)]">v{runtime?.version ?? APP_VERSION}</span></div>
+          <div className="font-display text-[15px] font-semibold">素幅 · Folven Canvas <span className="font-mono-tabular text-[11px] font-normal text-[var(--ink-text-muted)]">v{runtime?.version ?? APP_VERSION}</span></div>
           <div className="text-[11.5px] text-[var(--ink-text-muted)]">开源核心版 · GNU AGPL-3.0-only</div>
         </div>
       </div>
@@ -649,7 +738,7 @@ function AboutSettings({ onAbout, updater }: Pick<SettingsModalProps, 'onAbout' 
       </p>
     </Section>
     <DesktopUpdaterSection updater={updater} />
-    <Section title="开源致谢" desc="InkOS 构建于以下开源项目之上。" aside={onAbout && <LiquidPillButton size="sm" onClick={onAbout}>完整列表</LiquidPillButton>}>
+    <Section title="开源致谢" desc="素幅构建于以下开源项目之上。" aside={onAbout && <LiquidPillButton size="sm" onClick={onAbout}>完整列表</LiquidPillButton>}>
       {libraries.map(([name, author, license]) => <Row key={name} label={name} desc={author}>
         <span className="font-mono-tabular apple-row-desc">{license}</span>
       </Row>)}
@@ -666,6 +755,7 @@ function AboutSettings({ onAbout, updater }: Pick<SettingsModalProps, 'onAbout' 
 }
 
 interface SettingsModalProps {
+  initialTab?: number | 'appearance' | 'input' | 'performance' | 'cloud' | 'sync' | 'ocr' | 'about';
   onClose(): void;
   onCloudAuth?(): void;
   onSync?: () => void;
@@ -674,19 +764,27 @@ interface SettingsModalProps {
   stylusHudOpen?: boolean;
   onToggleStylusHud?: () => void;
   updater?: DesktopUpdaterController;
+  externalDriveWorkspace?: ExternalDriveWorkspace;
 }
 
 const tabs = [
-  { label: '外观', sub: '主题、强调色与纸张', icon: Palette, color: '#007AFF' },
+  { label: '外观', sub: '主题、强调色与纸张', icon: Palette, color: '#0A0A0A' },
   { label: '触控笔与输入', sub: '压感、侧键与防误触', icon: PenLine, color: '#5856D6' },
   { label: '性能与缓存', sub: '瓦片与缩略图缓存', icon: Cpu, color: '#34C759' },
-  { label: '同步与快照', sub: '本地存储、同步与备份', icon: Database, color: '#32ADE6' },
+  { label: '云同步与服务器', sub: '本机离线、官方云与自托管连接', icon: Database, color: '#0A0A0A' },
   { label: 'OCR 与 Math Notes', sub: '离线识别与公式求值', icon: ScanText, color: '#FF9500' },
   { label: '关于与许可证', sub: 'AGPL-3.0 与开源致谢', icon: Info, color: '#8E8E93' },
 ];
 
-export function SettingsModal({ onClose, onCloudAuth, onSync, syncStatus, onAbout, stylusHudOpen, onToggleStylusHud, updater }: SettingsModalProps) {
-  const [selected, setSelected] = useState(0);
+export function SettingsModal({ onClose, onCloudAuth, onSync, syncStatus, onAbout, stylusHudOpen, onToggleStylusHud, updater,
+  initialTab, externalDriveWorkspace }: SettingsModalProps) {
+  const [selected, setSelected] = useState(() => typeof initialTab === 'number' ? Math.max(0, Math.min(tabs.length - 1, initialTab))
+    : initialTab ? ({ appearance: 0, input: 1, performance: 2, cloud: 3, sync: 3, ocr: 4, about: 5 }[initialTab]) : 0);
+  useEffect(() => {
+    if (initialTab === undefined) return;
+    setSelected(typeof initialTab === 'number' ? Math.max(0, Math.min(tabs.length - 1, initialTab))
+      : { appearance: 0, input: 1, performance: 2, cloud: 3, sync: 3, ocr: 4, about: 5 }[initialTab]);
+  }, [initialTab]);
   const tabId = useId();
   const panel = useRef<HTMLDivElement>(null);
   const nav = useRef<HTMLElement>(null);
@@ -721,7 +819,8 @@ export function SettingsModal({ onClose, onCloudAuth, onSync, syncStatus, onAbou
   }, [selected]);
   const contents = [
     <AppearanceSettings />, <InputSettings hudOpen={stylusHudOpen} onToggleHud={onToggleStylusHud} />, <PerformanceSettings />,
-    <SyncSettings onSync={onSync} syncStatus={syncStatus} onCloudAuth={onCloudAuth} />, <OcrSettings />, <AboutSettings onAbout={onAbout} updater={updater} />,
+    <SyncSettings onSync={onSync} syncStatus={syncStatus} onCloudAuth={onCloudAuth} externalDriveWorkspace={externalDriveWorkspace} />,
+    <OcrSettings />, <AboutSettings onAbout={onAbout} updater={updater} />,
   ];
   return <Dialog title="设置" onClose={onClose} className="ink-settings-dialog" headless twoMaterial>
     <div className="settings-window">
@@ -741,13 +840,16 @@ export function SettingsModal({ onClose, onCloudAuth, onSync, syncStatus, onAbou
           </span>
           {tabs.map(({ label, icon: Icon, color }, index) => <button key={label} ref={(button) => { buttons.current[index] = button; }}
             type="button" role="tab" id={`${tabId}-tab-${index}`} aria-controls={`${tabId}-panel`}
+            aria-label={index === 3 ? '云同步与服务器' : undefined}
             aria-selected={selected === index} tabIndex={selected === index ? 0 : -1} onClick={() => setSelected(index)}
             className="settings-tab-btn">
             <span className="settings-tab-icon" style={{ '--settings-tab-color': color } as CSSProperties} aria-hidden="true"><Icon size={13} strokeWidth={1.8} /></span>
             <span>{label}</span>
           </button>)}
         </nav>
-        <div className="settings-rail-version font-mono-tabular">InkOS v{APP_VERSION} · AGPL-3.0</div>
+        <footer className="settings-rail-version font-mono-tabular">
+          <span className="inline-flex items-center gap-1 whitespace-nowrap">素幅 <BetaBadge /></span> v{APP_VERSION} · AGPL-3.0
+        </footer>
       </aside>
       <div className="settings-content">
         <header className="settings-header">

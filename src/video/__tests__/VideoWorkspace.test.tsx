@@ -12,11 +12,13 @@ import { useInkStore } from '../../store/useInkStore';
 import { addResourceToConfig, resolveStudyWorkspace } from '../../store/workspaceModel';
 import type { WorkspaceResource } from '../../types/ink';
 import { VideoWorkspace } from '../VideoWorkspace';
+import videoWorkspaceCss from '../videoWorkspace.css?raw';
 
 const workspaceId = 'video-workspace';
-const resource: WorkspaceResource = {
+let resource: WorkspaceResource = {
   id: 'lesson', kind: 'video', label: '示例课程', createdAt: 1, blobId: 'f'.repeat(64),
 };
+let testNumber = 0;
 const paneId = 'p0';
 const dispose = vi.fn();
 let rotate: (url: string) => void;
@@ -29,7 +31,9 @@ vi.mock('../videoRangeSource', () => ({
 }));
 
 beforeEach(async () => {
+  resource = { ...resource, id: 'lesson-' + ++testNumber };
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
+  vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {});
   useInkStore.setState(useInkStore.getInitialState(), true);
   const doc = newDocument('board', '课程', workspaceId);
   doc.workspace = addResourceToConfig(resolveStudyWorkspace(doc, []), resource);
@@ -71,6 +75,81 @@ function seek(video: HTMLVideoElement, seconds: number) {
 }
 
 describe('VideoWorkspace', () => {
+  it('keeps the video full-bleed and overlays the controls', () => {
+    expect(videoWorkspaceCss).toMatch(/\.video-workspace\s*\{[^}]*grid-template-rows:\s*minmax\(0,\s*1fr\);/s);
+    expect(videoWorkspaceCss).not.toMatch(/grid-template-rows:\s*minmax\(0,\s*1fr\)\s+auto/);
+    expect(videoWorkspaceCss).toMatch(/\.video-workspace \.video-controls\s*\{[^}]*position:\s*absolute;/s);
+  });
+
+  it('requests and exits section fullscreen with the action button', async () => {
+    const { container } = show();
+    const section = container.querySelector('.video-workspace') as HTMLElement & { requestFullscreen: () => Promise<void> };
+    const request = vi.fn(async () => {
+      Object.defineProperty(document, 'fullscreenElement', { configurable: true, value: section });
+      document.dispatchEvent(new Event('fullscreenchange'));
+    });
+    const exit = vi.fn(async () => {
+      Object.defineProperty(document, 'fullscreenElement', { configurable: true, value: null });
+      document.dispatchEvent(new Event('fullscreenchange'));
+    });
+    section.requestFullscreen = request;
+    document.exitFullscreen = exit;
+    fireEvent.click(screen.getByRole('button', { name: '全屏' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: '退出全屏' }).getAttribute('aria-pressed')).toBe('true'));
+    expect(request).toHaveBeenCalledOnce();
+    fireEvent.click(screen.getByRole('button', { name: '退出全屏' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: '全屏' }).getAttribute('aria-pressed')).toBe('false'));
+    expect(exit).toHaveBeenCalledOnce();
+    Object.defineProperty(document, 'fullscreenElement', { configurable: true, value: null });
+  });
+
+  it('toggles fullscreen from screen double-click and F, while ignoring focused inputs', async () => {
+    const { container } = show();
+    const section = container.querySelector('.video-workspace') as HTMLElement & { requestFullscreen: () => Promise<void> };
+    const request = vi.fn(async () => {
+      Object.defineProperty(document, 'fullscreenElement', { configurable: true, value: section });
+      document.dispatchEvent(new Event('fullscreenchange'));
+    });
+    const exit = vi.fn(async () => {
+      Object.defineProperty(document, 'fullscreenElement', { configurable: true, value: null });
+      document.dispatchEvent(new Event('fullscreenchange'));
+    });
+    section.requestFullscreen = request;
+    document.exitFullscreen = exit;
+    fireEvent.doubleClick(container.querySelector('.video-screen')!);
+    await waitFor(() => expect(request).toHaveBeenCalledOnce());
+    fireEvent.keyDown(window, { key: 'f' });
+    await waitFor(() => expect(exit).toHaveBeenCalledOnce());
+    fireEvent.keyDown(window, { key: 'F' });
+    await waitFor(() => expect(request).toHaveBeenCalledTimes(2));
+    const input = container.querySelector('input')!;
+    fireEvent.keyDown(input, { key: 'f' });
+    expect(request).toHaveBeenCalledTimes(2);
+    fireEvent.keyDown(window, { key: 'Escape' });
+    await waitFor(() => expect(exit).toHaveBeenCalledTimes(2));
+    Object.defineProperty(document, 'fullscreenElement', { configurable: true, value: null });
+  });
+
+  it('uses Safari video fullscreen when the section fullscreen API is unavailable', async () => {
+    const { container } = show();
+    const video = container.querySelector('video') as HTMLVideoElement & {
+      webkitEnterFullscreen: () => void;
+      webkitExitFullscreen: () => void;
+      webkitDisplayingFullscreen: boolean;
+    };
+    const enter = vi.fn(() => { video.webkitDisplayingFullscreen = true; });
+    const exit = vi.fn(() => { video.webkitDisplayingFullscreen = false; });
+    video.webkitEnterFullscreen = enter;
+    video.webkitExitFullscreen = exit;
+    video.webkitDisplayingFullscreen = false;
+    const section = container.querySelector('.video-workspace')!;
+    Object.defineProperty(section, 'requestFullscreen', { configurable: true, value: undefined });
+    fireEvent.click(screen.getByRole('button', { name: '全屏' }));
+    await waitFor(() => expect(enter).toHaveBeenCalledOnce());
+    fireEvent.click(screen.getByRole('button', { name: '退出全屏' }));
+    expect(exit).toHaveBeenCalledOnce();
+  });
+
   it('uses Liquid Glass controls, shows disjoint buffered ranges and supports 0.5× to 3.0×', () => {
     const { container, video, unmount } = show();
     expect(video.hasAttribute('controls')).toBe(false);

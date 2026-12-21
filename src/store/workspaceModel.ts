@@ -1,7 +1,7 @@
 import { listPdfPages } from '../pdf/pdfPageOrder';
 import { documentIdForTarget } from '../sync/syncClient';
 import type {
-  CanvasTargetId, InkDocument, MultiPaneLayoutPreset, MultiPaneRatios, StudyWorkspaceConfig,
+  CanvasTargetId, ExternalFileOrigin, ExternalFolderMount, InkDocument, MultiPaneLayoutPreset, MultiPaneRatios, StudyWorkspaceConfig,
   WorkspacePaneSlot, WorkspaceResource, WorkspaceResourceGroup,
 } from '../types/ink';
 import {
@@ -9,6 +9,8 @@ import {
   followDockReader, listAllGroups, listAllTabs, normalizeDockSizes, openTabInGroup, sameDockTab,
   type DockDirection, type DockLayoutPreset, type DockNode, type DockTab,
 } from './dockLayout';
+
+export { mediaFileKind } from '../utils/mediaFiles';
 
 export type ResolvedStudyWorkspaceConfig = StudyWorkspaceConfig & { dockRoot: DockNode; activeGroupId: string };
 
@@ -48,11 +50,6 @@ export function getVisiblePanes(config: StudyWorkspaceConfig): WorkspacePaneSlot
     return config.panes.filter(({ paneId }) => ids.has(paneId));
   }
   return config.panes.slice(0, visiblePaneCount(config.layout));
-}
-
-export function mediaFileKind(file: Pick<File, 'type' | 'name'>) {
-  if (file.type.startsWith('video/') || /\.(mp4|m4v|webm|mov|ogv|mkv)$/i.test(file.name)) return 'video';
-  if (file.type.startsWith('image/') || /\.(png|jpe?g|gif|webp|bmp|avif|svg)$/i.test(file.name)) return 'image';
 }
 
 export function isDocumentResource(resource: WorkspaceResource | undefined): resource is WorkspaceResource & { kind: 'pdf' | 'docx' } {
@@ -541,7 +538,14 @@ function prepareStoredWorkspace(stored: StudyWorkspaceConfig, rootDoc: InkDocume
     const targetId = resolveCanvasTargetId(resource);
     if ((isDocumentResource(resource) && trashedChildIds.has(documentResourceId(resource)))
       || (targetId?.startsWith('board:') && trashedChildIds.has(documentIdForTarget(targetId)))) continue;
-    if (!resources.has(resource.id)) resources.set(resource.id, resource);
+    if (!resources.has(resource.id)) {
+      const externalOrigin = normalizeExternalFileOrigin(resource.externalOrigin);
+      if (resource.externalOrigin && externalOrigin) resources.set(resource.id, { ...resource, externalOrigin });
+      else if (resource.externalOrigin) {
+        const { externalOrigin: _invalidOrigin, ...legacyResource } = resource;
+        resources.set(resource.id, legacyResource);
+      } else resources.set(resource.id, resource);
+    }
   }
   const represented = new Set(Array.from(resources.values(), (resource) =>
     isDocumentResource(resource) ? documentResourceId(resource) : resolveCanvasTargetId(resource)));
@@ -557,7 +561,7 @@ function prepareStoredWorkspace(stored: StudyWorkspaceConfig, rootDoc: InkDocume
   });
   const config = ensureCompanionResource({
     ...stored, version: 1, isStudyWorkspace: true, layout: legacyLayout(preset), ratios: normalizeRatios(stored.ratios),
-    panes, resources: Array.from(resources.values()),
+    panes, resources: Array.from(resources.values()), groups: normalizeWorkspaceGroups(stored.groups),
   }, rootDoc.id, rootDoc.createdAt);
   return { config, preset, trashedChildIds };
 }
@@ -753,6 +757,59 @@ export function assignPaneResource(config: StudyWorkspaceConfig, paneId: string,
 
 export type WorkspaceDropZone = 'center' | 'left' | 'right' | 'top' | 'bottom';
 
+function normalizeWorkspaceGroups(groups: WorkspaceResourceGroup[] | undefined): WorkspaceResourceGroup[] | undefined {
+  if (!groups?.length) return groups;
+  const parents = new Map(groups.map(({ id, parentId }) => [id, parentId ?? null]));
+  const settled = new Set<string>();
+  for (const { id } of groups) {
+    const path = new Set<string>();
+    let current: string | null = id;
+    while (current !== null && !settled.has(current)) {
+      const parent: string | null = parents.get(current) ?? null;
+      if (path.has(current) || (parent !== null && !parents.has(parent))) {
+        parents.set(current, null);
+        break;
+      }
+      path.add(current);
+      current = parent;
+    }
+    for (const entry of path) settled.add(entry);
+  }
+  return groups.map((group) => {
+    const { externalMount: rawMount, ...legacyGroup } = group;
+    const parentId = parents.get(group.id) ?? null;
+    const externalMount = normalizeExternalFolderMount(rawMount);
+    return { ...legacyGroup, ...(parentId === null ? {} : { parentId }), ...(externalMount ? { externalMount } : {}) };
+  });
+}
+
+function normalizeExternalFolderMount(value: unknown): ExternalFolderMount | undefined {
+  if (!value || typeof value !== 'object') return undefined;
+  const mount = value as Partial<ExternalFolderMount>;
+  if ((mount.provider !== 'baidu' && mount.provider !== 'webdav') || typeof mount.remotePath !== 'string' || !mount.remotePath.trim()) return undefined;
+  return {
+    provider: mount.provider,
+    remotePath: mount.remotePath,
+    ...(typeof mount.connectionId === 'string' && mount.connectionId ? { connectionId: mount.connectionId } : {}),
+    ...(typeof mount.label === 'string' && mount.label ? { label: mount.label } : {}),
+    ...(typeof mount.mountedAt === 'number' && Number.isFinite(mount.mountedAt) ? { mountedAt: mount.mountedAt } : {}),
+  };
+}
+
+function normalizeExternalFileOrigin(value: unknown): ExternalFileOrigin | undefined {
+  if (!value || typeof value !== 'object') return undefined;
+  const origin = value as Partial<ExternalFileOrigin>;
+  if ((origin.provider !== 'baidu' && origin.provider !== 'webdav') || typeof origin.remotePath !== 'string' || !origin.remotePath.trim()) return undefined;
+  return {
+    provider: origin.provider,
+    remotePath: origin.remotePath,
+    ...(typeof origin.connectionId === 'string' && origin.connectionId ? { connectionId: origin.connectionId } : {}),
+    ...(typeof origin.fsId === 'string' || typeof origin.fsId === 'number' ? { fsId: origin.fsId } : {}),
+    ...(typeof origin.fileName === 'string' ? { fileName: origin.fileName } : {}),
+    ...(typeof origin.size === 'number' && Number.isFinite(origin.size) && origin.size >= 0 ? { size: origin.size } : {}),
+  };
+}
+
 export function getWorkspaceGroupResources(config: StudyWorkspaceConfig, groupId: string | null): WorkspaceResource[] {
   return config.resources
     .map((resource, index) => ({ resource, index }))
@@ -762,8 +819,30 @@ export function getWorkspaceGroupResources(config: StudyWorkspaceConfig, groupId
 }
 
 export function addWorkspaceGroupToConfig(config: StudyWorkspaceConfig, group: WorkspaceResourceGroup): StudyWorkspaceConfig {
-  if (!group.name.trim() || config.groups?.some(({ id }) => id === group.id)) return config;
+  if (!group.name.trim() || config.groups?.some(({ id }) => id === group.id)
+    || (group.parentId != null && !config.groups?.some(({ id }) => id === group.parentId))) return config;
   return { ...config, groups: [...(config.groups ?? []), { ...group, name: group.name.trim() }] };
+}
+
+export function canMoveWorkspaceGroupToParent(groups: readonly WorkspaceResourceGroup[], groupId: string, parentId: string | null): boolean {
+  const groupsById = new Map(groups.map((group) => [group.id, group]));
+  if (!groupsById.has(groupId)) return false;
+  const visited = new Set([groupId]);
+  while (parentId !== null) {
+    if (visited.has(parentId)) return false;
+    const parent = groupsById.get(parentId);
+    if (!parent) return false;
+    visited.add(parentId);
+    parentId = parent.parentId ?? null;
+  }
+  return true;
+}
+
+export function moveWorkspaceGroupInConfig(config: StudyWorkspaceConfig, groupId: string, parentId: string | null): StudyWorkspaceConfig {
+  const group = config.groups?.find(({ id }) => id === groupId);
+  if (!group || (group.parentId ?? null) === parentId
+    || !canMoveWorkspaceGroupToParent(config.groups ?? [], groupId, parentId)) return config;
+  return { ...config, groups: config.groups?.map((item) => item.id === groupId ? { ...item, parentId } : item) };
 }
 
 export function renameWorkspaceGroupInConfig(config: StudyWorkspaceConfig, groupId: string, name: string): StudyWorkspaceConfig {
@@ -779,21 +858,24 @@ export function toggleWorkspaceGroupInConfig(config: StudyWorkspaceConfig, group
 
 function assignWorkspaceResourceOrder(config: StudyWorkspaceConfig, groupId: string | null, ordered: readonly WorkspaceResource[]): StudyWorkspaceConfig {
   const orders = new Map(ordered.map(({ id }, index) => [id, index]));
-  const nextGroupId = groupId ?? undefined;
   return {
     ...config, resources: config.resources.map((resource) => {
       const order = orders.get(resource.id);
-      return order === undefined || (resource.order === order && resource.groupId === nextGroupId)
-        ? resource : { ...resource, groupId: nextGroupId, order };
+      if (order === undefined) return resource;
+      const nextGroupId = groupId ?? (resource.groupId === undefined ? undefined : null);
+      return resource.order === order && resource.groupId === nextGroupId ? resource : { ...resource, groupId: nextGroupId, order };
     }),
   };
 }
 
 export function deleteWorkspaceGroupFromConfig(config: StudyWorkspaceConfig, groupId: string): StudyWorkspaceConfig {
-  if (!config.groups?.some(({ id }) => id === groupId)) return config;
-  const groups = config.groups.filter(({ id }) => id !== groupId);
-  const members = [...getWorkspaceGroupResources(config, null), ...getWorkspaceGroupResources(config, groupId)];
-  return assignWorkspaceResourceOrder({ ...config, groups }, null, members);
+  const deleted = config.groups?.find(({ id }) => id === groupId);
+  if (!deleted) return config;
+  const parentId = deleted.parentId ?? null;
+  const groups = config.groups?.filter(({ id }) => id !== groupId)
+    .map((group) => group.parentId === groupId ? { ...group, parentId } : group);
+  const members = [...getWorkspaceGroupResources(config, parentId), ...getWorkspaceGroupResources(config, groupId)];
+  return assignWorkspaceResourceOrder({ ...config, groups }, parentId, members);
 }
 
 export function retainMissingWorkspaceGroups(document: InkDocument, current?: Partial<InkDocument>): InkDocument {

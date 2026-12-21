@@ -26,6 +26,8 @@ interface ShareConfig {
 interface ShareState extends ShareConfig {
   workspaceId: string;
   activeCount: number;
+  allow_fork_export?: boolean;
+  protect_owner_layer?: boolean;
 }
 
 export interface ShareSummary extends ShareState {
@@ -59,6 +61,46 @@ export interface ShareBootstrap extends Omit<InkSelection, 'pageFrames'> {
   versions?: Partial<Record<'strokes' | 'notes' | 'clips' | 'images' | 'docRefs' | 'pageFrames' | 'spatialLinks', Record<string, SyncEntityVersionMeta>>>;
 }
 
+export interface ShareBundleTargetEntry {
+  targetId: string;
+  chunks: string[];
+  bytes: number;
+  entityCount: number;
+}
+
+export interface ShareSkeletonBundle {
+  shareId: string;
+  workspaceId: string;
+  cursor: number;
+  encoding: 'identity' | 'gzip' | 'zstd';
+  chunkBytes?: number;
+  createdAt: number;
+  targets: ShareBundleTargetEntry[];
+  metaChunks: string[];
+  metaBytes: number;
+  opChunks: string[];
+  opBytes: number;
+}
+
+export interface ShareSkeleton {
+  share: ShareBootstrap['share'];
+  cursor: number;
+  workspace: InkDocument;
+  documents: InkDocument[];
+  allowedResourceIds?: string[] | null;
+  participants: CollabParticipant[];
+  blobHashes: string[];
+  initialTargetId?: string | null;
+  totalEntities: number;
+  bundle: ShareSkeletonBundle;
+}
+
+export interface ShareSkeletonProgress {
+  loadedBytes: number;
+  totalBytes: number;
+  percent: number;
+}
+
 export interface ShareOptions {
   permission?: SharePermission;
   allowMathOcr?: boolean;
@@ -78,7 +120,15 @@ interface ShareLink {
 }
 
 export class CollabHttpError extends Error {
-  constructor(readonly status: number, readonly retryAfter: number | null = null, message = `分享请求失败（${status}）`) {
+  constructor(
+    readonly status: number,
+    readonly retryAfter: number | null = null,
+    message = `分享请求失败（${status}）`,
+    readonly code?: string,
+    readonly detail?: string,
+    readonly actionUrl?: string,
+    readonly actionLabel?: string,
+  ) {
     super(message);
     this.name = 'CollabHttpError';
   }
@@ -108,7 +158,41 @@ async function request<T>(config: OwnerAuth, path: string, init: RequestInit = {
     if (!response.ok) {
       const value = response.headers.get('Retry-After');
       const seconds = value && (/^\d+$/.test(value) ? Number(value) : Math.ceil((Date.parse(value) - Date.now()) / 1000));
-      throw new CollabHttpError(response.status, typeof seconds === 'number' && Number.isFinite(seconds) ? Math.max(0, seconds) : null);
+      let code = response.headers.get('X-InkOS-Error-Code') || undefined;
+      let detail: string | undefined;
+      let actionUrl: string | undefined;
+      let actionLabel: string | undefined;
+      try {
+        const parsed = await response.json() as { code?: unknown; detail?: unknown; message?: unknown; action_url?: unknown; action_label?: unknown; actionUrl?: unknown; actionLabel?: unknown };
+        if (typeof parsed?.code === 'string' && parsed.code.trim()) code = parsed.code.trim();
+        actionUrl = typeof parsed.action_url === 'string' ? parsed.action_url : typeof parsed.actionUrl === 'string' ? parsed.actionUrl : undefined;
+        actionLabel = typeof parsed.action_label === 'string' ? parsed.action_label : typeof parsed.actionLabel === 'string' ? parsed.actionLabel : undefined;
+        if (typeof parsed?.detail === 'string' && parsed.detail.trim()) {
+          detail = parsed.detail.trim();
+        } else if (typeof parsed?.message === 'string' && parsed.message.trim()) {
+          detail = parsed.message.trim();
+        } else if (parsed?.detail && typeof parsed.detail === 'object') {
+          const nested = parsed.detail as { code?: unknown; detail?: unknown; message?: unknown; action_url?: unknown; action_label?: unknown; actionUrl?: unknown; actionLabel?: unknown };
+          if (!code && typeof nested.code === 'string' && nested.code.trim()) code = nested.code.trim();
+          if (typeof nested.detail === 'string' && nested.detail.trim()) detail = nested.detail.trim();
+          else if (typeof nested.message === 'string' && nested.message.trim()) detail = nested.message.trim();
+          if (typeof nested.action_url === 'string') actionUrl = nested.action_url;
+          else if (typeof nested.actionUrl === 'string') actionUrl = nested.actionUrl;
+          if (typeof nested.action_label === 'string') actionLabel = nested.action_label;
+          else if (typeof nested.actionLabel === 'string') actionLabel = nested.actionLabel;
+        }
+      } catch {
+        // Non-JSON error bodies still preserve HTTP status and Retry-After.
+      }
+      throw new CollabHttpError(
+        response.status,
+        typeof seconds === 'number' && Number.isFinite(seconds) ? Math.max(0, seconds) : null,
+        detail || `分享请求失败（${response.status}）`,
+        code,
+        detail,
+        actionUrl,
+        actionLabel,
+      );
     }
     if (response.status === 204) return undefined as T;
     return response.json() as Promise<T>;
@@ -152,6 +236,47 @@ export function fetchShareBootstrap(serverUrl: string, token: string, sessionTok
   return request<ShareBootstrap>({ serverUrl }, `${sharePath(token)}/bootstrap`, {
     credentials: 'omit', signal, headers: sessionToken ? { 'X-InkOS-Share-Session': sessionToken } : undefined,
   }, undefined, SHARE_BOOTSTRAP_TIMEOUT_MS);
+}
+
+export function fetchShareSkeleton(serverUrl: string, token: string, sessionToken?: string, signal?: AbortSignal,
+  onProgress?: (progress: ShareSkeletonProgress) => void) {
+  const headers = new Headers();
+  if (sessionToken) headers.set('X-InkOS-Share-Session', sessionToken);
+  return withRequestTimeout(signal, async (requestSignal) => {
+    const response = await fetch(`${normalizeSyncUrl(serverUrl)}${sharePath(token)}/skeleton`, {
+      headers, signal: requestSignal, credentials: 'omit', cache: 'no-store', redirect: 'error', referrerPolicy: 'no-referrer',
+    });
+    if (!response.ok) throw new CollabHttpError(response.status);
+    const totalBytes = Number(response.headers.get('Content-Length')) || 0;
+    const reader = response.body?.getReader();
+    if (!reader) {
+      const value = await response.json() as ShareSkeleton;
+      onProgress?.({ loadedBytes: 0, totalBytes, percent: totalBytes ? 100 : 100 });
+      return value;
+    }
+    const parts: Uint8Array[] = [];
+    let loadedBytes = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      parts.push(value);
+      loadedBytes += value.byteLength;
+      onProgress?.({ loadedBytes, totalBytes, percent: totalBytes ? Math.min(99, Math.floor(loadedBytes / totalBytes * 100)) : 0 });
+    }
+    const text = new TextDecoder('utf-8', { fatal: true }).decode(concatBytes(parts, loadedBytes));
+    onProgress?.({ loadedBytes, totalBytes, percent: 100 });
+    return JSON.parse(text) as ShareSkeleton;
+  }, SHARE_BOOTSTRAP_TIMEOUT_MS);
+}
+
+function concatBytes(parts: Uint8Array[], byteLength: number): Uint8Array {
+  const result = new Uint8Array(byteLength);
+  let offset = 0;
+  for (const part of parts) {
+    result.set(part, offset);
+    offset += part.byteLength;
+  }
+  return result;
 }
 
 interface LiveIdentity {
@@ -232,7 +357,8 @@ const clientEvents = new Set([
   'viewport_request', 'spotlight', 'follow_state',
   'room-config', 'room-closed', 'error',
 ]);
-const terminalCodes: Record<number, string> = { 4401: 'unauthorized', 4404: 'unavailable', 4410: 'revoked' };
+const terminalCodes: Record<number, string> = { 4401: 'unauthorized', 4402: 'payment-required', 4403: 'forbidden',
+  4404: 'unavailable', 4410: 'revoked', 4426: 'upgrade-required' };
 
 export type RoomOperationSendResult = 'sent' | 'blocked' | 'too-large';
 
@@ -364,7 +490,9 @@ export class CollabRoomClient {
       this.resetSocketState();
       if (terminalCodes[code]) {
         this.stopped = true;
-        this.status('closed', code === 4410 && reason === 'rotated' ? reason : terminalCodes[code]);
+        const closeDetail = typeof reason === 'string' ? reason.trim() : '';
+        this.status('closed', code === 4410 && (closeDetail === 'rotated' || closeDetail === 'revoked') ? closeDetail
+          : closeDetail ? `${terminalCodes[code]}: ${closeDetail}` : terminalCodes[code]);
       } else if (!this.stopped) {
         this.status('connecting');
         const delay = Math.min(30_000, 500 * 2 ** Math.min(this.reconnectAttempts++, 6));

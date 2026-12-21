@@ -5,7 +5,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { inkDb } from '../../db/inkDb';
 import { CanvasInteractionProvider } from '../../canvas/canvasInteraction';
-import { useAppTheme } from '../../config/suiteConfig';
+import { accentTokens, DEFAULT_ACCENT, effectiveAccent, useAppTheme } from '../../config/suiteConfig';
 import { createStudyWorkspace, flushLibrary, newDocument } from '../../store/library';
 import { useInkStore } from '../../store/useInkStore';
 import type { InkDocument } from '../../types/ink';
@@ -49,6 +49,7 @@ describe('v0.2.7 UI 重构 · 材质层级与可访问性', () => {
     await inkDb.delete();
     mount.remove();
     document.documentElement.classList.remove('dark');
+    delete document.documentElement.dataset.theme;
     for (const method of addedDialogMethods) Reflect.deleteProperty(HTMLDialogElement.prototype, method);
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
@@ -115,16 +116,27 @@ describe('v0.2.7 UI 重构 · 材质层级与可访问性', () => {
     expect(mount.textContent).not.toContain('白板');
   });
 
+  it('uses monochrome defaults and preserves custom accent colors', () => {
+    expect(effectiveAccent('light', DEFAULT_ACCENT)).toBe('#0A0A0A');
+    expect(effectiveAccent('dark', DEFAULT_ACCENT)).toBe('#ECEDEF');
+    expect(accentTokens('dark', DEFAULT_ACCENT)).toBeNull();
+    expect(effectiveAccent('dark', '#2266AA')).toBe('#2266AA');
+    expect(accentTokens('dark', '#2266AA')?.['--accent']).toBe('#2266AA');
+  });
+
   it('明暗主题切换跟随 store 并落到根节点 .dark；设置写入持久化偏好', async () => {
     await render(<ThemeProbe />);
     expect(document.documentElement.classList.contains('dark')).toBe(false);
+    expect(document.documentElement.dataset.theme).toBe('light');
 
     await act(() => useInkStore.getState().setThemeSettings({ mode: 'dark' }));
     expect(document.documentElement.classList.contains('dark')).toBe(true);
+    expect(document.documentElement.dataset.theme).toBe('dark');
     expect(useInkStore.getState().themeSettings.mode).toBe('dark');
 
     await act(() => useInkStore.getState().setThemeSettings({ mode: 'light' }));
     expect(document.documentElement.classList.contains('dark')).toBe(false);
+    expect(document.documentElement.dataset.theme).toBe('light');
 
     await act(() => useInkStore.getState().flushPersistence());
     const persisted = await inkDb.kv.get('settings');

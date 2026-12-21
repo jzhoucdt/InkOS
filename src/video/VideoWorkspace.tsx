@@ -1,18 +1,33 @@
-import { Camera, Pause, Play, Repeat2, Volume2, VolumeX, X } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { ArrowUpRight, Camera, Cloud, CloudOff, Download, Maximize, Minimize, MonitorPlay, Pause, Play, Repeat2, RotateCcw, Volume2, VolumeX, X } from 'lucide-react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { suiteConfig } from '../config/suiteConfig';
+import { buildDesktopDeepLinkUrl } from '../runtime/deepLink';
+import { openExternalUrl } from '../runtime/externalUrl';
+import { isTauriDesktopRuntime } from '../runtime/windowManager';
+import { routeToPathname } from '../runtime/urlRouter';
 import { getGuestShareAuthHeaders, useCollabStore } from '../store/collabStore';
 import { captureResourceAnchor, useResourceJump, type ResourcePaneProps } from '../store/resourceAnchors';
 import { formatMediaTime } from '../store/spatialLinks';
 import { useInkStore } from '../store/useInkStore';
+import { ExternalDriveError } from '../sync/externalDriveClient';
+import { LiquidPillButton } from '../ui/glass/LiquidPillButton';
 import { LiquidSelect } from '../ui/glass/LiquidSelect';
 import { LiquidSurface } from '../ui/glass/LiquidSurface';
-import { createVideoRangeSource } from './videoRangeSource';
+import { acquireVideoElement, clearVideoElementSource, createVideoElement, releaseVideoElement } from './videoElementPool';
+import { createExternalVideoRangeSource, createVideoRangeSource } from './videoRangeSource';
+import {
+  clearVideoResumePosition, getVideoResumeKeys, isNearVideoEnd, readVideoResumePosition, saveVideoResumePosition,
+} from './videoResumeMemory';
 import './videoWorkspace.css';
 
 const rates = [0.5, 0.75, 1, 1.25, 1.5, 2, 2.5, 3].map((value) => ({
   value: String(value), label: (Number.isInteger(value) ? value.toFixed(1) : value) + '×',
 }));
+const AUTO_HIDE_MS = 2500;
+const mediaEvents = [
+  'loadedmetadata', 'durationchange', 'canplay', 'progress', 'timeupdate', 'seeked',
+  'play', 'pause', 'ended', 'ratechange', 'volumechange', 'error', 'click',
+];
 
 export function playbackConfig() {
   const shareHeaders = getGuestShareAuthHeaders();
@@ -39,13 +54,53 @@ async function captureFrame(video: HTMLVideoElement): Promise<Blob | undefined> 
   }
 }
 
-export function VideoWorkspace({ workspaceId, paneId, resource, readOnly, getCanvasCenter }: ResourcePaneProps) {
-  const player = useRef<HTMLVideoElement>(null);
+function desktopVideoLink(workspaceId: string, resourceId: string) {
+  const path = routeToPathname({ kind: 'workspace', workspaceId });
+  const serverUrl = useInkStore.getState().workspaceSettings.serverUrl;
+  const base = new URL(serverUrl.trim() || window.location.origin, window.location.href);
+  const target = new URL(path, base.origin);
+  target.searchParams.set('resource', resourceId);
+  return buildDesktopDeepLinkUrl(target.href);
+}
+
+export function VideoWorkspace(props: ResourcePaneProps) {
+  const { workspaceId, resource } = props;
+  const guest = useCollabStore((state) => state.mode === 'guest') || Boolean(getGuestShareAuthHeaders());
+  if (resource.externalSource && guest) {
+    return <section data-video-resource={resource.id} className="video-workspace video-workspace-private" aria-label={resource.label}>
+      <div className="video-screen">
+        <LiquidSurface as="aside" tier="modal" className="video-source-notice" role="note">
+          <CloudOff aria-hidden="true" />
+          <span>该视频来自所有者私有外部云盘，未随分享同步；您的笔记与截帧引用可正常查看</span>
+        </LiquidSurface>
+      </div>
+    </section>;
+  }
+  const poolKey = `${workspaceId}:${resource.id}`;
+  return <VideoPlayer key={poolKey} poolKey={poolKey} {...props} />;
+}
+
+function VideoPlayer({ workspaceId, paneId, resource, readOnly, getCanvasCenter, poolKey }: ResourcePaneProps & { poolKey: string }) {
+  const workspace = useRef<HTMLElement>(null);
+  const host = useRef<HTMLDivElement>(null);
+  const controls = useRef<HTMLElement>(null);
+  const player = useRef<HTMLVideoElement | null>(null);
+  const pooled = useRef<ReturnType<typeof acquireVideoElement> | null>(null);
+  const standby = useRef<HTMLVideoElement | null>(null);
+  const mediaListener = useRef<(event: Event) => void>(undefined);
+  const stream = useRef<ReturnType<typeof createExternalVideoRangeSource> | ReturnType<typeof createVideoRangeSource> | null>(null);
   const pendingJump = useRef<number | undefined>(undefined);
-  const [sources, setSources] = useState<string[]>([]);
+  const resumeApplied = useRef(false);
+  const lastSavedAt = useRef(0);
+  const lastPosition = useRef<{ currentTime: number; duration: number; ended: boolean }>({
+    currentTime: 0, duration: 0, ended: false,
+  });
+  const [hasSource, setHasSource] = useState(false);
   const [retry, setRetry] = useState(0);
   const [error, setError] = useState('');
+  const [desktopRequired, setDesktopRequired] = useState(false);
   const [feedback, setFeedback] = useState('');
+  const [resumeToast, setResumeToast] = useState<number | null>(null);
   const [capturing, setCapturing] = useState(false);
   const [playing, setPlaying] = useState(false);
   const [time, setTime] = useState(0);
@@ -57,20 +112,144 @@ export function VideoWorkspace({ workspaceId, paneId, resource, readOnly, getCan
   const [a, setA] = useState<number>();
   const [b, setB] = useState<number>();
   const [loop, setLoop] = useState(false);
+  const [controlsHidden, setControlsHidden] = useState(false);
+  const [overlayHovered, setOverlayHovered] = useState(false);
+  const [scrubbing, setScrubbing] = useState(false);
+  const [speedOpen, setSpeedOpen] = useState(false);
+  const [fullscreen, setFullscreen] = useState(false);
+  const fullscreenRef = useRef(false);
+  fullscreenRef.current = fullscreen;
+  const tauriFullscreen = useRef(false);
+  const controlsTimer = useRef<number | undefined>(undefined);
+  const handoffTitle = useId();
+  const exitFullscreen = useCallback(async () => {
+    if (document.fullscreenElement || (document as Document & { webkitFullscreenElement?: Element }).webkitFullscreenElement) {
+      try {
+        if (document.exitFullscreen) await document.exitFullscreen();
+        else await (document as Document & { webkitExitFullscreen?: () => Promise<void> }).webkitExitFullscreen?.();
+      } catch { /* Keep the current fullscreen state if the platform rejects the request. */ }
+    }
+    const video = player.current as (HTMLVideoElement & { webkitDisplayingFullscreen?: boolean; webkitExitFullscreen?: () => void }) | null;
+    if (video?.webkitDisplayingFullscreen) video.webkitExitFullscreen?.();
+    if (tauriFullscreen.current) {
+      try {
+        const { getCurrentWindow } = await import('@tauri-apps/api/window');
+        await getCurrentWindow().setFullscreen(false);
+      } catch { /* The browser fallback remains available when Tauri is unavailable. */ }
+      tauriFullscreen.current = false;
+    }
+    setFullscreen(false);
+  }, []);
+  const enterFullscreen = useCallback(async () => {
+    const section = workspace.current;
+    if (!section) return;
+    try {
+      if (section.requestFullscreen) {
+        await section.requestFullscreen();
+        return;
+      }
+      const webkitRequest = (section as HTMLElement & { webkitRequestFullscreen?: () => Promise<void> }).webkitRequestFullscreen;
+      if (webkitRequest) {
+        await webkitRequest.call(section);
+        return;
+      }
+    } catch { /* Try the native window or video element fallback below. */ }
+    if (isTauriDesktopRuntime()) {
+      try {
+        const { getCurrentWindow } = await import('@tauri-apps/api/window');
+        await getCurrentWindow().setFullscreen(true);
+        tauriFullscreen.current = true;
+        setFullscreen(true);
+        return;
+      } catch { /* Fall through to Safari's media fullscreen support. */ }
+    }
+    const video = player.current as (HTMLVideoElement & { webkitEnterFullscreen?: () => void }) | null;
+    if (video?.webkitEnterFullscreen) {
+      video.webkitEnterFullscreen();
+      setFullscreen(true);
+    }
+  }, []);
+  const toggleFullscreen = useCallback(() => {
+    if (fullscreen) void exitFullscreen();
+    else void enterFullscreen();
+  }, [enterFullscreen, exitFullscreen, fullscreen]);
+  const { provider, fsId, path, connectionId } = resource.externalSource ?? {};
+  const resumeKeys = useMemo(
+    () => getVideoResumeKeys(workspaceId, {
+      id: resource.id,
+      blobId: resource.blobId,
+      externalSource: provider ? { provider, fsId, path: path ?? '', connectionId } : undefined,
+    }),
+    [workspaceId, resource.id, resource.blobId, provider, fsId, path, connectionId],
+  );
+  const externalError = provider === 'baidu'
+    ? '百度网盘授权已失效或已断开，请重新连接' : 'WebDAV 连接异常，请检查云盘配置';
+
+  const persistPosition = useCallback((currentTime: number, totalDuration: number, force = false) => {
+    if (!Number.isFinite(currentTime) || currentTime < 0) return;
+    const validDuration = Number.isFinite(totalDuration) && totalDuration > 0 ? totalDuration : 0;
+    if (isNearVideoEnd(currentTime, validDuration)) {
+      lastPosition.current = { currentTime: 0, duration: validDuration, ended: true };
+      lastSavedAt.current = Date.now();
+      clearVideoResumePosition(resumeKeys);
+      return;
+    }
+    lastPosition.current = { currentTime, duration: validDuration, ended: false };
+    const now = Date.now();
+    if (!force && now - lastSavedAt.current < 3000) return;
+    lastSavedAt.current = now;
+    saveVideoResumePosition(resumeKeys, currentTime, validDuration);
+  }, [resumeKeys]);
+
+  useEffect(() => {
+    const flush = () => {
+      const video = player.current;
+      if (video && Number.isFinite(video.currentTime)) {
+        if (video.ended || isNearVideoEnd(video.currentTime, video.duration)) {
+          clearVideoResumePosition(resumeKeys);
+        } else if (video.currentTime > 0) {
+          saveVideoResumePosition(resumeKeys, video.currentTime, video.duration);
+        }
+        return;
+      }
+      const snapshot = lastPosition.current;
+      if (snapshot.ended) clearVideoResumePosition(resumeKeys);
+      else if (snapshot.currentTime > 0) saveVideoResumePosition(resumeKeys, snapshot.currentTime, snapshot.duration);
+    };
+    window.addEventListener('beforeunload', flush);
+    return () => {
+      window.removeEventListener('beforeunload', flush);
+      flush();
+    };
+  }, [resumeKeys]);
 
   useEffect(() => {
     let disposed = false;
-    const source = createVideoRangeSource(resource.blobId ?? '', playbackConfig(), (url) => {
-      setSources(([active]) => active && active !== url ? [active, url] : [url]);
-    }, resource.mimeType);
-    void source.ready.catch(() => {
-      if (!disposed) setError('无法载入视频，请检查同步连接');
-    });
+    const onError = (reason: unknown) => {
+      if (disposed) return;
+      if (reason instanceof ExternalDriveError) {
+        if (provider === 'baidu' && reason.code === 'DESKTOP_REQUIRED') {
+          showDesktopHandoff();
+          return;
+        }
+        if (reason.code === 'DESKTOP_DIRECT_LINK' || reason.code === 'DESKTOP_DIRECT_STREAM') {
+          setError(reason.message);
+          return;
+        }
+      }
+      setError(provider ? externalError : '无法载入视频，请检查同步连接');
+    };
+    const source = provider
+      ? createExternalVideoRangeSource({ provider, fsId, path: path ?? '', connectionId }, offerSource, onError, poolKey)
+      : createVideoRangeSource(resource.blobId ?? '', playbackConfig(), offerSource, resource.mimeType, workspaceId);
+    stream.current = source;
+    void source.ready.catch(onError);
     return () => {
       disposed = true;
       source.dispose();
+      if (stream.current === source) stream.current = null;
     };
-  }, [resource.blobId, resource.mimeType, retry]);
+  }, [provider, fsId, path, connectionId, externalError, poolKey, resource.blobId, resource.mimeType, retry, workspaceId]);
 
   useEffect(() => {
     if (!feedback) return;
@@ -78,24 +257,61 @@ export function VideoWorkspace({ workspaceId, paneId, resource, readOnly, getCan
     return () => window.clearTimeout(timer);
   }, [feedback]);
 
+  useEffect(() => {
+    if (resumeToast === null) return;
+    const timer = window.setTimeout(() => setResumeToast(null), 6000);
+    return () => window.clearTimeout(timer);
+  }, [resumeToast]);
+
   function play(video: HTMLVideoElement) {
     void video.play().catch(() => {
       if (video === player.current) setFeedback('请点击播放继续');
     });
   }
 
-  function jump(video: HTMLVideoElement) {
-    if (pendingJump.current === undefined) return;
+  function jump(video: HTMLVideoElement): boolean {
+    if (pendingJump.current === undefined) return false;
     video.currentTime = pendingJump.current;
     pendingJump.current = undefined;
+    resumeApplied.current = true;
+    setResumeToast(null);
     setTime(video.currentTime);
+    persistPosition(video.currentTime, video.duration, true);
     play(video);
+    return true;
+  }
+
+  function applySavedResume(video: HTMLVideoElement) {
+    if (resumeApplied.current) return;
+    resumeApplied.current = true;
+    const saved = readVideoResumePosition(resumeKeys, video.duration);
+    if (saved === null) return;
+    video.currentTime = saved;
+    setTime(saved);
+    lastPosition.current = {
+      currentTime: saved,
+      duration: Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0,
+      ended: false,
+    };
+    setResumeToast(saved);
+  }
+
+  function restartFromBeginning() {
+    const video = player.current;
+    if (video) {
+      video.currentTime = 0;
+    }
+    setTime(0);
+    lastPosition.current = { currentTime: 0, duration: video?.duration ?? duration, ended: true };
+    clearVideoResumePosition(resumeKeys);
+    setResumeToast(null);
   }
 
   useResourceJump(workspaceId, paneId, resource.id, (anchor) => {
     if (anchor.kind !== 'video-timestamp' || anchor.timestampSec === undefined || !Number.isFinite(anchor.timestampSec)) return;
     pendingJump.current = Math.max(0, anchor.timestampSec);
     setLoop(false);
+    setResumeToast(null);
     if (player.current?.readyState) jump(player.current);
   });
 
@@ -104,18 +320,76 @@ export function VideoWorkspace({ workspaceId, paneId, resource, readOnly, getCan
     setBuffered(Array.from({ length: ranges.length }, (_, i) => ({ start: ranges.start(i), end: ranges.end(i) })));
   }
 
-  function updateTime(video: HTMLVideoElement) {
+  function updateTime(video: HTMLVideoElement, forceSave = false) {
     if (loop && a !== undefined && b !== undefined && video.currentTime >= b) {
       const ended = video.ended;
       video.currentTime = a;
       if (ended) play(video);
     }
     setTime(video.currentTime);
+    persistPosition(video.currentTime, video.duration, forceSave);
   }
 
-  async function handOff(next: HTMLVideoElement, url: string) {
+  function dropStandby() {
+    const video = standby.current;
+    if (!video) return;
+    standby.current = null;
+    video.remove();
+    clearVideoElementSource(video);
+  }
+
+  function offerSource(url: string) {
+    const entry = pooled.current;
+    const container = host.current;
+    if (!entry || !container || entry.src === url || standby.current?.getAttribute('src') === url) return;
+    dropStandby();
+    if (!entry.src) {
+      entry.src = url;
+      entry.video.src = url;
+      setHasSource(true);
+      return;
+    }
+    // Warm the new source in parallel so renewal keeps the current decoder playing.
+    const next = createVideoElement(container.ownerDocument);
+    next.setAttribute('aria-hidden', 'true');
+    next.preload = 'auto';
+    standby.current = next;
+    container.append(next);
+    next.src = url;
+  }
+
+  function resetSource() {
+    dropStandby();
+    const entry = pooled.current;
+    if (entry) {
+      entry.src = '';
+      clearVideoElementSource(entry.video);
+      entry.video.crossOrigin = 'anonymous';
+    }
+    setHasSource(false);
+    setPlaying(false);
+    setTime(0);
+    setDuration(0);
+    setBuffered([]);
+    setResumeToast(null);
+  }
+
+  function showDesktopHandoff() {
+    resetSource();
+    setError('');
+    setDesktopRequired(true);
+  }
+
+  function updateAudio(video: HTMLVideoElement) {
+    setRate(video.playbackRate);
+    setVolume(video.volume);
+    setMuted(video.muted);
+  }
+
+  async function handOff(next: HTMLVideoElement) {
     const previous = player.current;
-    if (!previous || previous === next || !next.paused) return;
+    const entry = pooled.current;
+    if (!previous || !entry || standby.current !== next || !next.paused) return;
     next.playbackRate = previous.playbackRate;
     if (!previous.paused) {
       // Keep the old decoder audible until the replacement has actually started.
@@ -126,24 +400,208 @@ export function VideoWorkspace({ workspaceId, paneId, resource, readOnly, getCan
       } catch {
         return;
       }
-      if (previous !== player.current || !next.isConnected) {
-        next.pause();
+      if (previous !== player.current || standby.current !== next || !next.isConnected) {
+        if (!next.paused) next.pause();
         return;
       }
     }
     if (previous.paused || Math.abs(next.currentTime - previous.currentTime) > 0.1) {
       next.currentTime = previous.currentTime;
     }
-    if (previous.paused) next.pause();
-    else previous.pause();
+    if (previous.paused && !next.paused) next.pause();
     next.volume = previous.volume;
     next.muted = previous.muted;
     next.playbackRate = previous.playbackRate;
-    setSources([url]);
+    standby.current = null;
+    entry.video = next;
+    entry.src = next.getAttribute('src') ?? next.src;
+    player.current = next;
+    next.removeAttribute('aria-hidden');
+    previous.remove();
+    clearVideoElementSource(previous);
     setPlaying(!next.paused);
     setError('');
+    setTime(next.currentTime);
+    setDuration(Number.isFinite(next.duration) ? next.duration : 0);
     updateBuffered(next);
   }
+
+  function handleMediaError(video: HTMLVideoElement) {
+    const url = video.getAttribute('src');
+    if (!url) return;
+    if (video.crossOrigin && /^https?:/.test(url)
+      && (!provider || new URL(url).origin !== window.location.origin)) {
+      video.removeAttribute('crossorigin');
+      video.load();
+      return;
+    }
+    const source = stream.current;
+    const reportError = () => {
+      if (video !== player.current && video !== standby.current) return;
+      if (video.getAttribute('src') !== url) return;
+      if (provider) setError(externalError);
+      else if (video === player.current) setError('视频格式不受支持或连接已中断');
+    };
+    if (provider === 'baidu' && source && 'checkDesktopRequired' in source) {
+      void source.checkDesktopRequired(url).then((required) => {
+        if (!required && source === stream.current) reportError();
+      });
+    } else reportError();
+  }
+
+  function handleMediaEvent({ type, target }: Event) {
+    if (!(target instanceof HTMLVideoElement)) return;
+    if (target === standby.current) {
+      if (type === 'loadedmetadata') target.currentTime = player.current?.currentTime ?? 0;
+      else if (type === 'canplay') void handOff(target);
+      else if (type === 'error') handleMediaError(target);
+      return;
+    }
+    if (target !== player.current) return;
+    switch (type) {
+      case 'loadedmetadata':
+        if (!jump(target)) applySavedResume(target);
+        updateBuffered(target);
+        setDuration(Number.isFinite(target.duration) ? target.duration : 0);
+        break;
+      case 'durationchange': setDuration(Number.isFinite(target.duration) ? target.duration : 0); break;
+      case 'progress': updateBuffered(target); break;
+      case 'timeupdate': updateTime(target); break;
+      case 'seeked': updateTime(target, true); break;
+      case 'play': setPlaying(true); break;
+      case 'pause':
+        setPlaying(false);
+        persistPosition(target.currentTime, target.duration, true);
+        break;
+      case 'ended':
+        setPlaying(false);
+        lastPosition.current = { currentTime: 0, duration: Number.isFinite(target.duration) ? target.duration : 0, ended: true };
+        clearVideoResumePosition(resumeKeys);
+        setResumeToast(null);
+        break;
+      case 'ratechange':
+      case 'volumechange': updateAudio(target); break;
+      case 'error': handleMediaError(target); break;
+      case 'click':
+        if (target.paused) play(target);
+        else target.pause();
+        break;
+    }
+  }
+
+  useLayoutEffect(() => { mediaListener.current = handleMediaEvent; });
+  useLayoutEffect(() => {
+    const container = host.current;
+    if (!container) return;
+    const entry = acquireVideoElement(poolKey, container.ownerDocument);
+    const { video, src, wasPlaying, currentTime, playbackRate, volume, muted } = entry;
+    const receive = (event: Event) => mediaListener.current?.(event);
+    for (const event of mediaEvents) container.addEventListener(event, receive, true);
+    player.current = video;
+    pooled.current = entry;
+    container.append(video);
+    if (video.currentTime !== currentTime) video.currentTime = currentTime;
+    if (video.playbackRate !== playbackRate) video.playbackRate = playbackRate;
+    if (video.volume !== volume) video.volume = volume;
+    if (video.muted !== muted) video.muted = muted;
+    resumeApplied.current = Boolean(src && (currentTime > 0 || video.readyState));
+    lastSavedAt.current = 0;
+    setHasSource(Boolean(src));
+    setTime(video.currentTime);
+    setDuration(Number.isFinite(video.duration) ? video.duration : 0);
+    setPlaying(!video.paused && !video.ended);
+    updateAudio(video);
+    updateBuffered(video);
+    if (wasPlaying && video.paused) play(video);
+    return () => {
+      for (const event of mediaEvents) container.removeEventListener(event, receive, true);
+      dropStandby();
+      releaseVideoElement(poolKey, entry);
+      lastPosition.current = {
+        currentTime: entry.currentTime,
+        duration: entry.video.duration,
+        ended: entry.video.ended || isNearVideoEnd(entry.currentTime, entry.video.duration),
+      };
+      player.current = null;
+      pooled.current = null;
+    };
+  }, [poolKey, resumeKeys]);
+
+  const autoHide = playing && !error && !desktopRequired && !overlayHovered && !scrubbing && !speedOpen;
+  const revealControls = useCallback(() => {
+    window.clearTimeout(controlsTimer.current);
+    setControlsHidden(false);
+    if (autoHide) controlsTimer.current = window.setTimeout(() => setControlsHidden(true), AUTO_HIDE_MS);
+  }, [autoHide]);
+  useLayoutEffect(() => {
+    revealControls();
+    return () => window.clearTimeout(controlsTimer.current);
+  }, [revealControls]);
+
+  useLayoutEffect(() => {
+    const trigger = controls.current?.querySelector('[role="combobox"]');
+    if (!trigger) return;
+    const syncOpen = () => setSpeedOpen(trigger.getAttribute('aria-expanded') === 'true');
+    const observer = new MutationObserver(syncOpen);
+    observer.observe(trigger, { attributes: true, attributeFilter: ['aria-expanded'] });
+    return () => observer.disconnect();
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!scrubbing) return;
+    const stop = () => setScrubbing(false);
+    window.addEventListener('pointerup', stop);
+    window.addEventListener('pointercancel', stop);
+    window.addEventListener('blur', stop);
+    return () => {
+      window.removeEventListener('pointerup', stop);
+      window.removeEventListener('pointercancel', stop);
+      window.removeEventListener('blur', stop);
+    };
+  }, [scrubbing]);
+
+  useEffect(() => {
+    const isVideoFullscreen = () => Boolean((player.current as (HTMLVideoElement & { webkitDisplayingFullscreen?: boolean }) | null)?.webkitDisplayingFullscreen);
+    const syncFullscreen = () => setFullscreen(Boolean(document.fullscreenElement
+      || (document as Document & { webkitFullscreenElement?: Element }).webkitFullscreenElement
+      || tauriFullscreen.current || isVideoFullscreen()));
+    const onVideoBeginFullscreen = () => setFullscreen(true);
+    const onVideoEndFullscreen = () => setFullscreen(Boolean(document.fullscreenElement || tauriFullscreen.current));
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && fullscreenRef.current) {
+        event.preventDefault();
+        void exitFullscreen();
+        return;
+      }
+      const target = event.target;
+      const editable = target instanceof HTMLElement && (target.isContentEditable
+        || Boolean(target.closest('input, textarea, select, [contenteditable=""], [contenteditable="true"]')));
+      if (event.key.toLowerCase() !== 'f' || event.ctrlKey || event.metaKey || event.altKey || editable) return;
+      event.preventDefault();
+      if (fullscreenRef.current) void exitFullscreen();
+      else void enterFullscreen();
+    };
+    document.addEventListener('fullscreenchange', syncFullscreen);
+    document.addEventListener('webkitfullscreenchange', syncFullscreen);
+    window.addEventListener('keydown', onKeyDown);
+    const video = player.current;
+    video?.addEventListener('webkitbeginfullscreen', onVideoBeginFullscreen);
+    video?.addEventListener('webkitendfullscreen', onVideoEndFullscreen);
+    return () => {
+      document.removeEventListener('fullscreenchange', syncFullscreen);
+      document.removeEventListener('webkitfullscreenchange', syncFullscreen);
+      window.removeEventListener('keydown', onKeyDown);
+      video?.removeEventListener('webkitbeginfullscreen', onVideoBeginFullscreen);
+      video?.removeEventListener('webkitendfullscreen', onVideoEndFullscreen);
+      if (tauriFullscreen.current) void exitFullscreen();
+    };
+  }, [enterFullscreen, exitFullscreen]);
+
+  const toggleFullscreenFromScreen = (event: { target: EventTarget | null }) => {
+    if (event.target instanceof Element
+      && event.target.closest('button, a, input, .video-desktop-handoff, .video-source-notice, .video-resume-toast, .video-source-badge')) return;
+    toggleFullscreen();
+  };
 
   async function capture() {
     const video = player.current;
@@ -161,65 +619,86 @@ export function VideoWorkspace({ workspaceId, paneId, resource, readOnly, getCan
     }
   }
 
-  return <section data-video-resource={resource.id} className="video-workspace" aria-label={resource.label}>
-    <div className="video-screen">
-      {sources.map((url, index) => {
-        // Warm a replacement in parallel so renewal never unloads the current video mid-play.
-        const standby = index !== 0;
-        return <video key={url} ref={standby ? undefined : player} playsInline aria-hidden={standby}
-          preload={standby ? 'auto' : 'metadata'} crossOrigin="anonymous" src={url}
-          onLoadedMetadata={({ currentTarget: video }) => {
-            if (standby) {
-              video.currentTime = player.current?.currentTime ?? 0;
-              return;
-            }
-            setDuration(Number.isFinite(video.duration) ? video.duration : 0);
-            video.playbackRate = rate;
-            video.volume = volume;
-            video.muted = muted;
-            jump(video);
-            updateBuffered(video);
-          }}
-          onCanPlay={({ currentTarget }) => { if (standby) void handOff(currentTarget, url); }}
-          onProgress={({ currentTarget }) => { if (!standby) updateBuffered(currentTarget); }}
-          onTimeUpdate={({ currentTarget }) => { if (!standby) updateTime(currentTarget); }}
-          onPlay={() => { if (!standby) setPlaying(true); }}
-          onPause={() => { if (!standby) setPlaying(false); }}
-          onError={({ currentTarget }) => {
-            if (currentTarget.crossOrigin && /^https?:/.test(url)) {
-              currentTarget.removeAttribute('crossorigin');
-              currentTarget.load();
-            } else if (!standby) setError('视频格式不受支持或连接已中断');
-          }}
-          onClick={({ currentTarget }) => currentTarget.paused ? play(currentTarget) : currentTarget.pause()} />;
-      })}
-      {error && <div role="alert">{error} <button type="button" onClick={() => {
-        setSources([]);
-        setError('');
-        setPlaying(false);
-        setRetry(retry + 1);
-      }}>重试</button></div>}
-      {feedback && <span role="status">{feedback}</span>}
+  const hidden = autoHide && controlsHidden;
+  const downloadDesktop = () => {
+    const url = import.meta.env.VITE_DESKTOP_DOWNLOAD_URL || 'https://github.com/jzhoucdt/folven-canvas/releases/latest';
+    void openExternalUrl(url).catch(() => setFeedback('无法打开下载页面，请重试'));
+  };
+
+  return <section ref={workspace} data-video-resource={resource.id} data-controls-hidden={hidden || undefined}
+    data-fullscreen={fullscreen || undefined}
+    className={desktopRequired ? 'video-workspace video-workspace-desktop' : 'video-workspace'}
+    aria-label={resource.label} tabIndex={0} onPointerMove={revealControls} onMouseMove={revealControls}
+    onPointerEnter={revealControls} onTouchStart={revealControls} onKeyDownCapture={revealControls}
+    onFocusCapture={revealControls}>
+    <div className="video-screen" onDoubleClick={toggleFullscreenFromScreen}>
+      <div ref={host} className="video-element-host" />
+      {provider && !desktopRequired && <LiquidSurface tier="control" className="video-source-badge" darkTone
+        onPointerEnter={() => setOverlayHovered(true)} onPointerLeave={() => setOverlayHovered(false)}
+        onMouseEnter={() => setOverlayHovered(true)} onMouseLeave={() => setOverlayHovered(false)}
+        title="从外部云盘流式播放，零占用 素幅 云存储">
+        <Cloud aria-hidden="true" />
+        <span>{provider === 'baidu' ? '百度网盘流式' : 'WebDAV 流式'}</span>
+      </LiquidSurface>}
+      {desktopRequired && <LiquidSurface as="section" tier="modal" bucket="lg-refract-card"
+        className="video-desktop-handoff" aria-labelledby={handoffTitle}>
+        <LiquidSurface tier="control" className="video-desktop-icon">
+          <MonitorPlay aria-hidden="true" size={25} strokeWidth={1.65} />
+        </LiquidSurface>
+        <h2 id={handoffTitle}>
+          <span className="video-desktop-handoff-segment">百度网盘高清视频需使用</span>{' '}
+          <span className="video-desktop-handoff-segment">素幅 桌面端直连播放</span>
+        </h2>
+        <p>桌面端直连网盘 CDN，享满速播放且零云端带宽占用</p>
+        <div className="video-desktop-actions">
+          <a className="lg-control lg-pill-button lg-btn-prominent video-desktop-open" href={desktopVideoLink(workspaceId, resource.id)}>
+            在 素幅 桌面端打开 <ArrowUpRight aria-hidden="true" size={15} />
+          </a>
+          <LiquidPillButton onClick={downloadDesktop}>
+            <Download aria-hidden="true" size={15} /> 下载 素幅 桌面端
+          </LiquidPillButton>
+        </div>
+      </LiquidSurface>}
+      {error && <LiquidSurface role="alert" tier="modal" className="video-source-notice" darkTone>
+        <span>{error}</span>
+        <LiquidPillButton size="sm" onClick={() => {
+          stream.current?.dispose(true);
+          resetSource();
+          setError('');
+          setRetry((attempt) => attempt + 1);
+        }}>重试</LiquidPillButton>
+      </LiquidSurface>}
+      {resumeToast !== null && <LiquidSurface tier="control" className="video-resume-toast" role="status" darkTone>
+        <span>已续播至 {formatMediaTime(resumeToast)}</span>
+        <button type="button" className="video-resume-restart" onClick={restartFromBeginning}>
+          <RotateCcw aria-hidden="true" />
+          <span>从头播放</span>
+        </button>
+      </LiquidSurface>}
+      {feedback && <span className="video-feedback" role="status">{feedback}</span>}
     </div>
-    <LiquidSurface className="video-controls" darkTone>
+    <LiquidSurface ref={controls} className="video-controls" darkTone
+      onPointerEnter={() => setOverlayHovered(true)} onPointerLeave={() => setOverlayHovered(false)}
+      onMouseEnter={() => setOverlayHovered(true)} onMouseLeave={() => setOverlayHovered(false)}>
       <div className="video-timeline">
         <div className="video-track">
           {duration > 0 && buffered.map(({ start, end }) => <span key={start} className="video-buffer"
             style={{ left: start / duration * 100 + '%', width: (end - start) / duration * 100 + '%' }} />)}
           {duration > 0 && <span className="video-played" style={{ width: time / duration * 100 + '%' }} />}
           <input type="range" min={0} max={duration} step="any" value={time} aria-label="播放进度"
-            aria-valuetext={formatMediaTime(time)} disabled={!duration} onChange={(event) => {
+            aria-valuetext={formatMediaTime(time)} disabled={!duration}
+            onPointerDown={() => setScrubbing(true)} onLostPointerCapture={() => setScrubbing(false)} onChange={(event) => {
               const video = player.current;
               if (video) {
                 video.currentTime = Number(event.target.value);
-                updateTime(video);
+                updateTime(video, true);
               }
             }} />
         </div>
         <span>{formatMediaTime(time)} / {formatMediaTime(duration)}</span>
       </div>
       <div className="video-actions">
-        <button type="button" aria-label={playing ? '暂停' : '播放'} disabled={!sources.length}
+        <button type="button" aria-label={playing ? '暂停' : '播放'} disabled={!hasSource}
           onClick={() => {
             const video = player.current;
             if (video) {
@@ -247,7 +726,7 @@ export function VideoWorkspace({ workspaceId, paneId, resource, readOnly, getCan
           setRate(value);
         }} />
         <div className="video-loop">
-          <button type="button" aria-label="设置 A 点" disabled={!sources.length} onClick={() => {
+          <button type="button" aria-label="设置 A 点" disabled={!hasSource} onClick={() => {
             const start = player.current?.currentTime ?? time;
             setA(start);
             if (b !== undefined && b <= start) {
@@ -272,7 +751,11 @@ export function VideoWorkspace({ workspaceId, paneId, resource, readOnly, getCan
             onClick={() => { setA(undefined); setB(undefined); setLoop(false); }}><X /></button>
         </div>
         {!readOnly && <button type="button" title="截帧到画布" aria-label="截帧到画布" className="video-capture"
-          disabled={!sources.length || capturing} onClick={() => void capture()}><Camera /><span>截帧到画布</span></button>}
+          disabled={!hasSource || capturing} onClick={() => void capture()}><Camera /><span>截帧到画布</span></button>}
+        <button type="button" className="video-fullscreen" aria-label={fullscreen ? '退出全屏' : '全屏'}
+          title={fullscreen ? '退出全屏 (F)' : '全屏 (F)'} aria-pressed={fullscreen} onClick={toggleFullscreen}>
+          {fullscreen ? <Minimize /> : <Maximize />}
+        </button>
       </div>
     </LiquidSurface>
   </section>;

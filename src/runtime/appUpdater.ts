@@ -1,6 +1,8 @@
 import { invoke } from '@tauri-apps/api/core';
 import { version } from '../../package.json';
 import { runtimeAdapter } from './adapter';
+import { suiteConfig } from '../config/suiteConfig';
+import { getRegistrableRootDomain } from '../sync/safeExternalActionUrl';
 
 export const APP_VERSION = version;
 
@@ -11,6 +13,7 @@ export interface DesktopUpdateInfo {
   url: string;
   signature?: string | null;
   sha256?: string | null;
+  minServerVersion?: string | null;
 }
 
 export interface DesktopUpdaterConfig {
@@ -39,10 +42,17 @@ export interface UpdaterPrefs {
   customEndpoint: string;
 }
 
+export interface SelfHostedCompatibility {
+  blocked: boolean;
+  requiredServerVersion: string | null;
+  remoteServerVersion: string | null;
+  reason: 'server-too-old' | 'server-version-unknown' | null;
+}
+
 const versionPattern = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([\da-z-]+(?:\.[\da-z-]+)*))?(?:\+[\da-z-]+(?:\.[\da-z-]+)*)?$/i;
 const prefsKey = 'inkos-updater-prefs';
 const dismissedKey = 'inkos-updater-dismissed';
-const defaultPrefs: UpdaterPrefs = { autoCheck: true, customEndpoint: '' };
+const defaultPrefs: UpdaterPrefs = { autoCheck: false, customEndpoint: '' };
 
 function normalizeVersion(value: string): string {
   return value.trim().replace(/^v/i, '');
@@ -98,6 +108,31 @@ export function normalizeUpdateEndpoint(raw: string): string | null {
   }
 }
 
+export function isTrustedReleaseUrl(raw: string, officialServerUrl?: string): boolean {
+  if (typeof raw !== 'string' || !raw || /[\u0000-\u0020\u007f\\]/.test(raw)) return false;
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    return false;
+  }
+  if (url.protocol !== 'https:' || !url.hostname || url.username || url.password) return false;
+  const host = url.hostname.toLowerCase().replace(/\.$/, '');
+  const pathAllowed = (prefixes: string[]) => prefixes.some((prefix) => url.pathname.startsWith(prefix));
+  if (host === 'dl.folven.cn' && pathAllowed(['/folven-canvas/', '/inkos/'])) return true;
+  if (host === 'github.com' && pathAllowed(['/jzhoucdt/folven-canvas/releases/', '/jzhoucdt/InkOS/releases/'])) return true;
+  if (host === 'releases.inkos.app') return true;
+  const configuredServer = officialServerUrl ?? suiteConfig.cloud?.defaultServerUrl;
+  if (!configuredServer) return false;
+  try {
+    const server = new URL(configuredServer);
+    const root = getRegistrableRootDomain(server.hostname);
+    return Boolean(root && host === `dl.${root}` && pathAllowed(['/inkos/', '/folven-canvas/']));
+  } catch {
+    return false;
+  }
+}
+
 function record(raw: unknown): Record<string, unknown> | null {
   return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw as Record<string, unknown> : null;
 }
@@ -123,6 +158,10 @@ export function parseReleaseManifest(raw: unknown): DesktopUpdateInfo | null {
       url,
       signature: optionalString(candidate.signature),
       sha256: optionalString(candidate.sha256) ?? optionalString(manifest.sha256),
+      minServerVersion: (() => {
+        const rawMinimum = manifest.min_server_version ?? manifest.minServerVersion;
+        return typeof rawMinimum === 'string' && parseVersion(rawMinimum) ? normalizeVersion(rawMinimum) : null;
+      })(),
     };
   }
   return null;
@@ -179,31 +218,84 @@ export async function checkDesktopUpdate(customEndpoint?: string): Promise<Deskt
   return invoke('check_for_update', { endpoint: resolveOverride(customEndpoint) });
 }
 
-function installerFilename(url: string): string {
-  const filename = new URL(url).pathname.split('/').at(-1) ?? '';
-  if (filename.length <= 128 && /^[a-z\d][a-z\d_.-]*\.(?:exe|msi)$/i.test(filename) && !filename.includes('..')
-    && !/^(?:con|prn|aux|nul|com\d|lpt\d)\./i.test(filename)) {
-    return filename;
-  }
-  return `InkOS-setup.${/\.msi$/i.test(filename) ? 'msi' : 'exe'}`;
-}
-
 export async function installDesktopUpdate(
-  update: DesktopUpdateInfo,
+  _update: DesktopUpdateInfo,
   options?: { customEndpoint?: string; onProgress?: (progress: UpdateInstallProgress) => void },
 ): Promise<'restarting' | 'installer-started' | 'up-to-date'> {
   const endpoint = resolveOverride(options?.customEndpoint);
   const { listen } = await import('@tauri-apps/api/event');
   const unlisten = await listen<UpdateInstallProgress>('inkos://updater-progress', ({ payload }) => options?.onProgress?.(payload));
   try {
-    const result = await invoke<'up-to-date' | 'restarting' | null>('install_update', { endpoint }).catch(async (error: unknown) => {
-      const url = normalizeUpdateEndpoint(update.url);
-      if (!url || !update.sha256 || !/^[a-f\d]{64}$/i.test(update.sha256)) throw error;
-      await invoke('download_and_run_installer', { url, filename: installerFilename(url), expectedSha256: update.sha256 });
-      return 'installer-started' as const;
-    });
+    const result = await invoke<'up-to-date' | 'restarting' | null>('install_update', { endpoint, version: _update.version });
     return result ?? 'restarting';
   } finally {
     unlisten();
   }
+}
+
+/** Legacy self-hosted servers without server_version block a gated update until re-detected. */
+export function evaluateSelfHostedCompatibility({ syncMode, minServerVersion, remoteServerVersion }: {
+  syncMode?: 'local' | 'cloud' | 'self-hosted';
+  minServerVersion?: string | null;
+  remoteServerVersion?: string | null;
+}): SelfHostedCompatibility {
+  const minimum = minServerVersion?.trim();
+  const requiredServerVersion = minimum && parseVersion(minimum) ? normalizeVersion(minimum) : null;
+  const remote = remoteServerVersion?.trim();
+  const normalizedRemote = remote && parseVersion(remote) ? normalizeVersion(remote) : null;
+  if (syncMode !== 'self-hosted' || !requiredServerVersion) {
+    return { blocked: false, requiredServerVersion, remoteServerVersion: normalizedRemote, reason: null };
+  }
+  if (!normalizedRemote) {
+    return { blocked: true, requiredServerVersion, remoteServerVersion: null, reason: 'server-version-unknown' };
+  }
+  if (compareSemver(normalizedRemote, requiredServerVersion) < 0) {
+    return { blocked: true, requiredServerVersion, remoteServerVersion: normalizedRemote, reason: 'server-too-old' };
+  }
+  return { blocked: false, requiredServerVersion, remoteServerVersion: normalizedRemote, reason: null };
+}
+
+export async function fetchRemoteServerVersion(serverUrl: string): Promise<{ serverVersion: string | null; apiVersion?: string | null; canonicalOrigin?: string }> {
+  const base = serverUrl.trim().replace(/\/+$/, '');
+  if (!base) return { serverVersion: null, apiVersion: null };
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5000);
+  try {
+    const response = await fetch(`${base}/health`, { signal: controller.signal, headers: { Accept: 'application/json' } });
+    if (!response.ok) return { serverVersion: null, apiVersion: null };
+    const payload = record(await response.json());
+    const result: { serverVersion: string | null; apiVersion?: string | null; canonicalOrigin?: string } = {
+      serverVersion: typeof payload?.server_version === 'string' ? payload.server_version : null,
+      apiVersion: typeof payload?.api_version === 'string' ? payload.api_version : null,
+    };
+    if (typeof payload?.canonical_origin === 'string') result.canonicalOrigin = payload.canonical_origin;
+    return result;
+  } catch {
+    return { serverVersion: null, apiVersion: null };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function withUpdaterProgress<T>(options: { customEndpoint?: string; onProgress?: (progress: UpdateInstallProgress) => void }, action: (endpoint?: string) => Promise<T>): Promise<T> {
+  const endpoint = resolveOverride(options.customEndpoint);
+  const { listen } = await import('@tauri-apps/api/event');
+  const unlisten = await listen<UpdateInstallProgress>('inkos://updater-progress', ({ payload }) => options.onProgress?.(payload));
+  try {
+    return await action(endpoint);
+  } finally {
+    unlisten();
+  }
+}
+
+export function downloadDesktopUpdate(update: DesktopUpdateInfo, options: { customEndpoint?: string; onProgress?: (progress: UpdateInstallProgress) => void } = {}) {
+  void update;
+  return withUpdaterProgress(options, (endpoint) => invoke<{ status: 'ready' | 'up-to-date'; version?: string | null }>('download_update', { endpoint }));
+}
+
+export function applyDownloadedDesktopUpdate(update: DesktopUpdateInfo, options: { customEndpoint?: string; onProgress?: (progress: UpdateInstallProgress) => void } = {}) {
+  return withUpdaterProgress(options, async (endpoint) => {
+    const result = await invoke<'up-to-date' | 'restarting' | null>('apply_downloaded_update', { endpoint, version: update.version });
+    return result ?? 'restarting';
+  });
 }

@@ -1,9 +1,12 @@
 import { isTauri } from '@tauri-apps/api/core';
 import { useEffect, useSyncExternalStore } from 'react';
+import type { AliyunCaptchaConfig } from '../auth/useAliyunCaptcha';
 import type { SuiteExtensionConfig } from '../config/suiteConfig';
 import { isTauriLocalOrigin, remoteHttpServerUrl } from '../config/tauriOrigin';
+import { revokeAccountSession } from '../db/accountSessionGuard';
 import { deferDuringWritingFreeze, isWritingFrozen } from '../runtime/writingFreeze';
 import { useInkStore } from '../store/useInkStore';
+import { isMissingSyncEndpoint, normalizeSyncUrl, SyncHttpError, type AuthSession } from './syncClient';
 
 export interface SuiteProfile {
   accountId?: string;
@@ -79,7 +82,13 @@ export async function fetchSuiteProfile(config: SuiteExtensionConfig, options: {
   }
   const response = await fetch(url, { credentials: options.token ? 'omit' : 'include', signal: options.signal, redirect: 'error', cache: 'no-store',
     headers: options.token ? { Authorization: `Bearer ${options.token}` } : undefined });
-  if (!response.ok) throw new Error(`Suite profile request failed (${response.status})`);
+  if (!response.ok) {
+    const body = fields(await response.json().catch(() => undefined));
+    const nested = fields(body.detail ?? body.error);
+    const detail = configString(body.detail, nested.detail, body.message);
+    const code = configString(body.code, nested.code);
+    throw new SyncHttpError(response.status, [code, detail].filter(Boolean).join(' · ') || undefined);
+  }
   return parseSuiteProfile(await response.json(), serverUrl);
 }
 
@@ -191,7 +200,7 @@ export function refreshActiveSuiteProfile(config: SuiteExtensionConfig, token?: 
     const cached = token && accountId && accountProfile ? { ...parseSuiteProfile(accountProfile, serverUrl), accountId } : undefined;
     setActiveSuiteProfile(cached, { token, serverUrl, accountId });
   }
-  if (!config.enabled || !config.sso || !token) {
+  if (!config.enabled || !config.sso?.endpoint.trim() || !config.sso.profilePath.trim() || !token) {
     resetRefresh();
     return Promise.resolve();
   }
@@ -213,7 +222,9 @@ export function refreshActiveSuiteProfile(config: SuiteExtensionConfig, token?: 
     remoteProfile = details;
     publish(mergeProfiles(activeProfile, profile, { accountId: verifiedId }));
     if (activeProfile) applyProfileTheme(config, activeProfile);
-  }).catch(() => undefined).finally(() => {
+  }).catch((error: unknown) => {
+    if (!controller.signal.aborted) revokeAccountSession(error, { authToken: token, accountId });
+  }).finally(() => {
     if (currentRequest?.controller !== controller) return;
     currentRequest = undefined;
   });
@@ -227,9 +238,10 @@ export function useSuiteProfile(config: SuiteExtensionConfig, token?: string): S
   const accountId = useInkStore((state) => state.workspaceSettings.accountId);
   const profile = useActiveSuiteProfile();
   useEffect(() => {
-    if (!hydrated || !token) return;
+    if (!token) { resetRefresh(); return; }
+    if (!hydrated) return;
     void refreshActiveSuiteProfile(config, token);
-    if (!config.enabled || !config.sso) return;
+    if (!config.enabled || !config.sso?.endpoint.trim() || !config.sso.profilePath.trim()) return;
     let cancelDeferred: (() => void) | undefined;
     const refresh = () => {
       cancelDeferred?.();
@@ -251,4 +263,201 @@ export function useSuiteProfile(config: SuiteExtensionConfig, token?: string): S
     };
   }, [config, hydrated, token, serverUrl, accountId]);
   return profile;
+}
+
+export interface LifeosIdConfig extends AliyunCaptchaConfig {
+  brand_name: string;
+  signup_mode: string;
+  terms_version: string;
+  privacy_version: string;
+  reset_password_url?: string;
+  account_url?: string;
+  sms_enabled?: boolean;
+  [key: string]: unknown;
+}
+
+export interface InviteValidationResult {
+  valid: boolean;
+  message?: string;
+  [key: string]: unknown;
+}
+
+export interface LifeosIdMe {
+  accountId?: string;
+  account_id?: string;
+  id?: string;
+  username?: string;
+  email?: string;
+  phone?: string;
+  [key: string]: unknown;
+}
+
+export interface LifeosIdRegistration {
+  phone: string;
+  email?: string;
+  sms_code: string;
+  password: string;
+  display_name?: string;
+  invite_code?: string;
+  terms_accepted: true;
+  terms_version: string;
+  privacy_version: string;
+}
+
+export type LifeosIdLogin = { phone: string; password: string } | { phone: string; sms_code: string } | { email: string; password: string };
+
+export const fallbackLifeosIdConfig: LifeosIdConfig = {
+  brand_name: '织野账号 · Folven ID',
+  signup_mode: 'invite',
+  terms_version: '2026-12-17',
+  privacy_version: '2026-12-17',
+  captcha_enabled: false,
+};
+
+export function lifeosIdPageUrl(serverUrl: string, config: LifeosIdConfig | undefined, page: 'account' | 'reset-password'): string | undefined {
+  try {
+    const normalized = normalizeSyncUrl(serverUrl);
+    const base = new URL(`${normalized.replace(/\/+$/, '')}/`);
+    const fallback = new URL(page === 'account' ? '/account' : '/reset-password', base).href;
+    const configured = page === 'account' ? config?.account_url : config?.reset_password_url;
+    if (typeof configured !== 'string' || !configured.trim()) return fallback;
+    const candidate = configured.trim();
+    if (candidate.startsWith('//') || candidate.includes('\\')) return fallback;
+    const url = new URL(candidate, base);
+    const sameOrigin = url.origin === base.origin && url.protocol === base.protocol;
+    return !url.username && !url.password && (url.protocol === 'https:' || sameOrigin) ? url.href : fallback;
+  } catch {
+    return undefined;
+  }
+}
+
+function lifeosIdBase(serverUrl: string): URL {
+  const normalized = normalizeSyncUrl(serverUrl);
+  return new URL(`${normalized.replace(/\/+$/, '')}/`);
+}
+
+function configRecord(value: unknown): Record<string, unknown> {
+  const outer = fields(value);
+  return { ...outer, ...fields(outer.data) };
+}
+
+function configString(...values: unknown[]): string | undefined {
+  for (const value of values) {
+    if (typeof value === 'string' && value.trim()) return value.trim();
+  }
+}
+
+function normalizeCaptchaFields(record: Record<string, unknown>) {
+  const nested = fields(record.captcha);
+  return {
+    captcha_enabled: typeof record.captcha_enabled === 'boolean' ? record.captcha_enabled
+      : typeof nested.enabled === 'boolean' ? nested.enabled : undefined,
+    captcha_prefix: configString(record.captcha_prefix, nested.prefix),
+    captcha_scene_id: configString(record.captcha_scene_id, nested.scene_id, nested.sceneId),
+    captcha_region: configString(record.captcha_region, nested.region),
+  };
+}
+
+async function lifeosIdRequest<T>(
+  serverUrl: string,
+  path: string,
+  options: { method?: 'GET' | 'POST'; body?: unknown; token?: string; signal?: AbortSignal } = {},
+): Promise<T> {
+  const base = lifeosIdBase(serverUrl);
+  const url = new URL(path.replace(/^\/+/, ''), base);
+  if (url.origin !== base.origin || !url.pathname.startsWith(`${base.pathname}api/id/`)) {
+    throw new Error('Invalid Folven ID endpoint');
+  }
+  const headers = new Headers();
+  if (options.body !== undefined) headers.set('Content-Type', 'application/json');
+  if (options.token?.trim()) headers.set('Authorization', `Bearer ${options.token.trim()}`);
+  const response = await fetch(url, {
+    method: options.method ?? 'GET',
+    headers,
+    body: options.body === undefined ? undefined : JSON.stringify(options.body),
+    credentials: isTauri() ? 'omit' : 'include',
+    signal: options.signal,
+    redirect: 'error',
+    cache: 'no-store',
+  });
+  const value: unknown = await response.json().catch(() => undefined);
+  if (!response.ok) {
+    const record = fields(value);
+    const nested = fields(record.detail ?? record.error);
+    const code = configString(record.code, nested.code);
+    const detail = configString(record.detail, record.message, nested.detail, nested.message, record.error);
+    const error = new SyncHttpError(response.status, [code, detail].filter(Boolean).join(' · ') || undefined);
+    if (options.token && !options.signal?.aborted) revokeAccountSession(error, { authToken: options.token });
+    throw error;
+  }
+  return value as T;
+}
+
+function normalizeLifeosIdConfig(value: unknown): LifeosIdConfig {
+  const record = configRecord(value);
+  const captcha = normalizeCaptchaFields(record);
+  return {
+    ...fallbackLifeosIdConfig,
+    ...record,
+    ...captcha,
+    brand_name: configString(record.brand_name) ?? fallbackLifeosIdConfig.brand_name,
+    signup_mode: configString(record.signup_mode) ?? fallbackLifeosIdConfig.signup_mode,
+    terms_version: configString(record.terms_version) ?? fallbackLifeosIdConfig.terms_version,
+    privacy_version: configString(record.privacy_version) ?? fallbackLifeosIdConfig.privacy_version,
+    captcha_enabled: captcha.captcha_enabled ?? false,
+  };
+}
+
+export async function fetchInkAuthCaptchaConfig(serverUrl: string, signal?: AbortSignal): Promise<AliyunCaptchaConfig> {
+  const url = new URL('api/auth/captcha-config', lifeosIdBase(serverUrl));
+  const response = await fetch(url, { credentials: 'omit', signal, redirect: 'error', cache: 'no-store' });
+  if ([404, 405, 501].includes(response.status)) return { captcha_enabled: false };
+  if (!response.ok) throw new SyncHttpError(response.status);
+  const record = configRecord(await response.json().catch(() => undefined));
+  const captcha = normalizeCaptchaFields({ ...record, captcha: record.captcha ?? record });
+  return { ...captcha, captcha_enabled: captcha.captcha_enabled ?? false };
+}
+
+export async function fetchLifeosIdConfig(serverUrl: string, signal?: AbortSignal): Promise<LifeosIdConfig> {
+  let value: unknown;
+  try {
+    value = await lifeosIdRequest<unknown>(serverUrl, 'api/id/config', { signal });
+  } catch (error) {
+    if (signal?.aborted || !isMissingSyncEndpoint(error)) throw error;
+  }
+  const config = normalizeLifeosIdConfig(value);
+  const { captcha_enabled: declared } = normalizeCaptchaFields(configRecord(value));
+  if (declared === false || (declared && config.captcha_prefix && config.captcha_scene_id)) return config;
+  const captcha = await fetchInkAuthCaptchaConfig(serverUrl, signal);
+  return {
+    ...config,
+    captcha_enabled: declared ?? captcha.captcha_enabled,
+    captcha_prefix: config.captcha_prefix ?? captcha.captcha_prefix,
+    captcha_scene_id: config.captcha_scene_id ?? captcha.captcha_scene_id,
+    captcha_region: config.captcha_region ?? captcha.captcha_region,
+  };
+}
+
+export function validateInviteCode(serverUrl: string, inviteCode: string, signal?: AbortSignal): Promise<InviteValidationResult> {
+  return lifeosIdRequest(serverUrl, 'api/id/invites/validate', {
+    method: 'POST', body: { code: inviteCode.trim() }, signal,
+  });
+}
+
+export function sendLifeosSmsCode(serverUrl: string, payload: {
+  phone: string; purpose: 'register' | 'login'; invite_code?: string; captcha_verify_param?: string;
+}, signal?: AbortSignal): Promise<{ ok?: boolean; message?: string }> {
+  return lifeosIdRequest(serverUrl, 'api/id/sms/send-code', { method: 'POST', body: payload, signal });
+}
+
+export function registerLifeosId(serverUrl: string, payload: LifeosIdRegistration, signal?: AbortSignal): Promise<AuthSession> {
+  return lifeosIdRequest(serverUrl, 'api/id/register', { method: 'POST', body: payload, signal });
+}
+
+export function loginLifeosId(serverUrl: string, payload: LifeosIdLogin, signal?: AbortSignal): Promise<AuthSession> {
+  return lifeosIdRequest(serverUrl, 'api/id/login', { method: 'POST', body: payload, signal });
+}
+
+export function fetchLifeosMe(serverUrl: string, token?: string, signal?: AbortSignal): Promise<LifeosIdMe> {
+  return lifeosIdRequest(serverUrl, 'api/id/me', { token, signal });
 }

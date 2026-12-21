@@ -445,11 +445,15 @@ def _object_bounds(item):
     return min(xs), min(ys), max(xs), max(ys)
 
 
-@lru_cache(maxsize=32)
-def _font(size: int):
-    for candidate in ("/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
-                      "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
-                      "C:/Windows/Fonts/msyh.ttc", "C:/Windows/Fonts/simhei.ttf", "DejaVuSans.ttf"):
+@lru_cache(maxsize=64)
+def _font(size: int, bold: bool = False):
+    candidates = (("C:/Windows/Fonts/msyhbd.ttc",
+                   "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
+                   "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc") if bold else ())
+    candidates += ("/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
+                   "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+                   "C:/Windows/Fonts/msyh.ttc", "C:/Windows/Fonts/simhei.ttf", "DejaVuSans.ttf")
+    for candidate in candidates:
         try:
             return ImageFont.truetype(candidate, size=size)
         except OSError:
@@ -477,7 +481,8 @@ def _wrap_text(text, font, width):
 
 
 def _read_raster(item, read_blob):
-    data = item.get("imageDataUrl") or item.get("blobHash") or item.get("sha256")
+    data = (item.get("imageDataUrl") or item.get("imageSha256") or item.get("imageBlobHash")
+            or item.get("blobHash") or item.get("sha256"))
     if not isinstance(data, str):
         return None
     try:
@@ -511,7 +516,7 @@ def _card(item, kind, size, scale, dark, paper, read_blob):
     if kind == "note":
         panel = Image.new("RGBA", size)
         draw = ImageDraw.Draw(panel)
-        background = "#262A30" if dark else "#FFFFFF"
+        background = item.get("backgroundColor") or item.get("color") or ("#262A30" if dark else "#FFFFFF")
         border = "#546071" if dark else "#BCC7D4"
         draw.rounded_rectangle((0, 0, width - 1, height - 1), radius=max(1, round(4 * scale)),
                                fill=background, outline=border, width=max(1, round(scale)))
@@ -527,7 +532,9 @@ def _card(item, kind, size, scale, dark, paper, read_blob):
         if line_height == "paper":
             line_height = paper.get("spacing", 28) * scale / font_size
         step = max(1, round(font_size * line_height))
-        ink = _rgb(item.get("color"), "#F8F7F0" if dark else "#172238")
+        # Notes use a stable dark-charcoal reading color on light cards.  A
+        # caller may still opt into a light ink color on a dark paper tone.
+        ink = _rgb(item.get("textColor"), "#F8F7F0" if dark else "#1E293B")
         y = padding
         if width > padding * 2:
             for line in _wrap_text(text, font, width - padding * 2):
@@ -876,12 +883,93 @@ def _png_base64(image, dpi=None):
         return b64encode(output.getbuffer()).decode("ascii")
 
 
+AUTHOR_COLORS = ("#007AFF", "#FF3B30", "#34C759", "#AF52DE", "#FF9500", "#0891B2")
+
+
+def _author_overlay(image, strokes, scale, origin, objects=()):
+    """Draw high-resolution author bounds, tags, and a compact legend.
+
+    ``scale`` is the canvas-to-bitmap scale, including the renderer's
+    supersampling factor. Keeping all dimensions in that coordinate system
+    means a tag remains the same crisp size after the final Retina reduction.
+    """
+    groups = {}
+    for stroke in (*strokes, *objects):
+        box = stroke.get("bbox") or _object_bounds(stroke) or {}
+        if not all(key in box for key in BOX_KEYS):
+            continue
+        author = stroke.get("authorName") or stroke.get("authorUserId") or "Unknown"
+        author_id = stroke.get("authorUserId") or author
+        role = stroke.get("authorRole") or stroke.get("role")
+        bounds = groups.setdefault(author, [box["minX"], box["minY"], box["maxX"], box["maxY"], 0, author_id, role])
+        bounds[0], bounds[1] = min(bounds[0], box["minX"]), min(bounds[1], box["minY"])
+        bounds[2], bounds[3] = max(bounds[2], box["maxX"]), max(bounds[3], box["maxY"])
+        bounds[4] += 1
+        if not bounds[6] and role:
+            bounds[6] = role
+    fonts = (Path("C:/Windows/Fonts/msyhbd.ttc"), Path("C:/Windows/Fonts/msyh.ttc"),
+             Path("/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc"),
+             Path("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"),
+             Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"))
+    font_path = next((path for path in fonts if path.exists()), None)
+    # 16px final text becomes 32px on the 2x working bitmap.
+    font = ImageFont.truetype(str(font_path), max(12, round(8 * scale))) if font_path else ImageFont.load_default(size=max(12, round(8 * scale)))
+    small_font = ImageFont.truetype(str(font_path), max(10, round(7 * scale))) if font_path else ImageFont.load_default(size=max(10, round(7 * scale)))
+    overlay = Image.new("RGBA", image.size, (0, 0, 0, 0))
+    draw = ImageDraw.Draw(overlay)
+    padding = max(8, round(8 * scale))
+    radius = max(8, round(6 * scale))
+    border_width = max(2, round(scale))
+    for index, (author, (x0, y0, x1, y1, count, author_id, role)) in enumerate(groups.items()):
+        color = AUTHOR_COLORS[index % len(AUTHOR_COLORS)]
+        left, top, right, bottom = (round((value - offset) * scale) for value, offset in zip((x0, y0, x1, y1), (*origin, *origin)))
+        left, top, right, bottom = left - padding, top - padding, right + padding, bottom + padding
+        draw.rounded_rectangle((left, top, right, bottom), radius=radius, fill=(*ImageColor.getrgb(color), 26),
+                               outline=(*ImageColor.getrgb(color), 220), width=border_width)
+        label = f"{author} · {count}"
+        bounds = draw.textbbox((0, 0), label, font=font)
+        tag_w, tag_h = bounds[2] - bounds[0] + 2 * padding, bounds[3] - bounds[1] + 2 * max(5, round(5 * scale))
+        tag_x, tag_y = max(2, min(left, image.width - tag_w - 2)), max(2, min(top - tag_h, image.height - tag_h - 2))
+        draw.rounded_rectangle((tag_x, tag_y, tag_x + tag_w, tag_y + tag_h), radius=tag_h // 2, fill=color)
+        draw.text((tag_x + padding, tag_y + tag_h / 2), label, font=font, anchor="lm", fill="white")
+    if groups:
+        card_w = min(max(round(290 * scale / 2), round(280 * scale)), image.width - 2 * padding)
+        row_h = max(round(30 * scale / 2), round(15 * scale))
+        card_h = 2 * padding + row_h * len(groups)
+        card_x, card_y = image.width - card_w - padding, image.height - card_h - padding
+        draw.rounded_rectangle((card_x, card_y, card_x + card_w, card_y + card_h), radius=max(12, round(6 * scale)),
+                               fill=(255, 255, 255, 235), outline=(15, 23, 42, 45), width=max(2, round(scale)))
+        for index, (author, values) in enumerate(groups.items()):
+            author_id, count, role = values[5], values[4], values[6]
+            color = AUTHOR_COLORS[index % len(AUTHOR_COLORS)]
+            y = card_y + padding + index * row_h
+            swatch = max(10, round(5 * scale))
+            draw.ellipse((card_x + padding, y + row_h // 2 - swatch, card_x + padding + 2 * swatch,
+                          y + row_h // 2 + swatch), fill=color)
+            role = role or ("owner" if str(author_id).casefold() in {"owner", "owner_id"} else "editor")
+            role_label = str(role).lower()
+            text_x = card_x + padding + 3 * swatch + padding // 2
+            draw.text((text_x, y + row_h // 2), f"{author} · {count}", font=font, anchor="lm", fill="#1E293B")
+            role_font = small_font
+            role_width = ceil(role_font.getlength(role_label)) + padding
+            role_x = card_x + card_w - padding - role_width
+            draw.rounded_rectangle((role_x, y + (row_h - max(14, round(14 * scale / 2))) // 2,
+                                    role_x + role_width, y + (row_h + max(14, round(14 * scale / 2))) // 2),
+                                   radius=max(6, round(3 * scale)), fill=(226, 232, 240, 255))
+            draw.text((role_x + padding // 2, y + row_h / 2), role_label, font=role_font, anchor="lm", fill="#334155")
+    if image.mode == "RGBA":
+        image.alpha_composite(overlay)
+    else:
+        image.paste(Image.alpha_composite(image.convert("RGBA"), overlay).convert("RGB"))
+
+
 def render(strokes: Sequence[Record], box: Bounds, scale: float, *, legend: Sequence[Record] = (),
            dpi: int | None = None, svg: bool = False, highlight_since: int | None = None,
            paper: Record | None = None, pdf_page=None, page_size: Point | None = None,
            clips: Sequence[Record] = (), images: Sequence[Record] = (), notes: Sequence[Record] = (),
            spatial_badges: Sequence[Record] = (), read_image_blob: Callable[[str], BlobSource | None] | None = None,
-           layers: Sequence[Record] = ()) -> Record:
+           layers: Sequence[Record] = (), annotate_authors: bool = False,
+           author_filter: str | None = None, layer_filter: str | None = None) -> Record:
     x0, y0, x1, y1 = box
     width, height = max(1, ceil((x1 - x0) * scale)), max(1, ceil((y1 - y0) * scale))
     if width > 8192 or height > 8192 or width * height > 24_000_000:
@@ -921,6 +1009,8 @@ def render(strokes: Sequence[Record], box: Bounds, scale: float, *, legend: Sequ
                     _draw_card(image, entry, kind, transform, pixel_scale, dark, paper, read_image_blob, opacity)
             for stroke, muted in _render_order(ink, highlight_since):
                 _draw_stroke(image, stroke, muted, opacity, transform, pixel_scale, dark)
+        if annotate_authors:
+            _author_overlay(image, strokes, pixel_scale, (x0, y0), notes)
         _draw_spatial_badges(image, spatial_badges, transform, pixel_scale, supersample, dark)
         if not svg:
             _draw_legend(image, transform, legend, highlight_since, dark, supersample)

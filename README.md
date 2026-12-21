@@ -1,156 +1,212 @@
-<p align="center"><img src="docs/media/hero-banner.png" alt="InkOS" width="100%"></p>
+# Folven Canvas
 
-<p align="center"><b>A local-first spatial canvas for PDF study and handwritten notes, with 18 public MCP tools. Web / Windows / macOS / Linux / iPad browsers.</b></p>
+<p align="center"><img src="docs/assets/en/hero-banner.png" width="100%" alt="Folven Canvas Public Beta" /></p>
 
-<p align="center">
-  <a href="https://github.com/jzhoucdt/InkOS"><img src="https://img.shields.io/github/stars/jzhoucdt/InkOS?style=flat-square&amp;logo=github" alt="GitHub stars"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-blue?style=flat-square" alt="AGPL-3.0 license"></a>
-  <a href="#architecture"><img src="https://img.shields.io/badge/stack-Tauri%20%2B%20React%20%2B%20FastAPI-2f6f73?style=flat-square" alt="Tauri + React + FastAPI"></a>
-  <a href="#self-hosting"><img src="https://img.shields.io/badge/local--first-100%25%20Self--Hostable-467257?style=flat-square" alt="Local-first, 100% Self-Hostable"></a>
-  <a href="#mcp-tools"><img src="https://img.shields.io/badge/MCP-18%20public%20tools-6554a6?style=flat-square" alt="18 public MCP tools"></a>
-</p>
+<p align="center"><strong>PDFs, lecture videos, web pages, notes, and handwriting on one canvas — linked by <em>where</em> things sit on the page, not just by file.</strong><br>
+Local-first, zero login, open source on Windows, Web, and Android. Your AI can read your ink and write back — strictly into its own layer, removable in one undo.</p>
 
 <p align="center">
-  <a href="#quick-start">Quick Start</a> · <a href="#visual-tour">Visual Tour</a> · <a href="#mcp-tools">18 MCP Tools</a> · <a href="#self-hosting">Self-Hosting</a> · <a href="README.zh-CN.md">简体中文</a>
+  <a href="https://github.com/jzhoucdt/folven-canvas/releases"><img src="https://img.shields.io/badge/status-Public%20Beta-8f5c36?style=flat-square" alt="Public Beta" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0--only-18181B?style=flat-square" alt="AGPL-3.0-only license" /></a>
+  <a href="#local-first-and-sync"><img src="https://img.shields.io/badge/Local--First-0--Login-3F3F46?style=flat-square" alt="Local-First / 0-Login" /></a>
+  <a href="#spatial-mcp-tools"><img src="https://img.shields.io/badge/MCP-18%20Native%20Tools-18181B?style=flat-square" alt="18 Native MCP Tools" /></a>
+  <a href="#quick-start"><img src="https://img.shields.io/badge/platforms-Windows%20%7C%20Web%20%7C%20Android-3F3F46?style=flat-square" alt="Windows | Web | Android" /></a>
 </p>
 
-## Visual Tour
+<p align="center"><strong><a href="#quick-start">Quick Start</a></strong> · <a href="#real-app-ui-gallery">UI Gallery</a> · <a href="#multimodal-study-desk">Study Desk</a> · <a href="#spatial-mcp-tools">MCP Tools</a> · <a href="#live-collaboration-and-replay">Live Collaboration</a> · <a href="#self-hosting-and-sync">Self-Hosting</a> · <a href="https://github.com/jzhoucdt/folven-day">Sister app: Day</a> · <a href="./README_CN.md">简体中文</a></p>
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/media/hero-dark.png">
-  <img src="docs/media/hero-light.png" alt="Split-pane PDF and handwritten canvas with the Liquid Glass Orbital Pen Wheel" width="100%">
-</picture>
+> **Public Beta**. PDF reading, expandable margins, handwriting, and export are ready for daily study.<br>
+> Live collaboration and sync are still evolving, and their formats may change before 1.0. Your files stay on your device, and you can always export a copy of your notes to keep through an upgrade.<br>
+> Hit a bug or a rough edge? We read every report. [Open an Issue](https://github.com/jzhoucdt/folven-canvas/issues)
 
-Keep a PDF and an infinite scratch canvas in view while you write. The Orbital Pen Wheel keeps brushes and presets next to the page.
+**Windows** · Double-click the installer to start offline with zero login. [GitHub Releases](https://github.com/jzhoucdt/folven-canvas/releases)<br>
+**Web / Android** · Run the Web app locally from source. During Public Beta, build Android from source while the signed APK is pending. [Android build guide](docs/android-build-setup.md)
+
+## Real-App UI Gallery
+
+<p align="center"><a href="docs/assets/showcase-light-dark.png"><img src="docs/assets/showcase-light-dark.png" width="100%" alt="Light Ceramic and Dark workspaces" /></a><br>
+<sub>Light Ceramic and Dark workspaces side by side. Screenshots currently show the Simplified Chinese UI.</sub></p>
 
 <table>
   <tr>
-    <td width="50%">
-      <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="docs/media/bookshelf-dark.png">
-        <img src="docs/media/bookshelf-light.png" alt="Bookshelf with nested folders and cloud sync status" width="100%">
-      </picture>
-      <sub><b>Bookshelf</b> · Organize workspaces in nested folders and see their sync state.</sub>
-    </td>
-    <td width="50%">
-      <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="docs/media/collab-share-dark.png">
-        <img src="docs/media/collab-share-light.png" alt="Unified share panel and a canvas showing base, collaborator, and AI layers" width="100%">
-      </picture>
-      <sub><b>Sharing and collaboration</b> · Manage share links and see who added each mark.</sub>
-    </td>
+    <th width="50%">Quantum Mechanics Split Study</th>
+    <th width="50%">Linear Algebra SVD Derivation</th>
   </tr>
   <tr>
-    <td width="50%">
-      <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="docs/media/ai-mcp-showcase-dark.png">
-        <img src="docs/media/ai-mcp-showcase-light.png" alt="Handwritten math recognition and AI notes added through MCP" width="100%">
-      </picture>
-      <sub><b>AI math and OCR</b> · Inspect recognized handwriting and review agent feedback on the AI layer.</sub>
-    </td>
-    <td width="50%">
-      <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="docs/media/external-drive-dark.png">
-        <img src="docs/media/external-drive-light.png" alt="Lecture video beside study notes with a WebDAV, OpenList, or Netdisk media source" width="100%">
-      </picture>
-      <sub><b>Lecture video and drives</b> · Watch beside your notes and browse WebDAV, OpenList, or Baidu Netdisk.</sub>
-    </td>
+    <td width="50%"><a href="docs/assets/screenshot-workspace-light.png"><img src="docs/assets/screenshot-workspace-light.png" alt="Quantum mechanics split study" width="100%"></a></td>
+    <td width="50%"><a href="docs/assets/screenshot-workspace-linalg-dark.png"><img src="docs/assets/screenshot-workspace-linalg-dark.png" alt="Linear algebra SVD derivation" width="100%"></a></td>
+  </tr>
+  <tr>
+    <th width="50%">Transformer Paper · Expanded Margins</th>
+    <th width="50%">Block Docs &amp; Spatial Link Preview</th>
+  </tr>
+  <tr>
+    <td width="50%"><a href="docs/assets/screenshot-workspace-attention-light.png"><img src="docs/assets/screenshot-workspace-attention-light.png" alt="Transformer paper with expanded margins" width="100%"></a></td>
+    <td width="50%"><a href="docs/assets/screenshot-multimodal-desk.png"><img src="docs/assets/screenshot-multimodal-desk.png" alt="Multimodal desk with block document, canvas, and spatial-link preview" width="100%"></a></td>
+  </tr>
+  <tr>
+    <th width="50%">Live Collab · 3-Layer Isolation &amp; Replay</th>
+    <th width="50%">Desktop Bookshelf</th>
+  </tr>
+  <tr>
+    <td width="50%"><a href="docs/assets/screenshot-layers-timemachine.png"><img src="docs/assets/screenshot-layers-timemachine.png" alt="Live collaboration, isolated annotation layers, and time machine" width="100%"></a></td>
+    <td width="50%"><a href="docs/assets/screenshot-bookshelf-light.png"><img src="docs/assets/screenshot-bookshelf-light.png" alt="Desktop bookshelf" width="100%"></a></td>
   </tr>
 </table>
 
-## Highlights
+<p align="center"><a href="docs/assets/screenshot-mobile-bookshelf.png"><img src="docs/assets/screenshot-mobile-bookshelf.png" width="260" alt="Mobile bookshelf" /></a><br /><em>Mobile bookshelf</em></p>
 
-| Area | What you can do |
+## Why We Built Folven Canvas
+
+When we read a paper or work through a math or physics derivation, the real thinking happens in the margins. The margins of a PDF barely fit a few lines of working. We built margins you can pull wider and put lecture videos, web pages, notes, and high-refresh ink on the same canvas, with links to exact spots on the page. We gave AI its own annotation layer so it can work through a step alongside you and leave your handwriting intact.
+
+## Multimodal Study Desk
+
+<p align="center"><a href="docs/assets/en/card-multimodal-links.png"><img src="docs/assets/en/card-multimodal-links.png" width="100%" alt="Multimodal study desk and bidirectional spatial links" /></a></p>
+
+- Rearrange docked panels as you work, or pop a lecture out onto a second monitor while the paper and your notes stay on the main screen.
+- Link an exact passage in a PDF to a moment in a lecture or a derivation in your notes. Hover to see the linked region in place.
+
+## Expandable PDF Margins
+
+<p align="center"><a href="docs/assets/en/card-study-desk.png"><img src="docs/assets/en/card-study-desk.png" width="100%" alt="Expandable PDF annotations beside an infinite canvas" /></a></p>
+
+- Write with pressure sensitivity, tilt, and palm rejection. Hold your pen at the end of a stroke to snap it into a clean shape. Ink runs at up to 120Hz on high-refresh displays.
+- Pull a PDF margin wider to make scratch paper right beside the passage you’re working through.
+- Keep an infinite canvas, Markdown notes, and math cards in the same window for easy reference.
+
+## Spatial MCP Tools
+
+<p align="center"><a href="docs/assets/en/card-mcp.png"><img src="docs/assets/en/card-mcp.png" width="100%" alt="18 native MCP tools and isolated AI annotation layer" /></a></p>
+
+MCP runs through the backend `/mcp` endpoint and is not available in pure local-offline mode; enable it by running the self-hosted backend (locally or on a server) or connecting to Folven Cloud.
+
+> Write out the derivation of the equation in Section 3 and place it in the open margin.
+
+- **Undo an entire AI annotation pass in one click**. Revert a batch of AI writing while keeping your own ink intact.
+- **Personal handwriting font synthesis**. Make and import a font from your own letterforms so AI annotations can use your handwriting style. [Custom handwriting font guide](docs/custom-handwriting-font.md)
+
+The 18 native MCP tools cover these workflows.
+
+| Capability | What you can do |
 | --- | --- |
-| **Liquid Glass** | Use Apple-inspired optical surfaces in Light and Dark Obsidian. |
-| **Stylus** | Switch among seven pen types with the Orbital Pen Wheel. Pressure, tilt, and taper shape the ink. Shape Snap, Cutout Lasso, and an R-tree spatial index support canvas editing. |
-| **Spatial workspace** | Read a PDF next to an infinite canvas, keep block notes, or watch a lecture alongside your work. |
-| **Local-first sync** | Work offline in IndexedDB via Dexie and sync changes from an operation log. Access WebDAV, including OpenList, and Baidu Netdisk with direct streaming on desktop. |
-| **Collaboration** | Share a workspace and write together in real time. Base Ink, the Collab Layer, and the AI Layer have separate write permissions and per-author attribution. |
-| **AI and MCP** | Connect Claude Desktop, Cursor, Gemini CLI, or Codex to read spatial content and add scoped feedback. |
+| Workspace & documents | Inspect and manage workspaces, folders, documents, sharing, and permissions |
+| Spatial & element queries | Find elements and open space, resolve coordinate anchors, and manage links |
+| PDF/OCR content extraction | Import material and extract PDF text, excerpts, and handwriting OCR results |
+| Isolated AI layers & annotations | Manage layers and annotations, edit elements, and write in batches on the AI layer |
+| Snapshots & batch revert | Save a workspace snapshot or revert a batch of edits |
+
+[MCP setup guide](docs/mcp-setup.md) · [Tool source](mcp/tools/)
+
+## Live Collaboration and Replay
+
+<p align="center"><a href="docs/assets/en/card-ink-craft.png"><img src="docs/assets/en/card-ink-craft.png" width="100%" alt="Live collaboration, isolated ink layers, and time-machine replay" /></a></p>
+
+- Co-annotate in real time with an invite link or room code, see live cursors, and follow the presenter’s view while the room creator sets read-only or write access. Live multi-user collaboration requires a self-hosted service (on your machine or a server) or Folven Cloud; local annotation and time-machine replay work fully offline.
+- Your original ink, collaborators’ ink, and AI annotations each stay on their own layer.
+- Use the time machine to replay a derivation stroke by stroke or restore an earlier workspace state.
+- Mount WebDAV or Jianguoyun (Nutstore) drives directly to read large PDF libraries in place without duplicating files.
+
+## Local-First and Sync
+
+<p align="center"><a href="docs/assets/en/card-sync-offline.png"><img src="docs/assets/en/card-sync-offline.png" width="100%" alt="Local-first, safe offline use, and optional sync" /></a></p>
+
+Pure local-offline mode covers core multimodal reading, handwritten annotations, and local export, without cross-device cloud sync, live multi-user collaboration, or MCP. Whenever you need those capabilities, connect a self-hosted backend (locally or on a server) or Folven Cloud.
+
+Before switching back to offline-only mode, Canvas checks which workspaces and attachments are already on your device and which still need downloading. Pull down the rest in one click, and Canvas verifies the complete local copy before disconnecting.
+
+Export annotated PDF, PNG, SVG, Markdown with LaTeX math, or a portable `.inkos` ZIP archive. The `.inkos` extension is retained for compatibility with existing archives.
+
+## How Folven Canvas Compares
+
+| Capability | Folven Canvas | Familiar workflows |
+| --- | --- | --- |
+| Multimodal splits (PDF / video / web / block docs) | Study sources side by side or pop a panel onto another screen | Draw diagrams on an Excalidraw or tldraw whiteboard |
+| Spatial coordinate anchors and hover source preview | Link to a spot on the original page and hover to see it | Organize and connect cards in Obsidian Canvas or Heptabase |
+| Expandable PDF margins, high-refresh ink, and stroke replay | Work out a derivation beside the page and replay each stroke | Write on notebook pages or imported PDFs in Goodnotes |
+| Three-layer isolation for original, collaborative, and AI ink | Give your original ink, collaborators, and AI separate layers | Edit together on a shared whiteboard or in a shared notebook |
+| Cross-platform open source and portable open format | AGPL-3.0-only · Windows / Web / Android · `.inkos` | Open a whiteboard in the browser or keep notes in local Markdown files |
 
 ## Quick Start
 
-### Web development
+### Windows Desktop
 
-Use a supported Node.js version, such as 22.13+ in the 22.x line or 24.x.
+Get the Windows installer and double-click it to start writing or import a PDF offline. [GitHub Releases](https://github.com/jzhoucdt/folven-canvas/releases)
 
-```sh
-git clone https://github.com/jzhoucdt/InkOS.git
-cd InkOS
-npm ci && npm run dev
-```
+### Android (Build from Source During Beta)
 
-Open `http://localhost:5173`. Create a blank canvas or import a PDF. Local editing works without a sync server.
+The signed APK hasn’t been published during Public Beta. You can build and install the app from source. [Android build guide](docs/android-build-setup.md)
 
-### Sync API and desktop
+<details>
+<summary>Build Web & Desktop from source (developers)</summary>
 
-From the checkout root, use Python 3.12 in a virtual environment and start FastAPI in a separate terminal.
+Use Node.js 22.13 or later in the 22.x series, 24.x, or 26+. The Windows Tauri desktop client also requires stable Rust with MSVC and Visual Studio C++ Build Tools.
 
 ```sh
-python -m pip install -r server/requirements.txt
-python -m uvicorn server.app.main:app --host 127.0.0.1 --port 8765
+git clone https://github.com/jzhoucdt/folven-canvas.git
+cd folven-canvas
+npm install
+npm run dev
 ```
 
-To exercise sync and collaboration, set `VITE_SYNC_SERVER_URL=http://127.0.0.1:8765` in `.env.local` and restart Vite. For the desktop app, install Rust and your platform's Tauri 2 prerequisites, stop the standalone Vite process, and launch the desktop shell. The checked-in Windows bundle targets are NSIS and MSI. On macOS and Linux, use the web app or run the desktop app from source with the platform prerequisites. On iPad, use the web app. [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/)
+Open the Web address shown in the terminal. To launch the desktop client, run this from the repository root.
 
 ```sh
 npm run tauri:dev
 ```
 
-## Self-Hosting
+</details>
 
-### 1-Click AI Deployment
+## Self-Hosting and Sync
 
-Paste into a coding agent with access to your deployment host.
+### Docker Compose
 
-```text
-Deploy the public InkOS release from https://github.com/jzhoucdt/InkOS. Read
-docs/SELF-HOSTING.md and follow its Docker Compose recipe. Check Docker and the
-intended HTTPS origin, generate independent secrets locally, configure the Web
-build's sync URL, start the stack, and verify /api/health, sign-in, and sync.
-If I request MCP, verify the public tool registry, enable the MCP profile, and
-test /mcp/ with a scoped token. Report the URL and backup locations.
-```
-
-### Manual setup
-
-Install Docker Engine with Compose v2. From the InkOS checkout, save the Compose, build, and proxy templates from the guide, copy its `.env.example` to `.env`, and fill in the generated secrets and HTTPS origin. [Self-hosting guide](docs/SELF-HOSTING.md)
+Copy `.env.example` to `.env`, set the public port and authentication options, then build and start the Web app, Sync API, collaboration WebSocket, and MCP endpoint together:
 
 ```sh
-docker compose up -d --build --wait
-curl -fsS https://inkos.example.com/api/health
+docker compose up --build -d
 ```
 
-## MCP Tools
+Open `http://localhost:8000` (or the configured `PORT`). Data is stored in the persistent `inkos-data` volume. Authentication is required by default. The first account can initialize a new server even when `INKOS_SIGNUP_MODE=closed`. Create a user MCP token in **Settings → MCP Access Tokens** or through the authenticated `POST /api/mcp/tokens` endpoint, then configure the client to use `https://your-host.example.com/mcp` with `Authorization: Bearer <token>`. See the [MCP setup guide](docs/mcp-setup.md) for client examples.
 
-On a deployment with the public MCP registry enabled, add the HTTPS Streamable HTTP endpoint to Cursor's `mcp.json`. Replace `YOUR_INKOS_PAT` with the raw InkOS personal access token. Start with `read` access and add `write` when the agent needs to annotate. [Tool catalog, authentication, and client setup](docs/MCP-GUIDE.md)
+### 1-Click AI Docker Self-Hosting Prompt
 
-```json
-{
-  "mcpServers": {
-    "inkos": {
-      "url": "https://inkos.example.com/mcp/",
-      "headers": { "Authorization": "Bearer YOUR_INKOS_PAT" }
-    }
-  }
-}
+```text
+Deploy Folven Canvas self-hosted sync and Web service from https://github.com/jzhoucdt/folven-canvas.
+Clone the repository and inspect server/ and docs/MULTIDEVICE-SYNC.md, then check Docker and network setup.
+Confirm the domain and port, database (SQLite or PostgreSQL), and storage (local volume or S3),
+create a Docker Compose setup, start the service, and verify Web, Sync API, and /mcp access.
 ```
 
-## Architecture
+### Manual FastAPI Setup
 
-```mermaid
-flowchart LR
-  Clients["Web / Tauri desktop"] <-->|"Sync operations and collaboration"| Sync["FastAPI sync API"]
-  Sync <--> Data[("PostgreSQL")]
-  Sync <--> Blobs["Local disk / S3-compatible blob storage"]
-  Sync <--> Drives["External drives"]
-  Sync <-->|"Shared workspace storage and permissions"| MCP["MCP server · 18 public tools"]
-  MCP <-->|"Streamable HTTP /mcp/ or local stdio"| Agents["Claude / Cursor / Codex / Gemini"]
+FastAPI uses SQLite and local files by default, with support for PostgreSQL and S3-compatible object storage. Run these commands from the repository root and enter the server address in sync settings.
+
+```sh
+python -m pip install -r server/requirements.txt
+python -m server.app
 ```
 
-Licensed under the GNU Affero General Public License v3.0. [License](LICENSE)
+[Server source](server/) · [Multi-device sync notes](docs/MULTIDEVICE-SYNC.md)
 
-## Credits & Sponsors
+## Also from Folven
 
-Supported financially and technically by Zheyue (Nanjing) Technology Co., Ltd. (折跃（南京）科技有限公司) and Jieming (Hangzhou) Technology Co., Ltd. (杰鸣（杭州）科技有限公司).
+We also build Folven Day, a local-first app for calendars, tasks, focus, and habits.<br>
+The v1.0.0 general release includes 42 native MCP tools. [**Folven Day**](https://github.com/jzhoucdt/folven-day)
+
+## Community and Acknowledgements
+
+Thank you to everyone at LINUX DO who tried Canvas in their own study routine and told us where it got in the way. And thank you to the open-source maintainers whose work on ink, PDF rendering, math layout, and desktop tooling gave us something to build on.
+
+[Acknowledgements](ACKNOWLEDGEMENTS.md) · [Third-party notices](THIRD_PARTY_NOTICES.md)
+
+<p align="center">
+    <a href="https://linux.do">
+        <img src="https://img.shields.io/badge/LINUX-DO-FFB003.svg?logo=data:image/svg%2bxml;base64,DQo8c3ZnIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyIgd2lkdGg9IjEwMCIgaGVpZ2h0PSIxMDAiPjxwYXRoIGQ9Ik00Ni44Mi0uMDU1aDYuMjVxMjMuOTY5IDIuMDYyIDM4IDIxLjQyNmM1LjI1OCA3LjY3NiA4LjIxNSAxNi4xNTYgOC44NzUgMjUuNDV2Ni4yNXEtMi4wNjQgMjMuOTY4LTIxLjQzIDM4LTExLjUxMiA3Ljg4NS0yNS40NDUgOC44NzRoLTYuMjVxLTIzLjk3LTIuMDY0LTM4LjAwNC0yMS40M1EuOTcxIDY3LjA1Ni0uMDU0IDUzLjE4di02LjQ3M0MxLjM2MiAzMC43ODEgOC41MDMgMTguMTQ4IDIxLjM3IDguODE3IDI5LjA0NyAzLjU2MiAzNy41MjcuNjA0IDQ2LjgyMS0uMDU2IiBzdHlsZT0ic3Ryb2tlOm5vbmU7ZmlsbC1ydWxlOmV2ZW5vZGQ7ZmlsbDojZWNlY2VjO2ZpbGwtb3BhY2l0eToxIi8+PHBhdGggZD0iTTQ3LjI2NiAyLjk1N3EyMi41My0uNjUgMzcuNzc3IDE1LjczOGE0OS43IDQ5LjcgMCAwIDEgNi44NjcgMTAuMTU3cS00MS45NjQuMjIyLTgzLjkzIDAgOS43NS0xOC42MTYgMzAuMDI0LTI0LjM4N2E2MSA2MSAwIDAgMSA5LjI2Mi0xLjUwOCIgc3R5bGU9InN0cm9rZTpub25lO2ZpbGwtcnVsZTpldmVub2RkO2ZpbGw6IzE5MTkxOTtmaWxsLW9wYWNpdHk6MSIvPjxwYXRoIGQ9Ik03Ljk4IDcwLjkyNmMyNy45NzctLjAzNSA1NS45NTQgMCA4My45My4xMTNRODMuNDI2IDg3LjQ3MyA2Ni4xMyA5NC4wODZxLTE4LjgxIDYuNTQ0LTM2LjgzMi0xLjg5OC0xNC4yMDMtNy4wOS0yMS4zMTctMjEuMjYyIiBzdHlsZT0ic3Ryb2tlOm5vbmU7ZmlsbC1ydWxlOmV2ZW5vZGQ7ZmlsbDojZjlhZjAwO2ZpbGwtb3BhY2l0eToxIi8+PC9zdmc+" height="24" alt="LINUX DO" /></a>
+</p>
+
+## License and Copyright
+
+Folven Canvas is released under the GNU Affero General Public License v3.0 only (**AGPL-3.0-only**). [License text](LICENSE)
+
+Project operator · 折跃（南京）科技有限公司 (Zheyue (Nanjing) Technology Co., Ltd.)

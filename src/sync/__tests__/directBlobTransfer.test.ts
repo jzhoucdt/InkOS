@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { useTransferStore } from '../../store/transferStore';
 import { uploadBlobSmart } from '../smartBlobUpload';
 import { createSyncClient } from '../syncClient';
+import { CHUNKED_UPLOAD_THRESHOLD, UPLOAD_CHUNK_SIZE } from '../transferConstants';
 
 const config = { serverUrl: 'https://sync.example.test', authToken: 'owner' };
 const sha256 = '1'.repeat(64);
@@ -30,6 +31,29 @@ afterEach(() => {
 });
 
 describe('signed upload', () => {
+  it.each(['init', 'chunk'] as const)('does not fall back or retry a terminal rejection during %s', async (stage) => {
+    const bytes = new Blob([new Uint8Array(CHUNKED_UPLOAD_THRESHOLD + 1)]);
+    const init = `${config.serverUrl}/api/blobs/uploads`;
+    const failure = stage === 'init' ? Response.json({ code: 'FILE_TOO_LARGE', detail: 'File too large',
+      max_file_bytes: 500 * 1024 * 1024, file_bytes: 636905472 }, { status: 413 })
+      : Response.json({ detail: 'Invalid chunk size' }, { status: 422 });
+    const server = vi.fn().mockResolvedValueOnce(missing()).mockResolvedValueOnce(missing());
+    if (stage === 'chunk') server.mockResolvedValueOnce(Response.json({
+      status: 'uploading', uploadId: 'session', chunkSize: UPLOAD_CHUNK_SIZE, uploadedChunks: [],
+    }));
+    server.mockResolvedValueOnce(failure);
+    vi.stubGlobal('fetch', server);
+    await expect(uploadBlobSmart(config, { sha256, blob: bytes })).rejects.toMatchObject({
+      status: stage === 'init' ? 413 : 422,
+      detail: stage === 'init' ? 'File too large' : 'Invalid chunk size',
+    });
+    expect(server.mock.calls.map(([path]) => path)).toEqual([endpoint, `${endpoint}/presign-upload`, init,
+      ...(stage === 'chunk' ? [`${init}/session/chunks/0`] : [])]);
+    expect(Object.values(useTransferStore.getState().items)).toMatchObject([{
+      status: 'error', terminal: true, errorCode: stage === 'init' ? 'FILE_TOO_LARGE' : 'INVALID_BLOB', retry: undefined,
+    }]);
+  });
+
   it('presigns with a base64 MD5, sends only storage headers, then commits the upload session', async () => {
     const server = vi.fn().mockResolvedValueOnce(missing()).mockResolvedValueOnce(Response.json(single))
       .mockResolvedValueOnce(new Response(null, { status: 204 })).mockResolvedValueOnce(success());
@@ -42,7 +66,7 @@ describe('signed upload', () => {
     ]);
     const [, [, presign], [, put], [, commit]] = server.mock.calls;
     expect(JSON.parse(presign.body)).toEqual({ size: 3, content_type: blob.type, content_md5: checksum,
-      multipart_threshold: 16 * 1024 * 1024 });
+      multipart_threshold: 16 * 1024 * 1024, supports_unsigned_multipart: true });
     expect(presign.headers.get('Authorization')).toBe('Bearer owner');
     expect(put.body).toBe(blob);
     expect(put.credentials).toBe('omit');
@@ -56,8 +80,9 @@ describe('signed upload', () => {
     expect(onProgress).toHaveBeenLastCalledWith(3, 3);
   });
 
-  it('uses the server part boundaries and commits the quoted ETags in order', async () => {
-    const plan = { ...single, mode: 'multipart', upload_id: 'provider', part_size: 2, parts: [
+  it('uploads multipart without unsigned Content-MD5 and commits the quoted ETags in order', async () => {
+    const plan = { already_exists: false, direct: true, mode: 'multipart', session_id: 'session',
+      upload_id: 'provider', part_size: 2, parts: [
       { part_number: 1, url: url + '/1', required_headers: { 'Content-Length': '2' } },
       { part_number: 2, url: url + '/2', required_headers: { 'Content-Length': '1' } },
     ] };
@@ -67,13 +92,31 @@ describe('signed upload', () => {
       .mockResolvedValueOnce(success());
     vi.stubGlobal('fetch', server);
     await expect(uploadBlobSmart(config, { sha256, blob })).resolves.toMatchObject({ chunked: true });
+    expect(JSON.parse(server.mock.calls[1][1].body)).toMatchObject({ supports_unsigned_multipart: true });
     const puts = server.mock.calls.slice(2, 4);
+    expect(puts.map(([path, init]) => [path, init.method])).toEqual([[`${url}/1`, 'PUT'], [`${url}/2`, 'PUT']]);
     expect(await Promise.all(puts.map(([, init]) => init.body.text()))).toEqual(['ab', 'c']);
-    expect(puts.map(([, init]) => init.headers.get('Content-MD5'))).toEqual(['GH70Q2Ei0cwvQNwrkvDroA==', 'SooI8J03tzeVZJA4QItfMw==']);
+    expect(puts.map(([, init]) => init.headers.has('Content-MD5'))).toEqual([false, false]);
     expect(JSON.parse(server.mock.calls[4][1].body)).toEqual({
       session_id: 'session', size: 3, upload_id: 'provider',
       parts: [{ part_number: 1, etag: '"first"' }, { part_number: 2, etag: '"second"' }],
     });
+  });
+
+  it('only sends Content-MD5 when required_headers explicitly signed it (case-insensitive)', async () => {
+    const plan = { ...single, mode: 'multipart', upload_id: 'provider', part_size: 2, parts: [
+      { part_number: 1, url: url + '/1', required_headers: { 'Content-Length': '2', 'content-md5': 'GH70Q2Ei0cwvQNwrkvDroA==' } },
+      { part_number: 2, url: url + '/2', required_headers: { 'Content-Length': '1' } },
+    ] };
+    const server = vi.fn().mockResolvedValueOnce(missing()).mockResolvedValueOnce(Response.json(plan))
+      .mockResolvedValueOnce(new Response(null, { headers: { ETag: '"first"' } }))
+      .mockResolvedValueOnce(new Response(null, { headers: { ETag: '"second"' } }))
+      .mockResolvedValueOnce(success());
+    vi.stubGlobal('fetch', server);
+    await expect(uploadBlobSmart(config, { sha256, blob })).resolves.toMatchObject({ chunked: true });
+    const puts = server.mock.calls.slice(2, 4);
+    expect(puts[0][1].headers.get('Content-MD5')).toBe('GH70Q2Ei0cwvQNwrkvDroA==');
+    expect(puts[1][1].headers.has('Content-MD5')).toBe(false);
   });
 
   it.each([404, 405, 501, 'proxy'] as const)('falls back to the authenticated proxy for %s', async (status) => {
@@ -84,6 +127,34 @@ describe('signed upload', () => {
     expect(server).toHaveBeenCalledTimes(3);
     expect(server.mock.calls[2]).toEqual([endpoint, expect.objectContaining({ method: 'PUT', body: blob })]);
     expect(server.mock.calls[2][1].headers.get('Authorization')).toBe('Bearer owner');
+  });
+
+  it('falls back to chunked upload for a blob above the threshold when presign returns proxy mode', async () => {
+    const bytes = new Blob([new Uint8Array(CHUNKED_UPLOAD_THRESHOLD + 1)], { type: blob.type });
+    const init = `${config.serverUrl}/api/blobs/uploads`;
+    const chunkSizes = [UPLOAD_CHUNK_SIZE, UPLOAD_CHUNK_SIZE, 1];
+    const server = vi.fn().mockResolvedValueOnce(missing())
+      .mockResolvedValueOnce(Response.json({ direct: false, already_exists: false, mode: 'proxy' }))
+      .mockResolvedValueOnce(Response.json({
+        status: 'uploading', uploadId: 'session', chunkSize: UPLOAD_CHUNK_SIZE, uploadedChunks: [],
+      }));
+    chunkSizes.forEach((size, index) => server.mockResolvedValueOnce(Response.json({
+      uploadId: 'session', index, size, uploadedChunks: chunkSizes.slice(0, index + 1).map((_, chunk) => chunk),
+    })));
+    server.mockResolvedValueOnce(success());
+    vi.stubGlobal('fetch', server);
+
+    await expect(uploadBlobSmart(config, { sha256, blob: bytes }))
+      .resolves.toEqual({ deduplicated: false, chunked: true });
+    expect(server.mock.calls.map(([path, request]) => [path, request.method])).toEqual([
+      [endpoint, 'HEAD'], [`${endpoint}/presign-upload`, 'POST'], [init, 'POST'],
+      ...chunkSizes.map((_, index) => [`${init}/session/chunks/${index}`, 'PUT']),
+      [`${init}/session/complete`, 'POST'],
+    ]);
+    expect(JSON.parse(server.mock.calls[2][1].body)).toEqual({
+      sha256, totalSize: bytes.size, chunkSize: UPLOAD_CHUNK_SIZE, contentType: bytes.type,
+    });
+    expect(server.mock.calls.slice(3, -1).map(([, request]) => request.body.size)).toEqual(chunkSizes);
   });
 
   it('honors a deduplication race discovered during presign', async () => {

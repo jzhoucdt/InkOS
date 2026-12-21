@@ -609,13 +609,69 @@ function isPlot(expression: Expression): expression is Extract<Expression, { kin
       && left.args[0].kind === 'symbol' && left.args[0].name === 'x');
 }
 
+function splitTopLevelEqualities(source: string): string[] {
+  const segments: string[] = [];
+  let start = 0;
+  let depth = 0;
+  for (let index = 0; index < source.length; index++) {
+    const char = source[index];
+    if ('([{'.includes(char)) depth++;
+    else if (')]}'.includes(char)) depth--;
+    else if (char === '=' && depth === 0
+      && !/[<>!]/.test(source[index - 1] ?? '')
+      && source[index + 1] !== '=') {
+      segments.push(source.slice(start, index));
+      start = index + 1;
+    }
+  }
+  segments.push(source.slice(start));
+  return segments;
+}
+
+function isPlainConstantOrNumber(segment: string): boolean {
+  return /^(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(segment.trim());
+}
+
+function isSingleLhsIdentifier(segment: string): boolean {
+  const normalized = normalizeLatex(segment).trim();
+  return /^(?:[a-z](?:_\{?[a-z0-9]+\}?)?|\\(?:alpha|beta|gamma|delta|epsilon|zeta|eta|theta|iota|kappa|lambda|mu|nu|xi|omicron|pi|rho|sigma|tau|upsilon|phi|chi|psi|omega)(?:_\{?[a-z0-9]+\}?)?|[α-ωΑ-Ω](?:_[a-z0-9]+)?|[a-z]\([a-z]\))$/i.test(normalized);
+}
+
+function selectEvaluationSegment(source: string): { expression: string; triggered: boolean } {
+  const segments = splitTopLevelEqualities(source);
+  const trailingEquals = segments.at(-1)?.trim() === '';
+  const nonEmpty = segments.map((segment) => segment.trim()).filter(Boolean);
+  if (nonEmpty.length <= 1) return { expression: nonEmpty[0] ?? '', triggered: trailingEquals };
+  if (trailingEquals) return { expression: nonEmpty.at(-1)!, triggered: true };
+  if (nonEmpty.length >= 3) {
+    const last = nonEmpty.at(-1)!;
+    const previous = nonEmpty.at(-2)!;
+    const expression = isPlainConstantOrNumber(last)
+      && !isPlainConstantOrNumber(previous) && !isSingleLhsIdentifier(previous) ? previous : last;
+    return { expression, triggered: true };
+  }
+
+  const [left, right] = nonEmpty;
+  if (!isSingleLhsIdentifier(left) || left.replaceAll(' ', '') === right.replaceAll(' ', '')) {
+    return { expression: left, triggered: true };
+  }
+  try {
+    return Number.isFinite(scalar(parse(normalizeLatex(right))))
+      ? { expression: right, triggered: true }
+      : { expression: left, triggered: false };
+  } catch {
+    return { expression: left, triggered: false };
+  }
+}
+
 /** Evaluate a complete Math Note without running user input as JavaScript. */
 export function evaluateMathNote(input: string, preferredFormat: MathResultFormat = 'exact'): MathNoteResult | null {
   const trimmed = input.trim();
   if (!trimmed || trimmed.length > 512) return null;
   const value = stripMathDelimiters(trimmed.replaceAll('\uff1d', '='));
-  const triggered = value.endsWith('=') || value.startsWith('=');
-  const expression = stripMathDelimiters(value.endsWith('=') ? value.slice(0, -1) : value.startsWith('=') ? value.slice(1) : value);
+  const selection = selectEvaluationSegment(value.startsWith('=') ? value.slice(1) : value);
+  const triggered = selection.triggered || value.startsWith('=');
+  const expression = stripMathDelimiters(selection.expression);
   const normalized = normalizeLatex(expression).trim();
   try {
     const integral = boundedIntegral(normalized);
@@ -623,7 +679,14 @@ export function evaluateMathNote(input: string, preferredFormat: MathResultForma
     if (!value.includes('=')) return null;
     let result = parse(normalized);
     let plotPoints: MathNoteResult['plotPoints'];
-    if (isPlot(result)) {
+    let original: Expression | undefined;
+    try {
+      original = parse(normalizeLatex(value.endsWith('=') ? value.slice(0, -1) : value));
+    } catch {
+      // The ignored left-hand side of an assignment may contain unsupported symbols.
+    }
+    if (original && isPlot(original)) {
+      result = original;
       const { right } = result;
       plotPoints = Array.from({ length: 201 }, (_, i) => {
         const x = (i - 100) / 10;

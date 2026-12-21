@@ -7,18 +7,12 @@ use serde_json::Value;
 use tauri::AppHandle;
 use url::Url;
 
-#[cfg(any(windows, test))]
-use sha2::{Digest, Sha256};
-#[cfg(any(windows, test))]
-use std::io::{self, Write};
 #[cfg(desktop)]
 use std::sync::{Arc, Mutex};
 #[cfg(any(desktop, windows))]
 use tauri::Emitter;
 #[cfg(desktop)]
 use tauri_plugin_updater::UpdaterExt;
-#[cfg(any(windows, test))]
-use tempfile::{NamedTempFile, TempPath};
 
 const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 const PLACEHOLDER_PUBKEY: &str = "REPLACE_WITH_TAURI_ED25519_PUBLIC_KEY";
@@ -51,6 +45,60 @@ struct AvailableUpdate {
     url: String,
     signature: Option<String>,
     sha256: Option<String>,
+    min_server_version: Option<String>,
+}
+
+#[cfg(desktop)]
+#[derive(Default)]
+pub(crate) struct StagedUpdateState(std::sync::Mutex<Option<StagedUpdate>>);
+
+#[cfg(desktop)]
+struct StagedUpdate {
+    version: String,
+    url: String,
+    endpoint: String,
+    bytes: Vec<u8>,
+    update: tauri_plugin_updater::Update,
+}
+
+#[cfg(desktop)]
+impl StagedUpdateState {
+    fn take_matching(&self, version: Option<&str>) -> Option<StagedUpdate> {
+        let mut staged = self.0.lock().unwrap_or_else(|error| error.into_inner());
+        if version
+            .is_some_and(|version| staged.as_ref().is_some_and(|item| item.version != version))
+        {
+            return None;
+        }
+        staged.take()
+    }
+
+    fn store(&self, update: StagedUpdate) {
+        *self.0.lock().unwrap_or_else(|error| error.into_inner()) = Some(update);
+    }
+
+    fn ready_version(&self) -> Option<String> {
+        self.0
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .as_ref()
+            .map(|item| item.version.clone())
+    }
+
+    fn ready_endpoint(&self) -> Option<String> {
+        self.0
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .as_ref()
+            .map(|item| item.endpoint.clone())
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DownloadUpdateResult {
+    status: &'static str,
+    version: Option<String>,
 }
 
 #[cfg(any(desktop, windows))]
@@ -138,18 +186,53 @@ fn https_url(raw: &str) -> Result<Url, String> {
     url.ok_or_else(|| "更新源和安装包必须使用有效且不含凭据的 HTTPS URL。".to_owned())
 }
 
+fn trusted_release_url(raw: &str) -> Result<Url, String> {
+    let url = https_url(raw)?;
+    let host = url
+        .host_str()
+        .ok_or_else(|| "更新源必须包含主机名".to_owned())?
+        .to_ascii_lowercase();
+    let trusted = match host.as_str() {
+        "github.com" => {
+            url.path().starts_with("/jzhoucdt/folven-canvas/releases/")
+                || url.path().starts_with("/jzhoucdt/InkOS/releases/")
+        }
+        "dl.jzhou.zj.cn" => url.path().starts_with("/inkos/") || url.path().starts_with("/folven-canvas/"),
+        "dl.folven.cn" => {
+            url.path().starts_with("/folven-canvas/") || url.path().starts_with("/inkos/")
+        }
+        "releases.inkos.app" => true,
+        _ => false,
+    };
+    if !trusted {
+        return Err("更新源必须来自 InkOS 官方发布源".to_owned());
+    }
+    if let Ok(address) = host.parse::<std::net::IpAddr>() {
+        if address.is_loopback() || address.is_unspecified() || address.is_multicast() {
+            return Err("更新源不得使用本机或保留 IP 地址".to_owned());
+        }
+        if let std::net::IpAddr::V4(address) = address {
+            let octets = address.octets();
+            if octets[0] == 10
+                || (octets[0] == 172 && (16..=31).contains(&octets[1]))
+                || (octets[0] == 192 && octets[1] == 168)
+            {
+                return Err("更新源不得使用私有 IP 地址".to_owned());
+            }
+        }
+    }
+    Ok(url)
+}
+
 fn resolve_endpoints(config: &UpdaterConfig, custom: Option<String>) -> Result<Vec<Url>, String> {
-    let endpoint = custom
-        .filter(|endpoint| !endpoint.trim().is_empty())
-        .or_else(|| std::env::var("INKOS_UPDATER_ENDPOINT").ok())
-        .filter(|endpoint| !endpoint.trim().is_empty());
+    let endpoint = custom.filter(|endpoint| !endpoint.trim().is_empty());
     if let Some(endpoint) = endpoint {
-        return Ok(vec![https_url(&endpoint)?]);
+        return Ok(vec![trusted_release_url(&endpoint)?]);
     }
     config
         .endpoints
         .iter()
-        .map(|endpoint| https_url(endpoint))
+        .map(|endpoint| trusted_release_url(endpoint))
         .collect()
 }
 
@@ -181,13 +264,28 @@ fn parse_release_manifest(manifest: &Value) -> Result<AvailableUpdate, String> {
         })
         .ok_or_else(|| "更新信息缺少安装包地址。".to_owned())?;
 
+    let min_server_version = manifest
+        .get("min_server_version")
+        .or_else(|| manifest.get("minServerVersion"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|version| !version.is_empty())
+        .map(|version| parse_version(version).map(|parsed| parsed.to_string()))
+        .transpose()?;
     Ok(AvailableUpdate {
         version: parse_version(&version)?.to_string(),
         notes: manifest_text(manifest, "notes"),
         pub_date: manifest_text(manifest, "pub_date"),
-        url: https_url(url)?.to_string(),
+        url: trusted_release_url(url)?.to_string(),
         signature: manifest_text(artifact, "signature"),
         sha256: manifest_text(artifact, "sha256").or_else(|| manifest_text(manifest, "sha256")),
+        min_server_version,
+    })
+    .and_then(|update| {
+        if update.signature.is_none() && update.sha256.is_none() {
+            return Err("更新清单必须包含签名或 SHA-256 校验值".to_owned());
+        }
+        Ok(update)
     })
 }
 
@@ -260,10 +358,113 @@ pub(crate) async fn check_for_update(
 
 #[cfg(desktop)]
 #[tauri::command]
+pub(crate) async fn download_update(
+    app: AppHandle,
+    endpoint: Option<String>,
+    state: tauri::State<'_, StagedUpdateState>,
+) -> Result<DownloadUpdateResult, String> {
+    let config = get_updater_config(app.clone());
+    let endpoints = resolve_endpoints(&config, endpoint)?;
+    if endpoints.is_empty() {
+        return Err(UNCONFIGURED_MESSAGE.to_owned());
+    }
+    if !config.has_pubkey {
+        return Err("Updater signing public key is not configured".to_owned());
+    }
+    let updater = app
+        .updater_builder()
+        .endpoints(endpoints.clone())
+        .map_err(|error| format!("Invalid updater endpoint: {error}"))?
+        .configure_client(|client| client.https_only(true))
+        .version_comparator(|current, release| current.cmp_precedence(&release.version).is_lt())
+        .build()
+        .map_err(|error| format!("Could not initialize signed updater: {error}"))?;
+    let Some(update) = updater
+        .check()
+        .await
+        .map_err(|error| format!("Could not check signed update: {error}"))?
+    else {
+        return Ok(DownloadUpdateResult {
+            status: "up-to-date",
+            version: None,
+        });
+    };
+    trusted_release_url(update.download_url.as_str())?;
+    let endpoint = endpoints.first().map(Url::as_str);
+    if state.ready_version().as_deref() == Some(update.version.as_str())
+        && state.ready_endpoint().as_deref() == endpoint
+    {
+        return Ok(DownloadUpdateResult {
+            status: "ready",
+            version: Some(update.version),
+        });
+    }
+    let progress = Arc::new(Mutex::new(DownloadProgress::default()));
+    let callback_progress = Arc::clone(&progress);
+    let callback_app = app.clone();
+    let bytes = update
+        .download(
+            move |chunk, total| {
+                let mut progress = callback_progress
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner());
+                progress.downloaded += chunk as u64;
+                progress.total = total;
+                progress.emit(&callback_app, "downloading");
+            },
+            || {},
+        )
+        .await
+        .map_err(|error| format!("Could not download signed update: {error}"))?;
+    let version = update.version.clone();
+    let endpoint = endpoints.first().map(Url::to_string).unwrap_or_default();
+    state.store(StagedUpdate {
+        version: version.clone(),
+        url: update.download_url.to_string(),
+        endpoint,
+        bytes,
+        update,
+    });
+    Ok(DownloadUpdateResult {
+        status: "ready",
+        version: Some(version),
+    })
+}
+
+#[cfg(desktop)]
+#[tauri::command]
+pub(crate) async fn apply_downloaded_update(
+    app: AppHandle,
+    endpoint: Option<String>,
+    version: Option<String>,
+    state: tauri::State<'_, StagedUpdateState>,
+) -> Result<&'static str, String> {
+    if let Some(staged) = state.take_matching(version.as_deref()) {
+        trusted_release_url(&staged.url)?;
+        staged
+            .update
+            .install(&staged.bytes)
+            .map_err(|error| format!("Could not install signed update: {error}"))?;
+        app.restart();
+    }
+    install_update(app, endpoint, version, state).await
+}
+#[cfg(desktop)]
+#[tauri::command]
 pub(crate) async fn install_update(
     app: AppHandle,
     endpoint: Option<String>,
+    version: Option<String>,
+    state: tauri::State<'_, StagedUpdateState>,
 ) -> Result<&'static str, String> {
+    if let Some(staged) = state.take_matching(version.as_deref()) {
+        trusted_release_url(&staged.url)?;
+        staged
+            .update
+            .install(&staged.bytes)
+            .map_err(|error| format!("Could not install signed update: {error}"))?;
+        app.restart();
+    }
     let config = get_updater_config(app.clone());
     let endpoints = resolve_endpoints(&config, endpoint)?;
     if endpoints.is_empty() {
@@ -303,7 +504,7 @@ pub(crate) async fn install_update(
     else {
         return Ok("up-to-date");
     };
-    https_url(update.download_url.as_str())?;
+    trusted_release_url(update.download_url.as_str())?;
 
     update
         .download_and_install(
@@ -335,174 +536,8 @@ pub(crate) async fn install_update(
     app: AppHandle,
     endpoint: Option<String>,
 ) -> Result<&'static str, String> {
-    let _ = (app, endpoint);
+    let _ = (app, endpoint, version);
     Err("桌面端才支持安装更新。".to_owned())
-}
-
-#[cfg(any(windows, test))]
-fn installer_extension(filename: &str) -> Result<&'static str, String> {
-    let extension = [".exe", ".msi"].into_iter().find(|extension| {
-        filename
-            .get(filename.len().saturating_sub(extension.len())..)
-            .is_some_and(|suffix| suffix.eq_ignore_ascii_case(extension))
-    });
-    let Some(extension) = extension else {
-        return Err("安装包文件名必须以 .exe 或 .msi 结尾。".to_owned());
-    };
-    let stem = &filename[..filename.len() - extension.len()];
-    let device = stem
-        .split('.')
-        .next()
-        .unwrap_or_default()
-        .to_ascii_uppercase();
-    let reserved = matches!(device.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-        || device
-            .strip_prefix("COM")
-            .or_else(|| device.strip_prefix("LPT"))
-            .is_some_and(|number| {
-                matches!(
-                    number,
-                    "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9"
-                )
-            });
-    if filename.len() > 128
-        || !stem
-            .as_bytes()
-            .first()
-            .is_some_and(u8::is_ascii_alphanumeric)
-        || filename.contains("..")
-        || !filename
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
-        || reserved
-    {
-        return Err("安装包文件名必须使用安全的 ASCII 字符。".to_owned());
-    }
-    Ok(extension)
-}
-
-#[cfg(any(windows, test))]
-fn expected_sha256(raw: Option<&str>) -> Result<String, String> {
-    raw.filter(|value| value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit()))
-        .map(str::to_ascii_lowercase)
-        .ok_or_else(|| "安装包必须提供 64 位十六进制 SHA-256 校验值。".to_owned())
-}
-
-#[cfg(any(windows, test))]
-struct InstallerDownload {
-    file: NamedTempFile,
-    digest: Sha256,
-}
-
-#[cfg(any(windows, test))]
-impl InstallerDownload {
-    fn new(extension: &str) -> io::Result<Self> {
-        let file = tempfile::Builder::new()
-            .prefix("inkos-update-")
-            .suffix(extension)
-            .tempfile()?;
-        Ok(Self {
-            file,
-            digest: Sha256::new(),
-        })
-    }
-
-    fn write_chunk(&mut self, chunk: &[u8]) -> io::Result<()> {
-        self.file.write_all(chunk)?;
-        self.digest.update(chunk);
-        Ok(())
-    }
-
-    fn verify(mut self, expected: &str) -> Result<TempPath, String> {
-        let actual = format!("{:x}", self.digest.finalize());
-        if actual != expected {
-            self.file
-                .close()
-                .map_err(|error| format!("安装包 SHA-256 校验失败，无法删除临时文件：{error}"))?;
-            return Err("安装包 SHA-256 校验失败，临时文件已删除。".to_owned());
-        }
-        self.file
-            .flush()
-            .map_err(|error| format!("无法写入安装包：{error}"))?;
-        Ok(self.file.into_temp_path())
-    }
-}
-
-#[cfg(windows)]
-#[tauri::command]
-pub(crate) async fn download_and_run_installer(
-    app: AppHandle,
-    url: String,
-    filename: String,
-    expected_sha256: Option<String>,
-) -> Result<String, String> {
-    use std::{os::windows::process::CommandExt, process::Command};
-
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let url = https_url(&url)?;
-    let extension = installer_extension(&filename)?;
-    let expected = self::expected_sha256(expected_sha256.as_deref())?;
-    let mut response = https_client(Duration::from_secs(600))?
-        .get(url)
-        .send()
-        .await
-        .and_then(reqwest::Response::error_for_status)
-        .map_err(|error| format!("无法下载安装包：{error}"))?;
-    let mut installer = InstallerDownload::new(extension)
-        .map_err(|error| format!("无法创建临时安装包：{error}"))?;
-    let mut progress = DownloadProgress {
-        downloaded: 0,
-        total: response.content_length(),
-    };
-    progress.emit(&app, "downloading");
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|error| format!("下载安装包中断：{error}"))?
-    {
-        installer
-            .write_chunk(&chunk)
-            .map_err(|error| format!("无法写入安装包：{error}"))?;
-        progress.downloaded += chunk.len() as u64;
-        progress.emit(&app, "downloading");
-    }
-
-    let path = installer.verify(&expected)?;
-    let mut command = if extension == ".msi" {
-        let root = std::env::var_os("SystemRoot")
-            .map(std::path::PathBuf::from)
-            .filter(|path| path.is_absolute())
-            .ok_or_else(|| "无法定位 Windows Installer。".to_owned())?;
-        let mut command = Command::new(root.join("System32").join("msiexec.exe"));
-        command
-            .arg("/i")
-            .arg(path.as_os_str())
-            .args(["/passive", "/norestart"]);
-        command
-    } else {
-        Command::new(path.as_os_str())
-    };
-    let path = path
-        .keep()
-        .map_err(|error| format!("无法保存已验证的安装包：{error}"))?;
-    progress.emit(&app, "installing");
-    if let Err(error) = command.creation_flags(CREATE_NO_WINDOW).spawn() {
-        let _ = std::fs::remove_file(&path);
-        return Err(format!("无法启动已验证的安装包：{error}"));
-    }
-    Ok(path.to_string_lossy().into_owned())
-}
-
-#[cfg(not(windows))]
-#[tauri::command]
-pub(crate) async fn download_and_run_installer(
-    app: AppHandle,
-    url: String,
-    filename: String,
-    expected_sha256: Option<String>,
-) -> Result<String, String> {
-    let _ = (app, url, filename, expected_sha256);
-    Err("当前系统无法运行 Windows 安装包。".to_owned())
 }
 
 #[cfg(test)]
@@ -536,18 +571,18 @@ mod tests {
                 "pub_date": "2026-12-08T12:00:00Z",
                 "platforms": {
                     (platform): {
-                        "url": "https://example.com/inkos.exe",
+                        "url": "https://releases.inkos.app/inkos.exe",
                         "signature": "release signature",
                         "sha256": "a".repeat(64),
                     },
-                    "darwin-x86_64": { "url": "https://example.com/inkos.dmg" },
+                    "darwin-x86_64": { "url": "https://releases.inkos.app/inkos.dmg" },
                 },
             }))
             .unwrap();
             assert_eq!(release.version, "0.2.1");
             assert_eq!(release.notes.as_deref(), Some("Desktop update"));
             assert_eq!(release.pub_date.as_deref(), Some("2026-12-08T12:00:00Z"));
-            assert_eq!(release.url, "https://example.com/inkos.exe");
+            assert_eq!(release.url, "https://releases.inkos.app/inkos.exe");
             assert_eq!(release.signature.as_deref(), Some("release signature"));
             assert_eq!(release.sha256, Some("a".repeat(64)));
         }
@@ -557,19 +592,19 @@ mod tests {
     fn prioritizes_explicit_nsis_artifact_and_uses_manifest_hash_when_needed() {
         let release = parse_release_manifest(&json!({
             "version": "0.3.0-rc.1",
-            "url": "https://example.com/flat.exe",
+            "url": "https://releases.inkos.app/flat.exe",
             "signature": "flat signature",
             "sha256": "b".repeat(64),
             "platforms": {
-                "windows-x86_64": { "url": "https://example.com/generic.exe" },
+                "windows-x86_64": { "url": "https://releases.inkos.app/generic.exe" },
                 "windows-x86_64-nsis": {
-                    "url": "https://example.com/nsis.exe",
+                    "url": "https://releases.inkos.app/nsis.exe",
                     "signature": "nsis signature",
                 },
             },
         }))
         .unwrap();
-        assert_eq!(release.url, "https://example.com/nsis.exe");
+        assert_eq!(release.url, "https://releases.inkos.app/nsis.exe");
         assert_eq!(release.signature.as_deref(), Some("nsis signature"));
         assert_eq!(release.sha256, Some("b".repeat(64)));
     }
@@ -580,12 +615,12 @@ mod tests {
             "version": "0.2.1",
             "notes": "Installer update",
             "pub_date": "2026-12-08T00:00:00Z",
-            "url": "https://example.com/inkos.msi",
+            "url": "https://releases.inkos.app/inkos.msi",
             "signature": "flat signature",
             "sha256": "c".repeat(64),
         });
         let release = parse_release_manifest(&manifest).unwrap();
-        assert_eq!(release.url, "https://example.com/inkos.msi");
+        assert_eq!(release.url, "https://releases.inkos.app/inkos.msi");
         assert_eq!(release.signature.as_deref(), Some("flat signature"));
         assert_eq!(release.sha256, Some("c".repeat(64)));
         assert_eq!(release.notes.as_deref(), Some("Installer update"));
@@ -594,8 +629,9 @@ mod tests {
         for invalid in [
             json!(null),
             json!({"version": "0.2.1"}),
-            json!({"version": "latest", "url": "https://example.com/installer.msi"}),
+            json!({"version": "latest", "url": "https://releases.inkos.app/installer.msi"}),
             json!({"version": "0.2.1", "url": "http://example.com/installer.msi"}),
+            json!({"version": "0.2.1", "url": "https://releases.inkos.app/installer.msi"}),
         ] {
             assert!(parse_release_manifest(&invalid).is_err());
         }
@@ -613,11 +649,15 @@ mod tests {
         let oss = read_updater_config(Some(&config));
         assert!(!oss.configured);
         assert!(!oss.has_pubkey);
-        let config = json!({ "pubkey": " ", "endpoints": ["https://example.com/latest.json"] });
+        let config =
+            json!({ "pubkey": " ", "endpoints": ["https://releases.inkos.app/latest.json"] });
         let blank_key = read_updater_config(Some(&config));
         assert!(!blank_key.configured);
         assert!(!blank_key.has_pubkey);
-        assert_eq!(blank_key.endpoints, ["https://example.com/latest.json"]);
+        assert_eq!(
+            blank_key.endpoints,
+            ["https://releases.inkos.app/latest.json"]
+        );
 
         let config = json!({ "pubkey": "configured public key", "endpoints": [" "] });
         let blank_endpoint = read_updater_config(Some(&config));
@@ -625,11 +665,14 @@ mod tests {
         assert!(blank_endpoint.has_pubkey);
         assert!(blank_endpoint.endpoints.is_empty());
 
-        let config = json!({ "pubkey": "configured public key", "endpoints": ["https://example.com/latest.json"] });
+        let config = json!({ "pubkey": "configured public key", "endpoints": ["https://releases.inkos.app/latest.json"] });
         let configured = read_updater_config(Some(&config));
         assert!(configured.configured);
         assert!(configured.has_pubkey);
-        assert_eq!(configured.endpoints, ["https://example.com/latest.json"]);
+        assert_eq!(
+            configured.endpoints,
+            ["https://releases.inkos.app/latest.json"]
+        );
     }
 
     #[test]
@@ -643,7 +686,7 @@ mod tests {
             "https:///example.com/latest.json",
             "https:example.com/latest.json",
             "https://name:pass@example.com/latest.json",
-            "https://example.com/latest json",
+            "https://releases.inkos.app/latest json",
             r"https://example.com\latest.json",
             "file:///installer.exe",
         ] {
@@ -652,71 +695,81 @@ mod tests {
     }
 
     #[test]
-    fn validates_ascii_windows_installer_filenames() {
-        assert_eq!(
-            installer_extension("InkOS-0.2.1_x64-setup.exe").unwrap(),
-            ".exe"
+    fn restricts_updater_endpoints_to_official_origins() {
+        assert!(trusted_release_url("https://releases.inkos.app/latest.json").is_ok());
+        assert!(
+            trusted_release_url("https://untrusted.example.test/releases/latest.json").is_err()
         );
-        assert_eq!(installer_extension("InkOS.0.2.1_x64.MSI").unwrap(), ".msi");
-        for invalid in [
-            "",
-            ".exe",
-            "../inkos.exe",
-            r"C:\inkos.msi",
-            "inkos/setup.exe",
-            "inkos..exe",
-            "inkos.exe ",
-            "inkos:payload.msi",
-            "download.zip",
-            "更新.exe",
-            "aux.exe",
-            "LPT1.backup.msi",
+        assert!(trusted_release_url(
+            "https://github.com/jzhoucdt/folven-canvas/releases/latest/download/latest.json"
+        )
+        .is_ok());
+        assert!(trusted_release_url("https://github.com/jzhoucdt/InkOS/releases/latest.json").is_ok());
+        assert!(trusted_release_url("https://github.com/jzhoucdt/folven-canvas/raw/main/latest.json").is_err());
+        assert!(trusted_release_url("https://github.com/jzhoucdt/InkOS/raw/main/latest.json").is_err());
+        assert!(trusted_release_url("https://dl.jzhou.zj.cn/inkos/latest.json").is_ok());
+        assert!(trusted_release_url("https://dl.folven.cn/folven-canvas/latest.json").is_ok());
+        assert!(trusted_release_url("https://dl.folven.cn/inkos/latest.json").is_ok());
+        assert!(trusted_release_url("https://dl.folven.cn/other/latest.json").is_err());
+        assert!(trusted_release_url("http://dl.folven.cn/folven-canvas/latest.json").is_err());
+        assert!(trusted_release_url("https://dl.jzhou.zj.cn/other/latest.json").is_err());
+        for endpoint in [
+            "https://example.com/latest.json",
+            "http://releases.inkos.app/latest.json",
+            "https://github.com/other/repo/latest.json",
+            "https://127.0.0.1/latest.json",
+            "https://user:pass@releases.inkos.app/latest.json",
         ] {
-            assert!(installer_extension(invalid).is_err(), "accepted {invalid}");
+            assert!(
+                trusted_release_url(endpoint).is_err(),
+                "accepted {endpoint}"
+            );
         }
-        assert!(installer_extension(&format!("{}.exe", "A".repeat(129))).is_err());
-    }
-
-    const ABC_SHA256: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
-
-    #[test]
-    fn requires_full_hex_sha256_and_accepts_uppercase() {
-        assert_eq!(
-            expected_sha256(Some(&ABC_SHA256.to_ascii_uppercase())).unwrap(),
-            ABC_SHA256
-        );
-        assert!(expected_sha256(None).is_err());
-        assert!(expected_sha256(Some("0123")).is_err());
-        assert!(expected_sha256(Some(&"z".repeat(64))).is_err());
     }
 
     #[test]
-    fn verifies_sha256_written_over_multiple_chunks() {
-        let mut download = InstallerDownload::new(".exe").unwrap();
-        download.write_chunk(b"a").unwrap();
-        download.write_chunk(b"bc").unwrap();
-        let path = download.verify(ABC_SHA256).unwrap();
-        assert_eq!(std::fs::read(&path).unwrap(), b"abc");
-        assert_eq!(std::path::Path::new(&path).extension().unwrap(), "exe");
+    fn every_configured_updater_endpoint_is_trusted() {
+        let config: Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let endpoints = config["plugins"]["updater"]["endpoints"].as_array().unwrap();
+        assert_eq!(endpoints.len(), 3);
+        for endpoint in endpoints {
+            assert!(trusted_release_url(endpoint.as_str().unwrap()).is_ok());
+        }
     }
 
     #[test]
-    fn deletes_installer_immediately_on_sha256_mismatch() {
-        let mut download = InstallerDownload::new(".msi").unwrap();
-        let path = download.file.path().to_owned();
-        download.write_chunk(b"invalid installer contents").unwrap();
-        assert!(path.exists());
-        let error = download.verify(ABC_SHA256).unwrap_err();
-        assert!(error.contains("SHA-256"));
-        assert!(!path.exists());
+    fn parses_optional_minimum_server_version_aliases_and_rejects_invalid_values() {
+        for key in ["min_server_version", "minServerVersion"] {
+            let manifest = json!({
+                "version": "0.9.0", "url": "https://releases.inkos.app/InkOS.exe",
+                "signature": "signed", (key): "  v0.8.3  "
+            });
+            assert_eq!(
+                parse_release_manifest(&manifest)
+                    .unwrap()
+                    .min_server_version
+                    .as_deref(),
+                Some("0.8.3")
+            );
+            let invalid = json!({
+                "version": "0.9.0", "url": "https://releases.inkos.app/InkOS.exe",
+                "signature": "signed", (key): "latest"
+            });
+            assert!(parse_release_manifest(&invalid).is_err());
+        }
     }
 
     #[test]
-    fn drops_partial_installer_after_an_interrupted_download() {
-        let mut download = InstallerDownload::new(".exe").unwrap();
-        let path = download.file.path().to_owned();
-        download.write_chunk(b"partial").unwrap();
-        drop(download);
-        assert!(!path.exists());
+    fn staged_state_starts_empty_and_version_filter_is_safe() {
+        let state = StagedUpdateState::default();
+        assert_eq!(state.ready_version(), None);
+        assert_eq!(state.ready_endpoint(), None);
+        assert!(state.take_matching(Some("0.9.0")).is_none());
+        assert!(state.take_matching(None).is_none());
+    }
+
+    #[test]
+    fn arbitrary_installer_command_is_absent() {
+        assert!(!include_str!("updater.rs").contains(concat!("download_and_run_", "installer")));
     }
 }

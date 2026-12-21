@@ -1,4 +1,4 @@
-import { ArrowUpRight, Check, Eye, EyeOff, FileText, GripHorizontal, Minus, Plus, Trash2 } from 'lucide-react';
+import { ArrowUpRight, Check, Eye, EyeOff, FileText, GripHorizontal, Image as ImageIcon, Minus, Plus, Trash2 } from 'lucide-react';
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent } from 'react';
 import { renderMarkdown } from '../canvas/markdown';
 import { notePaperSpacing, paperBlockPadding, paperLineStep, paperTextMargin } from '../canvas/notePaper';
@@ -7,6 +7,7 @@ import { useInkStore } from '../store/useInkStore';
 import { DOC_REF_TITLE_HEIGHT, docRefPreviewHeight } from '../store/docRefCards';
 import type { CanvasImage, DocRefCard, InkSelection, MarkdownNote, PaperConfig, PdfClipCard } from '../types/ink';
 import { LiquidSurface } from '../ui/glass/LiquidSurface';
+import { useEntityImageState } from '../sync/clipBlobStorage';
 import './markdownNoteLayer.css';
 
 interface Props {
@@ -473,11 +474,12 @@ function ClipCard({ clip, zoom, interactive, opacity, selected, onUpdate, onSour
   onSource: Props['onClipSource'];
 }) {
   const gesture = useObjectGesture(clip, zoom, interactive ? (patch) => onUpdate(clip.id, patch) : undefined);
+  const imageState = useEntityImageState(clip);
   return <figure className="ink-object ink-pdf-clip" style={{ ...gesture.style, opacity }} data-interactive={interactive}
     data-selected={selected || undefined}
     onDoubleClick={interactive ? stop : undefined}>
-    <img src={clip.imageDataUrl} alt={`第 ${clip.sourcePage} 页摘录`} draggable={false}
-      onPointerDown={(event) => gesture.start(event, 'move')} {...gesture.handlers} />
+    {imageState.status === 'ready' && imageState.url ? <img src={imageState.url} alt={`第 ${clip.sourcePage} 页摘录`} draggable={false}
+      onPointerDown={(event) => gesture.start(event, 'move')} {...gesture.handlers} /> : <ImageLoadSurface kind="clip" status={imageState.status} retry={imageState.retry} />}
     <button type="button" className="ink-clip-page" title={`返回第 ${clip.sourcePage} 页`} disabled={!onSource}
       aria-label={`返回第 ${clip.sourcePage} 页`} onPointerDown={stop}
       onClick={() => onSource?.(clip.sourceDocId, clip.sourcePage)}>P.{clip.sourcePage}</button>
@@ -534,12 +536,32 @@ function ImageCard({ image, zoom, interactive, opacity, selected, onUpdate }: {
   onUpdate: Props['onImageUpdate'];
 }) {
   const gesture = useObjectGesture(image, zoom, interactive && onUpdate ? (patch) => onUpdate(image.id, patch) : undefined);
+  const imageState = useEntityImageState(image);
   return <figure className="ink-object ink-canvas-image" style={{ ...gesture.style, opacity }} data-interactive={interactive && !!onUpdate}
     data-selected={selected || undefined}
     onPointerDown={(event) => gesture.start(event, 'move')} {...gesture.handlers}
     onDoubleClick={interactive ? stop : undefined}>
-    <img src={image.imageDataUrl} alt="画布图片" draggable={false} style={imageCropStyle(image.crop)} />
+    {imageState.status === 'ready' && imageState.url ? <img src={imageState.url} alt="画布图片" draggable={false} style={imageCropStyle(image.crop)} /> :
+      <ImageLoadSurface kind="image" status={imageState.status} retry={imageState.retry} />}
   </figure>;
+}
+
+function ImageLoadSurface({ kind, status, retry }: {
+  kind: 'clip' | 'image';
+  status: 'ready' | 'loading' | 'error';
+  retry: () => void;
+}) {
+  if (status === 'error') {
+    return <div className="ink-image-state is-error" role="status">
+      <ImageIcon size={17} aria-hidden />
+      <button type="button" className="ink-image-retry" onPointerDown={stop}
+        onClick={(event) => { stop(event); retry(); }}>加载失败 · 点击重试</button>
+    </div>;
+  }
+  return <div className="ink-image-state is-loading" role="status" aria-live="polite" aria-busy="true">
+    <ImageIcon size={17} aria-hidden />
+    <span>{kind === 'clip' ? '正在加载摘录…' : '正在加载图片…'}</span>
+  </div>;
 }
 
 export function MarkdownNoteLayer({ objects, interactive, notesInteractive = interactive, locked = false, readOnly = false, opacity = 1, selectedIds, zoom = 1, paper, onNoteUpdate,

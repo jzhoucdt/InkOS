@@ -10,6 +10,7 @@ interface PopoverProps {
   disabled?: boolean;
   /** Extra classes for the trigger button (defaults to the prototype's 28px icon button). */
   triggerClassName?: string;
+  triggerTestId?: string;
   /** Close after any button inside the panel is activated (menus). */
   closeOnSelect?: boolean;
 }
@@ -18,7 +19,7 @@ export const iconButtonClass = (active = false) => `flex h-7 min-w-7 items-cente
   ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
   : 'text-[var(--ink-text-secondary)] hover:bg-[var(--ink-subtle)] hover:text-[var(--ink-text-primary)]'}`;
 
-export function Popover({ label, trigger, children, align = 'start', className = '', onClose, disabled, triggerClassName, closeOnSelect = false }: PopoverProps) {
+export function Popover({ label, trigger, children, align = 'start', className = '', onClose, disabled, triggerClassName, triggerTestId, closeOnSelect = false }: PopoverProps) {
   const [open, setOpen] = useState(false);
   const anchor = useRef<HTMLDivElement>(null);
   const button = useRef<HTMLButtonElement>(null);
@@ -50,7 +51,7 @@ export function Popover({ label, trigger, children, align = 'start', className =
   return (
     <div className={`ink-popover relative shrink-0 ${className}`} ref={anchor}>
       <button ref={button} className={triggerClassName ?? iconButtonClass(open)} type="button" disabled={disabled}
-        aria-label={label} title={label} aria-controls={open ? id : undefined} aria-expanded={open}
+        aria-label={label} title={label} aria-controls={open ? id : undefined} aria-expanded={open} data-testid={triggerTestId}
         onClick={() => {
           setOpen(!open);
           if (open) onClose?.();

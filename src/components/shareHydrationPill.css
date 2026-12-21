@@ -1,0 +1,62 @@
+.share-hydration-pill {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 7px;
+  min-height: 29px;
+  max-width: 240px;
+  border-radius: var(--r-pill);
+  padding: 5px 10px;
+  color: var(--ink-text-primary);
+  font-size: var(--ink-fs-xs);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  opacity: 1;
+  transition: opacity 220ms ease, transform 220ms ease;
+}
+
+.share-hydration-pill.is-fading {
+  transform: translateY(-2px);
+  opacity: 0;
+}
+
+.share-hydration-icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  color: var(--shared-accent);
+}
+
+.share-hydration-pill:not(.is-synced) .share-hydration-icon svg {
+  animation: share-hydration-spin 1.15s linear infinite;
+}
+
+.share-hydration-pill.is-synced .share-hydration-icon { color: #269b68; }
+.share-hydration-label { overflow: hidden; text-overflow: ellipsis; }
+
+.share-hydration-track {
+  display: block;
+  flex: none;
+  width: 56px;
+  height: 2px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--shared-accent) 18%, transparent);
+}
+
+.share-hydration-track > span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--shared-accent);
+  box-shadow: 0 0 7px color-mix(in srgb, var(--shared-accent) 55%, transparent);
+  transition: width 180ms ease-out;
+}
+
+@keyframes share-hydration-spin { to { transform: rotate(360deg); } }
+
+@media (prefers-reduced-motion: reduce) {
+  .share-hydration-pill,
+  .share-hydration-track > span { transition: none; }
+  .share-hydration-pill:not(.is-synced) .share-hydration-icon svg { animation: none; }
+}

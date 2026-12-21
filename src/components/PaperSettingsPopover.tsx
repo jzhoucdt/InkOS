@@ -1,7 +1,7 @@
 import { BookOpen, Check, RotateCcw } from 'lucide-react';
 import { hasBoardPaperOverride, hasScratchpadPaperOverride, resolveBoardPaper, resolveScratchpadPaper, useInkStore } from '../store/useInkStore';
 import type { ArtboardPreset, InkDocument, PaperConfig, PaperPattern, PaperTone } from '../types/ink';
-import { artboardPresets, makeArtboard, PAPER_TONE_PRESETS, paperColors, paperLineColors } from '../canvas/paperRenderer';
+import { artboardPresets, makeArtboard, PAPER_TONE_PRESETS, paperColors, paperLineColors, resolvePaperTone } from '../canvas/paperRenderer';
 import { promoteDocumentPaper, updateCanvasSettings, updateDocument, updateDocumentPaper } from '../store/library';
 import { LiquidSlider } from '../ui/glass/LiquidSlider';
 import { LiquidPillButton } from '../ui/glass/LiquidPillButton';
@@ -21,12 +21,13 @@ const patterns: { value: PaperPattern; label: string; full: string }[] = [
 ];
 
 const selectableTones: PaperTone[] = [
-  'kokuyo', 'cream', 'white', 'mist', 'sage', 'ice',
+  'auto', 'cream', 'white', 'mist', 'sage', 'ice',
   'blush', 'kraft', 'dark', 'chalkboard', 'blueprint',
 ];
 
 /** Concise visible labels for tone buttons (full names in title/aria-label). */
 const toneChipLabel: Record<PaperTone, string> = {
+  auto: '跟随外观',
   kokuyo: '国誉米白', cream: '巴川暖纸', white: '纯净素白', mist: '雾凇浅灰',
   sage: '豆沙绿', ice: '工程淡蓝', blush: '樱花浅粉',
   kraft: '牛皮纸', dark: '深色石墨', chalkboard: '黑板绿', blueprint: '建筑蓝图',
@@ -48,7 +49,8 @@ export function PaperPickerBody({ paper, onChange }: { paper: PaperConfig; onCha
 
 function PaperPickerFields({ paper, onChange }: { paper: PaperConfig; onChange: (patch: Partial<PaperConfig>) => void }) {
   const tonePreset = PAPER_TONE_PRESETS[paper.tone];
-  const resolvedBgColor = paper.customBgColor && isValidHex(paper.customBgColor) ? paper.customBgColor : paperColors[paper.tone];
+  const resolvedTone = resolvePaperTone(paper.tone, document.documentElement.classList.contains('dark'));
+  const resolvedBgColor = paper.customBgColor && isValidHex(paper.customBgColor) ? paper.customBgColor : paperColors[resolvedTone];
   const resolvedLineColor = paper.customLineColor && isValidHex(paper.customLineColor) ? paper.customLineColor : paperLineColors[paper.tone];
 
   return <>
@@ -70,8 +72,9 @@ function PaperPickerFields({ paper, onChange }: { paper: PaperConfig; onChange: 
       <div className="grid grid-cols-4 gap-1.5">
         {selectableTones.map((value) => {
           const preset = PAPER_TONE_PRESETS[value];
-          const bgColor = paperColors[value];
-          const lineColor = paperLineColors[value];
+          const fixedTone = resolvePaperTone(value, document.documentElement.classList.contains('dark'));
+          const bgColor = paperColors[fixedTone];
+          const lineColor = paperLineColors[fixedTone];
           return <button key={value} type="button" title={preset.label} aria-label={preset.label}
             aria-pressed={paper.tone === value} onClick={() => onChange({ tone: value })} className={swatchButton}>
             <span className={swatchSample} style={{ backgroundColor: bgColor }}>

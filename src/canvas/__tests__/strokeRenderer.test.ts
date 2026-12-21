@@ -5,7 +5,7 @@ import { shapeFromDrag, shapeStrokePoints } from '../../engine/shapeStroke';
 import type { ShapeToolKind, Stroke, StrokePoint } from '../../types/ink';
 import { performGeometryRequest, prepareStrokeGeometry, type PreparedStrokeGeometry } from '../../workers/inkGeometry';
 import { strokeBounds } from '../geometry';
-import { drawStroke, traceStroke } from '../strokeRenderer';
+import { adaptStrokeColorForSurface, drawStroke, traceStroke } from '../strokeRenderer';
 
 function makeStroke(points: StrokePoint[], kind: Stroke['brush']['kind'] = 'fountain'): Stroke {
   const stroke: Stroke = {
@@ -199,5 +199,15 @@ describe('shape rendering', () => {
     expect(revealed.fills[0]).toEqual({ color: '#EFDEBF', opacity: .14 });
     expect(revealed.context.setLineDash).toHaveBeenCalledWith([5, 4]);
     expect(revealed.strokes.some(({ width }) => width === .7)).toBe(false);
+  });
+});
+
+describe('dark-paper monochrome ink adaptation', () => {
+  it('lifts near-black neutral ink to crisp chalk-white on dark paper while preserving colors and light paper', () => {
+    expect(adaptStrokeColorForSurface('#1c1c1e', false, 'gel')).toBe('#1c1c1e');
+    expect(adaptStrokeColorForSurface('#1c1c1e', true, 'gel')).toBe('#e8eaed');
+    expect(adaptStrokeColorForSurface('#000000', true, 'fountain')).toBe('#f2f4f7');
+    expect(adaptStrokeColorForSurface('#2563EB', true, 'gel')).toBe('#2563EB');
+    expect(adaptStrokeColorForSurface('#1c1c1e', true, 'highlighter')).toBe('#1c1c1e');
   });
 });

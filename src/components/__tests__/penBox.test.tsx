@@ -171,20 +171,18 @@ describe('pen box host', () => {
     expect(pressedSlots()).toEqual([6]);
   });
 
-  it('assigns neon and exposes its recommended swatches and private pressure settings', async () => {
+  it('keeps neon brush detail on the concentric category arc', async () => {
     const state = useInkStore.getState();
     state.setWheelSlot(1, { kind: 'brush', brushId: 'gel' });
     await render();
     await tap(0);
     await clickLabel('霓虹发光笔');
-    expect(panel().querySelector('[role="group"][aria-label="霓虹色"]')?.children).toHaveLength(6);
-    await clickLabel('霓虹色 #FF2A9D');
-    await clickLabel('硬朗');
-    expect(useInkStore.getState().wheelSlots?.[0]).toMatchObject({ preset: { kind: 'neon', color: '#FF2A9D', pressureGamma: 1.5 } });
-    expect(useInkStore.getState().wheelSlots?.[1]).toMatchObject({ preset: { kind: 'gel', color: '#202124', pressureGamma: 1 } });
+    expect(panel().querySelectorAll('[data-orbital-outer="param"]')).toHaveLength(0);
+    expect(panel().querySelector('.orb-subarc-header, .orb-subarc-capsule, .rpw-detail-panel')).toBeNull();
+    expect(useInkStore.getState().wheelSlots?.[0]).toMatchObject({ preset: { kind: 'neon' } });
   });
 
-  it('edits only the active shape and swaps in a laser with its own defaults', async () => {
+  it('edits only the active shape and keeps laser detail on the concentric category arc', async () => {
     const state = useInkStore.getState();
     state.setWheelSlot(4, { kind: 'shape', shapeConfig: { ...DEFAULT_SHAPE_CONFIG, color: '#AD2020' } });
     state.setWheelSlot(5, { kind: 'shape', shapeConfig: { ...DEFAULT_SHAPE_CONFIG, color: '#2364B3' } });
@@ -199,17 +197,19 @@ describe('pen box host', () => {
     expect(useInkStore.getState().shapeConfig).toMatchObject({ shapeKind: 'rect', fillMode: 'stroke', color: '#2364B3' });
     expect(pressedSlots()).toEqual([5]);
     await tap(5);
+    await clickLabel('工具');
     await clickLabel('激光笔');
     expect(useInkStore.getState().activeTool).toBe('laser');
-    expect(panel().querySelector<HTMLInputElement>('[aria-label="激光尺寸"]')?.value).toBe('6');
-    expect(panel().querySelector<HTMLInputElement>('[aria-label="激光颜色"]')?.value).toBe('#ff2e4c');
+    expect(panel().querySelector<HTMLInputElement>('[aria-label="激光尺寸"]')).toBeNull();
+    expect(panel().querySelector<HTMLInputElement>('[aria-label="激光颜色"]')).toBeNull();
+    expect(panel().querySelectorAll('[data-orbital-outer="param"]')).toHaveLength(0);
   });
 
   it('Channel A: a pen wedge restyles the selection with the full preset and keeps it selected', async () => {
     const strokes = [stroke('a'), stroke('b')];
     await render(strokes);
     expect(mount.querySelector('[data-editing-selection="true"]')).not.toBeNull();
-    expect(mount.textContent).toContain('正在编辑选区');
+    expect(mount.textContent).toContain('已选 2 笔');
     const fountain = useInkStore.getState().brushSlots.find((slot) => slot.id === 'fountain')!;
     await act(async () => (mount.querySelector('[data-wheel-item="brush-fountain"]') as SVGGElement)
       .dispatchEvent(new MouseEvent('click', { bubbles: true })));

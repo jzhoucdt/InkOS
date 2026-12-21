@@ -1,10 +1,103 @@
 import Dexie from 'dexie';
-import { inkDb } from '../db/inkDb';
-import type { CanvasImage, PdfClipCard, WorkspaceSnapshot, WorkspaceSnapshotPayload } from '../types/ink';
+import { inkDb, type InkOSDB } from '../db/inkDb';
+import { deferDuringWritingFreeze } from '../runtime/writingFreeze';
+import type { CanvasImage, PdfClipCard, StoredWorkspaceSnapshotEntry, WorkspaceSnapshot, WorkspaceSnapshotPayload } from '../types/ink';
 import { normalizePageFrame } from './pageFrames';
 
 type SnapshotImage = PdfClipCard | CanvasImage;
 const mediaPrefix = 'snapshot-media:';
+const metadataPrefix = 'workspace-snapshot-meta:v1:';
+const gzipMinSize = 64 * 1024;
+
+export type SnapshotMetadataRow = Omit<WorkspaceSnapshot, 'payload' | 'summary' | 'cloudOnly'> & {
+  summary?: WorkspaceSnapshot['summary'];
+  cloudOnly?: boolean;
+  mediaHashes?: string[];
+  contentHash?: string;
+};
+
+export function snapshotMetaKey(id: string): string { return metadataPrefix + id; }
+
+export function snapshotMetadata(snapshot: Pick<StoredWorkspaceSnapshotEntry,
+  'id' | 'workspaceId' | 'kind' | 'label' | 'createdAt'> & Partial<Pick<StoredWorkspaceSnapshotEntry,
+  'summary' | 'storageSource' | 'byteSize' | 'storageBacked' | 'cloudOnly'>>): SnapshotMetadataRow {
+  const { id, workspaceId, kind, label, createdAt, summary, storageSource, byteSize, storageBacked, cloudOnly } = snapshot;
+  return { id, workspaceId, kind, label, createdAt, summary, storageSource, byteSize, storageBacked, cloudOnly,
+    ...(cloudOnly ? { mediaHashes: [] } : {}) };
+}
+
+export async function cacheSnapshotMetadata(row: SnapshotMetadataRow, db = inkDb): Promise<void> {
+  await db.kv.put({ key: snapshotMetaKey(row.id), value: row });
+}
+
+export function extractSnapshotMediaHashes(payload: WorkspaceSnapshotPayload): string[] {
+  const hashes = new Set<string>();
+  for (const groups of [payload.clipsByTarget, payload.imagesByTarget]) {
+    for (const items of Object.values(groups)) {
+      for (const { imageBlobHash } of items) if (imageBlobHash) hashes.add(imageBlobHash);
+    }
+  }
+  return [...hashes].sort();
+}
+
+export async function readSnapshotMetadata(ids: readonly string[], db = inkDb, includeMedia = false): Promise<SnapshotMetadataRow[]> {
+  if (!ids.length) return [];
+  const cached = await db.kv.bulkGet(ids.map(snapshotMetaKey));
+  const rows: SnapshotMetadataRow[] = [];
+  for (const [index, id] of ids.entries()) {
+    const metadata = cached[index]?.value as SnapshotMetadataRow | undefined;
+    if (metadata?.id === id && (!includeMedia || metadata.mediaHashes !== undefined)) {
+      rows.push(metadata);
+      continue;
+    }
+    // Legacy payloads can be hundreds of MB. Backfill one row at a time.
+    const stored = await db.workspaceSnapshots.get(id);
+    if (!stored) continue;
+    const row = snapshotMetadata(stored);
+    if (!stored.cloudOnly) row.mediaHashes = extractSnapshotMediaHashes((await decodeStoredWorkspaceSnapshot(stored)).payload);
+    row.contentHash = metadata?.contentHash;
+    await cacheSnapshotMetadata(row, db);
+    rows.push(row);
+  }
+  return rows;
+}
+
+export async function encodeStoredWorkspaceSnapshot(snapshot: WorkspaceSnapshot, json: string): Promise<StoredWorkspaceSnapshotEntry> {
+  if (json.length < gzipMinSize || typeof CompressionStream !== 'function' || typeof DecompressionStream !== 'function') return snapshot;
+  const compress = async () => {
+    const stream = new Response(json).body!.pipeThrough(new CompressionStream('gzip'));
+    return new Uint8Array(await new Response(stream).arrayBuffer());
+  };
+  try {
+    const payloadGzip = await (Dexie.currentTransaction ? Dexie.waitFor(compress()) : compress());
+    if (payloadGzip.byteLength < json.length) {
+      const { payload: _, ...metadata } = snapshot;
+      return { ...metadata, payloadGzip };
+    }
+  } catch {
+    // Some runtimes expose the streams without supporting gzip.
+  }
+  return snapshot;
+}
+
+export async function decodeStoredWorkspaceSnapshot(snapshot: Exclude<StoredWorkspaceSnapshotEntry, { cloudOnly: true }>): Promise<WorkspaceSnapshot> {
+  if ('payload' in snapshot) return snapshot;
+  const { payloadGzip, ...metadata } = snapshot;
+  const decompress = async () => {
+    if (typeof DecompressionStream === 'function') {
+      try {
+        const body = new Response(payloadGzip).body!.pipeThrough(new DecompressionStream('gzip'));
+        return await new Response(body).text();
+      } catch {
+        // The same database can be used by a runtime without native gzip support.
+      }
+    }
+    const { ungzip } = await import('pako');
+    return new TextDecoder().decode(ungzip(payloadGzip));
+  };
+  const json = await (Dexie.currentTransaction ? Dexie.waitFor(decompress()) : decompress());
+  return { ...metadata, payload: JSON.parse(json) as WorkspaceSnapshotPayload };
+}
 
 function sha256Fallback(input: Uint8Array): string {
   const constants = [
@@ -70,6 +163,11 @@ async function sha256(value: string): Promise<string> {
     }
   }
   return sha256Fallback(bytes);
+}
+
+export function snapshotContentHash(json: string): Promise<string> {
+  const digest = sha256(json);
+  return Dexie.currentTransaction ? Dexie.waitFor(digest) : digest;
 }
 
 async function mediaHashes(items: readonly SnapshotImage[], cache: boolean): Promise<Map<string, string>> {
@@ -143,23 +241,38 @@ export async function rehydrateWorkspaceSnapshot(snapshot: WorkspaceSnapshot): P
   return { ...snapshot, payload: await rehydrateSnapshotPayload(snapshot.payload) };
 }
 
-export async function collectSnapshotMediaGarbage(): Promise<void> {
-  const keys = await inkDb.kv.where('key').startsWith(mediaPrefix).primaryKeys();
-  if (!keys.length) return;
-  const referenced = new Set<string>();
-  const snapshotIds = await inkDb.workspaceSnapshots.toCollection().primaryKeys();
-  for (const id of snapshotIds as string[]) {
-    const snapshot = await inkDb.workspaceSnapshots.get(id);
-    if (!snapshot || snapshot.cloudOnly) continue;
-    for (const groups of [snapshot.payload.clipsByTarget, snapshot.payload.imagesByTarget]) {
-      for (const items of Object.values(groups)) {
-        for (const item of items) if (item.imageBlobHash) referenced.add(item.imageBlobHash);
+export function collectSnapshotMediaGarbage(db = inkDb): Promise<void> {
+  return db.transaction('rw', [db.workspaceSnapshots, db.kv], async () => {
+    const keys = await db.kv.where('key').startsWith(mediaPrefix).primaryKeys();
+    if (!keys.length) return;
+    const snapshotIds = await db.workspaceSnapshots.toCollection().primaryKeys();
+    const referenced = new Set((await readSnapshotMetadata(snapshotIds, db, true)).flatMap(({ mediaHashes }) => mediaHashes ?? []));
+    const orphaned = keys.filter((key) => !referenced.has(key.slice(mediaPrefix.length)));
+    if (orphaned.length) await db.kv.bulkDelete(orphaned);
+  });
+}
+
+const scheduledCollections = new WeakMap<InkOSDB, { running: boolean; again: boolean }>();
+
+export function scheduleSnapshotMediaGarbageCollection(db = inkDb): void {
+  const scheduled = scheduledCollections.get(db);
+  if (scheduled) {
+    if (scheduled.running) scheduled.again = true;
+    return;
+  }
+  const state = { running: false, again: false };
+  scheduledCollections.set(db, state);
+  setTimeout(() => {
+    deferDuringWritingFreeze(`snapshot-media-gc:${db.name}`, () => {
+      if (db !== inkDb || !db.isOpen()) {
+        scheduledCollections.delete(db);
+        return;
       }
-    }
-  }
-  const orphaned: string[] = [];
-  for (const key of keys) {
-    if (!referenced.has(key.slice(mediaPrefix.length))) orphaned.push(key);
-  }
-  if (orphaned.length) await inkDb.kv.bulkDelete(orphaned);
+      state.running = true;
+      void collectSnapshotMediaGarbage(db).catch(() => undefined).finally(() => {
+        scheduledCollections.delete(db);
+        if (state.again) scheduleSnapshotMediaGarbageCollection(db);
+      });
+    });
+  }, 100);
 }

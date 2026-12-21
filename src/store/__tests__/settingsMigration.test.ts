@@ -167,7 +167,7 @@ describe('Settings migration v6 → v7', () => {
 
     await useInkStore.getState().hydrateFromDb();
     const state = useInkStore.getState();
-    const expected = { gel: .10, fountain: .10, ballpoint: .10, pencil: .10, highlighter: .20, engineering: .15, eraser: 0, neon: .1 };
+    const expected = { gel: .28, fountain: .28, ballpoint: .28, pencil: .28, highlighter: .20, engineering: .15, eraser: 0, neon: .1 };
     const migratedSlots = brushSlots.map((brush) => ({ ...brush, smoothing: expected[brush.kind] }));
     expect(state).toMatchObject({
       settingsVersion: CURRENT_SETTINGS_VERSION,
@@ -309,7 +309,7 @@ describe('Settings migration v10 to v11', () => {
     expect(useInkStore.getState().magneticSnapEnabled).toBe(true);
     await useInkStore.getState().flushPersistence();
     expect(await inkDb.kv.get('settings')).toMatchObject({
-      value: { settingsVersion: 11, magneticSnapEnabled: true },
+      value: { settingsVersion: CURRENT_SETTINGS_VERSION, magneticSnapEnabled: true },
     });
   });
 

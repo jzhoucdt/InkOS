@@ -4,7 +4,6 @@ export const STROKE_FADE_MS = 400;
 
 export type WorkspaceSyncUiState =
   | { phase: 'EDITING' }
-  | { phase: 'READONLY_PREVIEW' }
   | { phase: 'CATCHING_UP'; previousIds: ReadonlySet<string> }
   | { phase: 'FADE_IN_NEW'; newStrokeIds: ReadonlySet<string>; startedAt: number };
 
@@ -61,8 +60,23 @@ export class WorkspaceSyncStateMachine {
     signal?.throwIfAborted();
     if (++this.pulls === 1) {
       clearTimeout(this.timer);
-      this.transition({ phase: 'READONLY_PREVIEW' });
       this.transition({ phase: 'CATCHING_UP', previousIds: this.strokeIds() });
+    }
+  }
+
+  recordLocalStroke(id: string) {
+    if (this.state.phase === 'CATCHING_UP') {
+      const previousIds = new Set(this.state.previousIds);
+      previousIds.add(id);
+      this.transition({ phase: 'CATCHING_UP', previousIds });
+    } else if (this.state.phase === 'FADE_IN_NEW' && this.state.newStrokeIds.has(id)) {
+      const newStrokeIds = new Set(this.state.newStrokeIds);
+      newStrokeIds.delete(id);
+      if (newStrokeIds.size) this.transition({ ...this.state, newStrokeIds });
+      else {
+        clearTimeout(this.timer);
+        this.transition(editing);
+      }
     }
   }
 

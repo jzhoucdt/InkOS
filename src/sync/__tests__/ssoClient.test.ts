@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { inkDb } from '../../db/inkDb';
 import { enterWritingFreeze, exitWritingFreeze, resetWritingFreezeForTest } from '../../runtime/writingFreeze';
 import { useInkStore } from '../../store/useInkStore';
-import { applyVerifiedAccount, clearActiveSuiteProfile, refreshActiveSuiteProfile, useSuiteProfile } from '../ssoClient';
+import { applyVerifiedAccount, clearActiveSuiteProfile, fetchLifeosIdConfig, refreshActiveSuiteProfile, useSuiteProfile } from '../ssoClient';
 
 const config = { enabled: true, apps: [], sso: { endpoint: '/', profilePath: '/me', themeSyncEnabled: false } };
 const session = { authToken: 'session', accountId: 'reader', serverUrl: 'https://sync.example.com' };
@@ -34,6 +34,25 @@ afterEach(async () => {
   await useInkStore.getState().flushPersistence();
   useInkStore.setState(useInkStore.getInitialState(), true);
   await inkDb.delete();
+});
+
+describe('Cloud ID captcha config', () => {
+  it.each([
+    { captcha_enabled: true, captcha_prefix: 'prefix', captcha_scene_id: 'scene', captcha_region: 'sgp' },
+    { captcha: { enabled: true, prefix: 'prefix', scene_id: 'scene', region: 'sgp' } },
+  ])('normalizes published captcha settings from %o', async (value) => {
+    request.mockResolvedValueOnce(Response.json({ data: value }));
+    await expect(fetchLifeosIdConfig(session.serverUrl)).resolves.toMatchObject({
+      captcha_enabled: true, captcha_prefix: 'prefix', captcha_scene_id: 'scene', captcha_region: 'sgp',
+    });
+    expect(request).toHaveBeenCalledOnce();
+  });
+
+  it('defaults to captcha disabled when both config endpoints are absent in standalone mode', async () => {
+    request.mockImplementation(async () => new Response(null, { status: 404 }));
+    await expect(fetchLifeosIdConfig(session.serverUrl)).resolves.toMatchObject({ captcha_enabled: false });
+    expect(request.mock.calls.map(([url]) => new URL(String(url)).pathname)).toEqual(['/api/id/config', '/api/auth/captcha-config']);
+  });
 });
 
 describe('suite avatar refresh', () => {
@@ -131,6 +150,14 @@ describe('suite avatar refresh', () => {
     mount();
     window.dispatchEvent(new Event('focus'));
     document.dispatchEvent(new Event('visibilitychange'));
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it('does not refresh a suite profile without a configured endpoint', async () => {
+    const unconfigured = { ...config, sso: { ...config.sso, endpoint: '  ' } };
+    await refreshActiveSuiteProfile(unconfigured, session.authToken);
+    renderHook(() => useSuiteProfile(unconfigured, session.authToken));
+    window.dispatchEvent(new Event('focus'));
     expect(request).not.toHaveBeenCalled();
   });
 

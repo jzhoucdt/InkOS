@@ -135,7 +135,7 @@ describe('Wave 6 independent windows', () => {
         await import('../../canvas/InkCanvas');
         root.render(<App />);
       });
-      expect(mount.querySelector('.ink-popout-header')?.textContent).toContain('InkOS');
+      expect(mount.querySelector('.ink-popout-header')?.textContent).toContain('素幅');
       expect(mount.querySelector('.ink-popout-tab-title')?.textContent).toBe('全局画布');
       expect(mount.querySelector('.ink-popout-pane .ink-canvas')).not.toBeNull();
       expect(mount.querySelector('[role="tablist"]')).toBeNull();

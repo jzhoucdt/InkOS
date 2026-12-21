@@ -5,7 +5,9 @@ import type {
 import { randomUuid } from '../utils/randomUuid';
 import { sha256Bytes } from '../utils/folderDropImport';
 import { stripSyncOperationLegacyPayload } from './legacySyncPayload';
+import { decodeStrokeFromWire, encodeStrokeForWire } from './strokeCompactCodec';
 import { getAbortReason, REQUEST_TIMEOUT_MS, UPLOAD_TIMEOUT_MESSAGE, withRequestTimeout } from './requestTimeout';
+import { emitCloudQuotaNotice, type CloudQuotaDetails } from './cloudQuotaNotice';
 
 export const SYNC_IDLE_TIMEOUT_MS = 45_000;
 /** 快照上传是整包 JSON（大文档可达数十 MB 原始体积），15s 默认超时必然误杀。 */
@@ -22,6 +24,7 @@ export interface ShareAuthHeaders {
 
 export interface SyncConfig {
   serverUrl: string;
+  trustedServerUrl?: string;
   authToken?: string;
   accountId?: string;
   snapshotIntervalMinutes?: number;
@@ -62,14 +65,109 @@ export class SyncAbortError extends Error {
 export class SyncHttpError extends Error {
   constructor(readonly status: number, readonly detail?: string, readonly validationIssues?: unknown[],
     readonly conflict?: { code: string; opId?: string; collection?: string }, readonly clientRequestId?: string,
-    readonly window?: SyncCursorWindow) {
+    readonly window?: SyncCursorWindow, readonly code?: string, readonly actionUrl?: string,
+    readonly actionLabel?: string, readonly retryAfterMs?: number) {
     super(`同步请求失败 ${status}${detail ? ` (${detail})` : ''}`);
     this.name = 'SyncHttpError';
   }
 }
 
+type AuthenticatedSyncErrorListener = (error: SyncHttpError, config: SyncConfig) => void;
+const authenticatedSyncErrorListeners = new Set<AuthenticatedSyncErrorListener>();
+
+export function subscribeAuthenticatedSyncError(listener: AuthenticatedSyncErrorListener): () => void {
+  authenticatedSyncErrorListeners.add(listener);
+  return () => { authenticatedSyncErrorListeners.delete(listener); };
+}
+
 export function isMissingSyncEndpoint(error: unknown): boolean {
   return error instanceof SyncHttpError && [404, 405, 501].includes(error.status);
+}
+
+export class CloudQuotaError extends SyncHttpError implements CloudQuotaDetails {
+  readonly code: CloudQuotaDetails['code'];
+  readonly used_bytes?: number;
+  readonly quota_bytes?: number;
+  readonly incoming_bytes?: number;
+  readonly max_file_bytes?: number;
+  readonly file_bytes?: number;
+  constructor(details: CloudQuotaDetails, retryAfterMs?: number) {
+    super(413, details.detail ?? details.code, undefined, undefined, undefined, undefined,
+      details.code, details.actionUrl, details.actionLabel, retryAfterMs);
+    this.name = 'CloudQuotaError';
+    this.code = details.code;
+    Object.assign(this, details);
+  }
+}
+
+export function isCloudQuotaError(error: unknown): error is CloudQuotaError {
+  return error instanceof CloudQuotaError;
+}
+
+export interface AccountPreferences {
+  inkos_startup_behavior?: 'restore_last' | 'always_bookshelf';
+  inkos_default_sync_mode?: 'cloud' | 'local';
+}
+
+export interface StorageWorkspaceItem {
+  workspace_id: string;
+  title: string;
+  bytes: number;
+  blob_count: number;
+  trashed_at: number | null;
+  expires_at: number | null;
+}
+
+export interface StorageSummary {
+  quota_bytes: number | null;
+  unlimited: boolean;
+  used_bytes: number;
+  inkos_used_bytes: number;
+  dailyos_used_bytes: number;
+  trash_bytes: number;
+  max_file_bytes: number;
+  workspaces: StorageWorkspaceItem[];
+}
+
+export interface SharedWorkspaceItem {
+  workspace_id: string;
+  title: string;
+  owner_user_id?: string;
+  owner_name?: string;
+  owner_avatar_url?: string;
+  role?: 'viewer' | 'editor' | 'admin' | 'owner';
+  link_access?: 'off' | 'invited_only' | 'auth_view' | 'auth_edit' | 'public_view';
+  allow_fork_export?: boolean;
+  protect_owner_layer?: boolean;
+  updated_at?: number;
+  token?: string;
+  share_token?: string | null;
+}
+
+export interface DetachedPrivateDraft {
+  id: string;
+  workspace_id: string;
+  workspace_title: string;
+  detached_reason: string;
+  created_at: number;
+  expires_at: number;
+  layer_count: number;
+  stroke_count: number;
+}
+
+export interface ForkWorkspaceOptions {
+  title?: string;
+  share_token?: string;
+  share_session?: string;
+  password?: string;
+}
+
+export interface ForkWorkspaceResult {
+  workspace_id: string;
+  title: string;
+  source_workspace_id: string;
+  copied_blob_count: number;
+  charged_bytes: number;
 }
 
 /** 409 游标间隙：本地游标过期或超前，必须走快照/全量重放，不得静默跳过。 */
@@ -171,6 +269,31 @@ export interface PhoneAuthConfig {
     region?: string;
     [key: string]: unknown;
   };
+}
+
+/** Public capabilities advertised by a standalone InkOS server. */
+export interface StandaloneAuthConfig {
+  auth_mode: string;
+  require_auth: boolean;
+  signup_mode: 'open' | 'closed' | string;
+  needs_setup: boolean;
+  oidc_enabled: boolean;
+  server_version: string;
+  api_version: string;
+  canonical_origin?: string;
+}
+
+export interface McpTokenSummary {
+  tokenHash: string;
+  scope: string;
+  workspaceId: string | null;
+  issuedAt: number;
+  expiresAt: number | null;
+  aclCacheTtl: number;
+}
+
+export interface McpCreatedToken extends McpTokenSummary {
+  token: string;
 }
 
 interface PhoneAuthDevice {
@@ -306,6 +429,23 @@ function validateWorkspaceResponse(envelope: WorkspaceBootstrapResponse, workspa
   if (![bundle.strokes, bundle.notes, bundle.clips, bundle.images, bundle.spatialLinks].every(Array.isArray)
     || (bundle.docRefs !== undefined && !Array.isArray(bundle.docRefs))
     || (bundle.pageFrames !== undefined && !Array.isArray(bundle.pageFrames))) throw new Error(incomplete);
+  bundle.strokes = bundle.strokes.map((stroke) => decodeStrokeFromWire(stroke as unknown as Record<string, unknown>));
+}
+
+function decodeRemoteOperation(operation: RemoteOperation): RemoteOperation {
+  if (operation.collection === 'strokes' && operation.action === 'put' && operation.value &&
+      typeof operation.value === 'object' && !Array.isArray(operation.value)) {
+    return { ...operation, value: decodeStrokeFromWire(operation.value as Record<string, unknown>) };
+  }
+  return operation;
+}
+
+function decodeWorkspaceStreamEvent(event: WorkspaceStreamEvent): WorkspaceStreamEvent {
+  if (event.type === 'ops') return { ...event, operations: event.operations.map(decodeRemoteOperation) };
+  if (event.type === 'batch' && event.collection === 'strokes') {
+    return { ...event, items: event.items.map((stroke) => decodeStrokeFromWire(stroke as unknown as Record<string, unknown>)) };
+  }
+  return event;
 }
 
 export interface SyncOperation {
@@ -313,11 +453,12 @@ export interface SyncOperation {
   documentId: string;
   collection: SyncCollection;
   entityId: string;
-  action: 'put' | 'delete';
+  action: 'put' | 'delete' | 'patch';
   value?: unknown;
   timestamp: number;
   deviceId?: string;
   authorUserId?: string;
+  authorName?: string;
   via?: 'gui' | 'mcp' | 'api';
   batchId?: string;
   baseVersion?: number;
@@ -369,9 +510,36 @@ export function createSyncOperation(
 ): SyncOperation {
   lastOperationOrder = Math.max(lastOperationOrder + 1, Date.now());
   const opId = `${String(lastOperationOrder).padStart(16, '0')}-${randomUuid()}`;
+  const wireValue = collection === 'strokes' && value && typeof value === 'object' && 'points' in value
+    ? encodeStrokeForWire(value as Stroke)
+    : value;
   return value === undefined
     ? { opId, documentId, collection, entityId, timestamp, action: 'delete' }
-    : stripSyncOperationLegacyPayload({ opId, documentId, collection, entityId, timestamp, action: 'put', value });
+    : stripSyncOperationLegacyPayload({ opId, documentId, collection, entityId, timestamp, action: 'put', value: wireValue });
+}
+
+export function createSyncPatchOperation(
+  collection: SyncCollection, documentId: string, entityId: string, value: unknown, timestamp = Date.now(),
+): SyncOperation {
+  const operation = createSyncOperation(collection, documentId, entityId, undefined, timestamp);
+  return stripSyncOperationLegacyPayload({ ...operation, opId: randomUuid(), action: 'patch', value });
+}
+
+/** Coalesces adjacent writes without allowing an OCR patch to erase an unsent stroke put. */
+export function coalesceSyncOperation(previous: SyncOperation | undefined, next: SyncOperation): SyncOperation {
+  if (!previous || previous.collection !== next.collection || previous.entityId !== next.entityId ||
+      previous.documentId !== next.documentId || next.action === 'delete' || previous.action === 'delete') return next;
+  if (previous.action === 'put' && next.action === 'patch' && isOperationRecord(previous.value) && isOperationRecord(next.value)) {
+    return { ...next, action: 'put', value: { ...previous.value, ...next.value } };
+  }
+  if (previous.action === 'patch' && next.action === 'patch' && isOperationRecord(previous.value) && isOperationRecord(next.value)) {
+    return { ...next, value: { ...previous.value, ...next.value } };
+  }
+  return next;
+}
+
+function isOperationRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 export function documentIdForTarget(targetId: CanvasTargetId): string {
@@ -381,6 +549,22 @@ export function documentIdForTarget(targetId: CanvasTargetId): string {
   return prefix.endsWith('-page')
     ? targetId.slice(separator + 1, targetId.lastIndexOf(':'))
     : targetId.slice(separator + 1);
+}
+
+export function isSameTrustedOrigin(targetServerUrl: string, trustedServerUrl?: string): boolean {
+  const base = globalThis.location?.origin ?? 'http://localhost';
+  const parse = (value: string) => new URL(value, /^[a-z][a-z\d+.-]*:/i.test(value.trim()) ? undefined : base);
+  try {
+    if (targetServerUrl.includes('\\') || trustedServerUrl?.includes('\\')) return false;
+    const target = parse(targetServerUrl);
+    const trusted = parse(trustedServerUrl || base);
+    return (target.protocol === 'http:' || target.protocol === 'https:') &&
+      (trusted.protocol === 'http:' || trusted.protocol === 'https:') &&
+      !target.username && !target.password && !trusted.username && !trusted.password &&
+      target.origin === trusted.origin;
+  } catch {
+    return false;
+  }
 }
 
 export function normalizeSyncUrl(serverUrl: string): string {
@@ -429,15 +613,56 @@ export async function encodeSnapshotBody(
   return { body: text, headers, compressed: false, bytes: text.length };
 }
 
-export function createSyncClient(config: SyncConfig) {
-  const base = normalizeSyncUrl(config.serverUrl);  const token = config.authToken?.trim();
+let authenticatedRequests = new AbortController();
+const syncRequestHeaders = new WeakSet<Headers>();
+
+export function isObservedSyncRequest(headers?: HeadersInit): boolean {
+  return headers instanceof Headers && syncRequestHeaders.has(headers);
+}
+let activeSyncAccount: (() => { serverUrl: string; authToken: string }) | undefined;
+
+export function setActiveSyncAccountResolver(resolve: () => { serverUrl: string; authToken: string }): () => void {
+  activeSyncAccount = resolve;
+  return () => { if (activeSyncAccount === resolve) activeSyncAccount = undefined; };
+}
+
+export function abortAuthenticatedSyncRequests(): void {
+  const previous = authenticatedRequests;
+  authenticatedRequests = new AbortController();
+  previous.abort(new DOMException('账号会话已结束', 'AbortError'));
+}
+
+export function createSyncClient(config: SyncConfig, { notifyQuota = true, reportAuthErrors = true } = {}) {
+  const base = normalizeSyncUrl(config.serverUrl);
+  // Normal sync calls already use the configured server. A caller with a separate
+  // request target (for example a share URL) supplies the account's trusted server.
+  const active = config.authToken?.trim() ? activeSyncAccount?.() : undefined;
+  const activeOrigin = active && active.authToken.trim() === config.authToken?.trim()
+    ? active.serverUrl.trim() || globalThis.location?.origin || 'http://localhost' : undefined;
+  const trusted = isSameTrustedOrigin(base, config.trustedServerUrl ?? config.serverUrl) &&
+    (activeOrigin === undefined || isSameTrustedOrigin(base, activeOrigin));
+  const token = trusted && !config.shareHeaders ? config.authToken?.trim() : undefined;
+  const accountSignal = token ? authenticatedRequests.signal : undefined;
+  const requestConfig = { ...config, authToken: token };
   const shareHeaders = config.shareHeaders;
   const sharePath = shareHeaders ? `/api/share/${encodeURIComponent(shareHeaders['X-InkOS-Share-Token'])}/blobs` : null;
   const fallbackBlobs = new Set<string>();
   const idleTimeoutMs = config.idleTimeoutMs ?? SYNC_IDLE_TIMEOUT_MS;
 
+  function reportAuthenticatedError(error: SyncHttpError) {
+    if (reportAuthErrors) for (const listener of authenticatedSyncErrorListeners) listener(error, requestConfig);
+  }
+
+  function sessionSignal(signal?: AbortSignal | null) {
+    return accountSignal && signal ? AbortSignal.any([accountSignal, signal]) : accountSignal ?? signal ?? undefined;
+  }
+
   async function request(path: string, init?: RequestInit, sharedBlob = false): Promise<Response> {
+    const signal = sessionSignal(init?.signal);
+    signal?.throwIfAborted();
     const headers = new Headers(init?.headers);
+    headers.delete('Authorization');
+    if (/^(POST|PUT|PATCH|DELETE)$/i.test(init?.method ?? '')) headers.set('X-Requested-With', 'InkOS');
     if (path.startsWith('/api/sync/') && !headers.has('X-Client-Request-Id')) {
       headers.set('X-Client-Request-Id', randomUuid());
     }
@@ -446,13 +671,21 @@ export function createSyncClient(config: SyncConfig) {
       const session = shareHeaders['X-InkOS-Share-Session'];
       if (session) headers.set('X-InkOS-Share-Session', session);
     } else if (token) headers.set('Authorization', `Bearer ${token}`);
+    syncRequestHeaders.add(headers);
     const response = await fetch(`${base}${path}`, {
-      ...init, headers, credentials: 'omit', redirect: 'error', cache: 'no-store',
+      ...init, signal, headers, credentials: trusted && !shareHeaders ? init?.credentials ?? 'omit' : 'omit',
+      redirect: 'error', cache: 'no-store',
       ...(sharedBlob ? { referrerPolicy: 'no-referrer' } : {}),
     });
+    signal?.throwIfAborted();
     if (!response.ok) {
       const body: unknown = await response.json().catch(() => undefined);
-      throw responseError(response.status, body, headers.get('X-Client-Request-Id') ?? undefined);
+      const error = responseError(response.status, body, headers.get('X-Client-Request-Id') ?? undefined, notifyQuota,
+        response.headers.get('X-InkOS-Error-Code') ?? undefined, response.headers.get('Retry-After'));
+      if (headers.has('Authorization') && !response.redirected && isSameTrustedOrigin(response.url || base, base)) {
+        reportAuthenticatedError(error);
+      }
+      throw error;
     }
     return response;
   }
@@ -558,6 +791,13 @@ export function createSyncClient(config: SyncConfig) {
     });
   }
 
+  async function jsonWithCredentials<Result>(path: string, method: string, body?: unknown, signal?: AbortSignal): Promise<Result> {
+    const headers = new Headers(body === undefined ? undefined : { 'Content-Type': 'application/json' });
+    const response = await request(path, { method, signal, headers, credentials: 'include',
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+    return response.json() as Promise<Result>;
+  }
+
   async function headBlob(sha256: string, signal?: AbortSignal): Promise<BlobHead> {
     const missing = { exists: false, contentLength: null, acceptRanges: false };
     try {
@@ -591,12 +831,15 @@ export function createSyncClient(config: SyncConfig) {
   }
 
   async function fetchSigned(url: string, init: RequestInit): Promise<Response> {
+    const signal = sessionSignal(init.signal);
+    signal?.throwIfAborted();
     const response = await fetch(url, {
-      ...init, credentials: 'omit', redirect: 'error', cache: 'no-store', referrerPolicy: 'no-referrer',
+      ...init, signal, credentials: 'omit', redirect: 'error', cache: 'no-store', referrerPolicy: 'no-referrer',
     });
+    signal?.throwIfAborted();
     if (!response.ok) {
-      void response.body?.cancel().catch(() => undefined);
-      throw new SyncHttpError(response.status);
+      const body: unknown = await response.json().catch(() => undefined);
+      throw responseError(response.status, body, undefined, notifyQuota, undefined, response.headers.get('Retry-After'));
     }
     return response;
   }
@@ -669,19 +912,21 @@ export function createSyncClient(config: SyncConfig) {
     };
   }
 
-  async function putSignedBlob(plan: SignedPut, body: Blob, contentMd5: string, signal?: AbortSignal) {
+  async function putSignedBlob(plan: SignedPut, body: Blob, contentMd5?: string, signal?: AbortSignal) {
     const headers = new Headers(plan.required_headers);
     // Browsers derive this signed header from the Blob and forbid setting it explicitly.
     headers.delete('Content-Length');
-    headers.set('Content-MD5', contentMd5);
+    if (contentMd5 && headers.has('Content-MD5')) headers.set('Content-MD5', contentMd5);
     return fetchSigned(plan.url, { method: 'PUT', headers, body, signal });
   }
 
   async function putBlobBytes(path: string, blob: Blob, onProgress?: (loaded: number, total: number) => void,
     signal?: AbortSignal): Promise<Response> {
+    signal = sessionSignal(signal);
     if (signal?.aborted) throw getAbortReason(signal, '上传已取消');
     const contentType = 'application/octet-stream';
-    if (typeof XMLHttpRequest !== 'function' || ('mock' in globalThis.fetch && !('mock' in XMLHttpRequest))) {
+    if (!trusted || shareHeaders || typeof XMLHttpRequest !== 'function' ||
+        ('mock' in globalThis.fetch && !('mock' in XMLHttpRequest))) {
       const response = await request(path, { method: 'PUT', headers: { 'Content-Type': contentType }, body: blob, signal })
         .catch((error: unknown) => { throw signal?.aborted ? getAbortReason(signal, '上传已取消') : error; });
       onProgress?.(blob.size, blob.size);
@@ -692,8 +937,10 @@ export function createSyncClient(config: SyncConfig) {
       const abort = () => xhr.abort();
       const cleanup = () => signal?.removeEventListener('abort', abort);
       const fail = (error: unknown) => { cleanup(); reject(error); };
-      xhr.open('PUT', `${base}${path}`);
+      const requestUrl = `${base}${path}`;
+      xhr.open('PUT', requestUrl);
       xhr.setRequestHeader('Content-Type', contentType);
+      xhr.setRequestHeader('X-Requested-With', 'InkOS');
       if (token) xhr.setRequestHeader('Authorization', `Bearer ${token}`);
       xhr.upload.onprogress = ({ loaded }) => onProgress?.(loaded, blob.size);
       xhr.onerror = () => fail(new TypeError('Blob upload network error'));
@@ -705,7 +952,10 @@ export function createSyncClient(config: SyncConfig) {
           if (xhr.status < 200 || xhr.status >= 300) {
             let body: unknown;
             try { body = JSON.parse(xhr.responseText); } catch { /* The response may have no JSON body. */ }
-            throw responseError(xhr.status, body);
+            const error = responseError(xhr.status, body, undefined, notifyQuota,
+              xhr.getResponseHeader('X-InkOS-Error-Code') ?? undefined, xhr.getResponseHeader('Retry-After'));
+            if (token && xhr.responseURL === requestUrl) reportAuthenticatedError(error);
+            throw error;
           }
           onProgress?.(blob.size, blob.size);
           const body = [204, 205].includes(xhr.status) ? null : xhr.responseText;
@@ -727,16 +977,16 @@ export function createSyncClient(config: SyncConfig) {
 
   async function downloadBlob(
     sha256: string, onProgress?: (progress: BlobDownloadProgress) => void,
-    options?: { signal?: AbortSignal; priority?: RequestPriority },
+    { purpose = 'export', ...options }: { signal?: AbortSignal; priority?: RequestPriority; purpose?: BlobDownloadPurpose } = {},
   ): Promise<Blob> {
-    const signed = await getBlobUrl(sha256, 'export', options?.signal);
+    const signed = await getBlobUrl(sha256, purpose, options.signal);
     if (signed) {
       try {
-        const response = await fetchSigned(signed.url, options ?? {});
+        const response = await fetchSigned(signed.url, options);
         const result = await readBlob(response, onProgress);
         if (result.size === signed.size) return result;
       } catch {
-        options?.signal?.throwIfAborted();
+        options.signal?.throwIfAborted();
       }
     }
     return readBlob(await requestBlob(sha256, options), onProgress);
@@ -774,10 +1024,58 @@ export function createSyncClient(config: SyncConfig) {
   }
 
   return {
+    getPreferences: async (): Promise<AccountPreferences> => {
+      try { return await json<AccountPreferences>('/api/preferences'); }
+      catch (error) {
+        if (!(error instanceof SyncHttpError) || error.status !== 404) throw error;
+        const me = await json<{ preferences?: AccountPreferences }>('/api/id/me');
+        return me.preferences ?? {};
+      }
+    },
+    patchPreferences: async (patch: AccountPreferences): Promise<unknown> => {
+      try { return await json('/api/preferences', 'PATCH', patch); }
+      catch (error) {
+        if (!(error instanceof SyncHttpError) || error.status !== 404) throw error;
+        return json('/api/id/me', 'PATCH', { preferences: patch });
+      }
+    },
+    getStorageSummary: () => json<StorageSummary>('/api/storage/summary'),
+    evictWorkspaceFromCloud: (workspaceId: string) => json<{ evicted: boolean; freed_bytes: number; inkos_used_bytes: number }>(
+      `/api/workspaces/${encodeURIComponent(workspaceId)}/evict-cloud`, 'POST'),
+    purgeTrash: (payload: { workspace_ids?: string[]; all?: boolean }) =>
+      json<{ purged_workspace_ids?: string[] }>('/api/trash/purge', 'POST', payload),
+    listSharedWithMe: async (): Promise<SharedWorkspaceItem[]> => {
+      try {
+        const result = await json<SharedWorkspaceItem[] | { workspaces: SharedWorkspaceItem[] }>('/api/workspaces/shared-with-me');
+        const workspaces = Array.isArray(result) ? result : result.workspaces ?? [];
+        return workspaces.map((item) => ({ ...item, token: item.token ?? item.share_token ?? undefined }));
+      } catch (error) {
+        if (error instanceof TypeError || error instanceof SyncHttpError && [401, 403, 404].includes(error.status)) return [];
+        throw error;
+      }
+    },
+    forkWorkspace: (workspaceId: string, options: ForkWorkspaceOptions = {}) => jsonWithCredentials<ForkWorkspaceResult>(
+      `/api/workspaces/${encodeURIComponent(workspaceId)}/fork`, 'POST', options,
+    ),
+    listDetachedPrivateDrafts: async (signal?: AbortSignal) => {
+      const result = await jsonWithCredentials<{ drafts: DetachedPrivateDraft[] }>('/api/private-drafts/detached', 'GET', undefined, signal);
+      return result.drafts ?? [];
+    },
+    exportDetachedPrivateDraft: (draftId: string) => jsonWithCredentials<Record<string, unknown>>(
+      `/api/private-drafts/detached/${encodeURIComponent(draftId)}/export`, 'POST', { format: 'json' },
+    ),
     loginPassword: (username: string, password: string) =>
       json<AuthSession>('/api/auth/login', 'POST', { username, password }),
     registerPassword: (username: string, password: string) =>
       json<AuthSession>('/api/auth/register', 'POST', { username, password }),
+    getAuthConfig: () => json<StandaloneAuthConfig>('/api/auth/config'),
+    changePassword: (currentPassword: string, newPassword: string) =>
+      json<{ ok: boolean }>('/api/auth/change-password', 'POST', { currentPassword, newPassword }),
+    listMcpTokens: () => json<{ tokens: McpTokenSummary[] }>('/api/mcp/tokens'),
+    createMcpToken: (input: { scope: string; workspaceId?: string; expiresAt?: number }) =>
+      json<McpCreatedToken>('/api/mcp/tokens', 'POST', input),
+    revokeMcpToken: (tokenHash: string) =>
+      json<{ revoked: boolean }>(`/api/mcp/tokens/${encodeURIComponent(tokenHash)}`, 'DELETE'),
     getMe: () => json<{ accountId: string; username: string }>('/api/auth/me'),
     logout: () => json<{ ok: boolean }>('/api/auth/logout', 'POST'),
     getPhoneAuthConfig: (basePath: string) => json<PhoneAuthConfig>(phoneAuthPath(basePath, 'config')),
@@ -810,6 +1108,7 @@ export function createSyncClient(config: SyncConfig) {
     createBlobRangeReader,
     presignBlobUpload: (sha256: string, body: {
       size: number; content_type: string; content_md5?: string; multipart_threshold: number;
+      supports_unsigned_multipart?: boolean;
     }, signal?: AbortSignal) =>
       json<BlobUploadPlan>(`/api/blobs/${encodeURIComponent(sha256)}/presign-upload`, 'POST', body, signal),
     putSignedBlob,
@@ -839,7 +1138,8 @@ export function createSyncClient(config: SyncConfig) {
       if (workspaceId !== undefined) params.set('workspaceId', workspaceId);
       return json<{ operations: RemoteOperation[]; cursor: number; hasMore: boolean; sessionState?: RemoteSessionState }>(
         `/api/sync/ops?${params}`, 'GET', undefined, signal, null,
-      );
+      ).then((response) => Array.isArray(response.operations)
+        ? { ...response, operations: response.operations.map(decodeRemoteOperation) } : response);
     },
     cursorWindow: (signal?: AbortSignal) =>
       json<SyncCursorWindow>('/api/sync/cursor-window', 'GET', undefined, signal, null),
@@ -915,7 +1215,7 @@ export function createSyncClient(config: SyncConfig) {
       function* parseLines(lines: string[]): Generator<WorkspaceStreamEvent> {
         for (const line of lines) {
           controller.signal.throwIfAborted();
-          if (line.trim()) yield JSON.parse(line) as WorkspaceStreamEvent;
+          if (line.trim()) yield decodeWorkspaceStreamEvent(JSON.parse(line) as WorkspaceStreamEvent);
         }
       }
       try {
@@ -986,17 +1286,32 @@ export function createSyncClient(config: SyncConfig) {
   };
 }
 
-function responseError(status: number, body: unknown, clientRequestId?: string): SyncHttpError {
+function responseError(status: number, body: unknown, clientRequestId?: string, notifyQuota = true,
+  headerCode?: string, retryAfterHeader?: string | null): SyncHttpError {
   const detail = body && typeof body === 'object' && 'detail' in body ? body.detail : undefined;
   const record = body && typeof body === 'object' ? body as Record<string, unknown> : undefined;
   const detailRecord = detail && typeof detail === 'object' ? detail as Record<string, unknown> : undefined;
+  const quota = { ...record, ...detailRecord };
+  if (status === 413 && (quota.code === 'QUOTA_EXCEEDED' || quota.code === 'FILE_TOO_LARGE')) {
+    const error = new CloudQuotaError({ ...quota, detail: typeof detail === 'string' ? detail
+      : firstString(detailRecord?.detail, detailRecord?.message, record?.detail, record?.message),
+    actionUrl: firstString(detailRecord?.action_url, detailRecord?.actionUrl, record?.action_url, record?.actionUrl),
+    actionLabel: firstString(detailRecord?.action_label, detailRecord?.actionLabel, record?.action_label, record?.actionLabel),
+    } as unknown as CloudQuotaDetails,
+    parseRetryAfter(retryAfterHeader));
+    if (notifyQuota) emitCloudQuotaNotice(error);
+    return error;
+  }
   const rawConflict = record?.conflict ?? detailRecord;
   const conflictRecord = rawConflict && typeof rawConflict === 'object' ? rawConflict as Record<string, unknown> : undefined;
   const conflict = conflictRecord ? { code: String(conflictRecord.conflictType ?? conflictRecord.code ?? record?.code ?? 'conflict'),
     opId: typeof conflictRecord.opId === 'string' ? conflictRecord.opId : undefined,
     collection: typeof conflictRecord.collection === 'string' ? conflictRecord.collection : undefined } : undefined;
-  const detailText = typeof detail === 'string' ? detail : typeof detailRecord?.message === 'string'
-    ? detailRecord.message : detailRecord?.code ? String(detailRecord.code) : undefined;
+  const detailText = firstString(typeof detail === 'string' ? detail : undefined,
+    detailRecord?.detail, detailRecord?.message, record?.detail, record?.message,
+    typeof detailRecord?.code === 'string' ? detailRecord.code : undefined);
+  const code = typeof detailRecord?.code === 'string' ? detailRecord.code
+    : typeof record?.code === 'string' ? record.code : headerCode;
   const oldest = Number(record?.oldestRetainedCursor ?? detailRecord?.oldestRetainedCursor);
   const head = Number(record?.headCursor ?? detailRecord?.headCursor);
   const windowSource = record?.oldestRetainedCursor ?? detailRecord?.oldestRetainedCursor;
@@ -1004,7 +1319,21 @@ function responseError(status: number, body: unknown, clientRequestId?: string):
     windowSource !== undefined ? { oldestRetainedCursor: oldest, headCursor: head } : undefined;
   return new SyncHttpError(status, detailText,
       Array.isArray(detail) ? detail : undefined, conflict,
-      typeof record?.clientRequestId === 'string' ? record.clientRequestId : clientRequestId, window);
+      typeof record?.clientRequestId === 'string' ? record.clientRequestId : clientRequestId, window, code,
+      firstString(detailRecord?.action_url, detailRecord?.actionUrl, record?.action_url, record?.actionUrl),
+      firstString(detailRecord?.action_label, detailRecord?.actionLabel, record?.action_label, record?.actionLabel),
+      parseRetryAfter(retryAfterHeader));
+}
+
+function firstString(...values: unknown[]): string | undefined {
+  return values.find((value): value is string => typeof value === 'string' && value.trim().length > 0);
+}
+
+export function parseRetryAfter(value: string | null | undefined, now = Date.now()): number | undefined {
+  if (!value?.trim()) return undefined;
+  if (/^\d+$/.test(value.trim())) return Number(value.trim()) * 1000;
+  const timestamp = Date.parse(value);
+  return Number.isNaN(timestamp) ? undefined : Math.max(0, timestamp - now);
 }
 
 function parseByteLength(value: string | null): number | null {

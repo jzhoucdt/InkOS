@@ -878,6 +878,26 @@ describe('handwritten math backend', () => {
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['\\lambda = \\frac{d \\sin\\theta_3}{3} = \\frac{6 \\times 10^{-6} \\times 0.3}{3}', '6e-7'],
+    ['\\lambda = \\frac{d \\sin\\theta_3}{3} = \\frac{6 \\times 10^{-6} \\times 0.3}{3} =', '6e-7'],
+    ['λ = (6 * 10^-6 * 0.3) / 3', '6e-7'],
+  ])('evaluates handwritten derivation %s locally', async (input, resultText) => {
+    await expect(evaluateHandwrittenMath(input, { allowBackend: false })).resolves.toMatchObject({
+      resultText, exactText: resultText,
+    });
+  });
+
+  it('preserves the complete handwritten derivation in the backend evaluation request', async () => {
+    useProxy();
+    const input = '\\lambda = \\frac{d \\sin\\theta_3}{3} = \\frac{6 \\times 10^{-6} \\times 0.3}{3}';
+    const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ exact: '3/5000000', numeric: '6e-7' }));
+    await expect(evaluateHandwrittenMath(input, { fetchImpl })).resolves.toMatchObject({
+      exactText: '3/5000000', decimalText: '6e-7',
+    });
+    expect(fetchImpl).toHaveBeenCalledWith(proxy, expect.objectContaining({ body: JSON.stringify({ latex: input }) }));
+  });
+
   it('returns the local approximation or null when the backend is unreachable', async () => {
     useProxy();
     const fetchImpl = vi.fn<typeof fetch>().mockRejectedValue(new TypeError('Unavailable'));

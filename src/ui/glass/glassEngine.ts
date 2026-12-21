@@ -56,42 +56,79 @@ export interface RefractBucket {
   id: string; width: number; height: number; radius: number; bevel: number; bend: number; blur: number; zoom: number; ringInner?: number;
 }
 export const REFRACT_BUCKETS: RefractBucket[] = [
-  { id: 'lg-refract-lens', width: 96, height: 36, radius: 18, bevel: 12, bend: 10, blur: 0.3, zoom: 1.04 },
-  { id: 'lg-refract-droplet', width: 64, height: 42, radius: 21, bevel: 16, bend: 15, blur: 0.2, zoom: 1.08 },
-  { id: 'lg-refract-pill-sm', width: 160, height: 40, radius: 20, bevel: 12, bend: 8, blur: 0.9, zoom: 1 },
-  { id: 'lg-refract-pill-lg', width: 320, height: 42, radius: 21, bevel: 13, bend: 9, blur: 1, zoom: 1 },
-  { id: 'lg-refract-orb', width: 64, height: 64, radius: 32, bevel: 20, bend: 12, blur: 0.4, zoom: 1.04 },
-  { id: 'lg-refract-compass', width: 264, height: 264, radius: 132, bevel: 34, bend: 16, blur: 0.25, zoom: 1, ringInner: 0 },
-  { id: 'lg-refract-sidebar', width: 248, height: 520, radius: 22, bevel: 20, bend: 10, blur: 1.2, zoom: 1 },
-  { id: 'lg-refract-card', width: 280, height: 150, radius: 22, bevel: 18, bend: 9, blur: 1.2, zoom: 1 },
+  { id: 'lg-refract-lens', width: 32, height: 12, radius: 6, bevel: 4, bend: 3.33, blur: 0.3, zoom: 1.04 },
+  { id: 'lg-refract-droplet', width: 24, height: 16, radius: 8, bevel: 6.1, bend: 5.63, blur: 0.2, zoom: 1.08 },
+  { id: 'lg-refract-pill-sm', width: 48, height: 16, radius: 8, bevel: 3.6, bend: 2.4, blur: 0.9, zoom: 1 },
+  { id: 'lg-refract-pill-lg', width: 80, height: 16, radius: 8, bevel: 3.25, bend: 2.25, blur: 1, zoom: 1 },
+  { id: 'lg-refract-orb', width: 24, height: 24, radius: 12, bevel: 7.5, bend: 4.5, blur: 0.4, zoom: 1.04 },
+  { id: 'lg-refract-compass', width: 72, height: 72, radius: 36, bevel: 9.27, bend: 4.36, blur: 0.25, zoom: 1, ringInner: 0 },
+  { id: 'lg-refract-sidebar', width: 64, height: 128, radius: 5.69, bevel: 5.16, bend: 2.58, blur: 1.2, zoom: 1 },
+  { id: 'lg-refract-card', width: 72, height: 40, radius: 5.66, bevel: 4.63, bend: 2.31, blur: 1.2, zoom: 1 },
 ];
+
+const originalBucketSizes: Record<string, { width: number; height: number }> = {
+  'lg-refract-lens': { width: 96, height: 36 },
+  'lg-refract-droplet': { width: 64, height: 42 },
+  'lg-refract-pill-sm': { width: 160, height: 40 },
+  'lg-refract-pill-lg': { width: 320, height: 42 },
+  'lg-refract-orb': { width: 64, height: 64 },
+  'lg-refract-compass': { width: 264, height: 264 },
+  'lg-refract-sidebar': { width: 248, height: 520 },
+  'lg-refract-card': { width: 280, height: 150 },
+};
+const originalBucketScales: Record<string, number> = {
+  'lg-refract-lens': 14.08,
+  'lg-refract-droplet': 22.05,
+  'lg-refract-pill-sm': 8.39,
+  'lg-refract-pill-lg': 9.75,
+  'lg-refract-orb': 17.47,
+  'lg-refract-compass': 22.83,
+  'lg-refract-sidebar': 12.52,
+  'lg-refract-card': 10.92,
+};
 
 export interface DisplacementField { width: number; height: number; scale: number; offsets: Float32Array; dataURL: string | null }
 export function computeGlisseDisplacementField(bucket: RefractBucket): DisplacementField {
   const width = Math.max(2, Math.round(bucket.width));
   const height = Math.max(2, Math.round(bucket.height));
-  const hx = width / 2; const hy = height / 2;
-  const radius = Math.min(bucket.radius, hx, hy);
+  const originalSize = originalBucketSizes[bucket.id];
+  const horizontalScale = originalSize ? originalSize.width / width : 1;
+  const verticalScale = originalSize ? originalSize.height / height : 1;
+  const hx = width / 2 * horizontalScale;
+  const hy = height / 2 * verticalScale;
+  const radius = Math.min(bucket.radius * horizontalScale, hx, hy);
   const offsets = new Float32Array(width * height * 2);
-  let maxDisp = 0.001;
+  let maxHorizontalDisplacement = 0.001;
+  let maxVerticalDisplacement = 0.001;
   const sdf = (px: number, py: number) => {
     const outer = sdRoundRect(px, py, hx, hy, radius);
-    return bucket.ringInner && bucket.ringInner > 0 ? Math.max(outer, bucket.ringInner - Math.hypot(px, py)) : outer;
+    return bucket.ringInner && bucket.ringInner > 0
+      ? Math.max(outer, bucket.ringInner * horizontalScale - Math.hypot(px, py))
+      : outer;
   };
   const invZoomPull = bucket.zoom > 1 ? 1 - 1 / bucket.zoom : 0;
   for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
-    const px = x + 0.5 - hx; const py = y + 0.5 - hy; const d = sdf(px, py);
+    const px = (x + 0.5 - width / 2) * horizontalScale;
+    const py = (y + 0.5 - height / 2) * verticalScale;
+    const d = sdf(px, py);
     if (d >= 0) continue;
     const gx = sdf(px + 1, py) - d; const gy = sdf(px, py + 1) - d; const glen = Math.hypot(gx, gy) || 1;
-    const t = Math.max(0, Math.min(1, -d / bucket.bevel));
-    const pull = bucket.bend * (1 - Math.sqrt(Math.max(0, (2 - t) * t)));
+    const t = Math.max(0, Math.min(1, -d / (bucket.bevel * horizontalScale)));
+    const pull = bucket.bend * horizontalScale * (1 - Math.sqrt(Math.max(0, (2 - t) * t)));
     const aa = Math.min(1, -d / 1.4);
     const ox = (-gx / glen * pull - px * invZoomPull) * aa;
     const oy = (-gy / glen * pull - py * invZoomPull) * aa;
     const i = (y * width + x) * 2; offsets[i] = ox; offsets[i + 1] = oy;
-    maxDisp = Math.max(maxDisp, Math.abs(ox), Math.abs(oy));
+    maxHorizontalDisplacement = Math.max(maxHorizontalDisplacement, Math.abs(ox));
+    maxVerticalDisplacement = Math.max(maxVerticalDisplacement, Math.abs(oy));
   }
-  const scale = Number(Math.max(maxDisp * 2, 1).toFixed(2));
+  const maxDisplacement = Math.max(maxHorizontalDisplacement, maxVerticalDisplacement);
+  const computedScale = Math.max(maxDisplacement * 2, 1);
+  const scale = originalBucketScales[bucket.id] ?? Number(computedScale.toFixed(2));
+  if (originalBucketScales[bucket.id]) {
+    const strengthCompensation = scale / computedScale;
+    for (let i = 0; i < offsets.length; i += 1) offsets[i] *= strengthCompensation;
+  }
   let dataURL: string | null = null;
   if (typeof document !== 'undefined') {
     const canvas = document.createElement('canvas'); canvas.width = width; canvas.height = height;
@@ -114,14 +151,25 @@ export function createGlisseRefractionMap(options: Omit<RefractBucket, 'id' | 'b
   return computeGlisseDisplacementField({ id: 'custom', blur: 0, ...options });
 }
 
-const scales: Record<string, number> = {};
-for (const bucket of REFRACT_BUCKETS) scales[bucket.id] = computeGlisseDisplacementField(bucket).scale;
-export function getRefractScales(): Readonly<Record<string, number>> { return scales; }
+const displacementFields = new Map<string, DisplacementField>();
+function getDisplacementField(bucket: RefractBucket): DisplacementField {
+  let field = displacementFields.get(bucket.id);
+  if (!field) {
+    field = computeGlisseDisplacementField(bucket);
+    displacementFields.set(bucket.id, field);
+  }
+  return field;
+}
+export function getRefractScales(): Readonly<Record<string, number>> {
+  const scales: Record<string, number> = {};
+  for (const bucket of REFRACT_BUCKETS) scales[bucket.id] = getDisplacementField(bucket).scale;
+  return scales;
+}
 export function mountRefractionFilters(): void {
   const svg = document.getElementById('lg-svg-defs'); if (!svg) return;
   const defs = document.createElementNS('http://www.w3.org/2000/svg', 'defs');
   for (const bucket of REFRACT_BUCKETS) {
-    const map = computeGlisseDisplacementField(bucket); scales[bucket.id] = map.scale;
+    const map = getDisplacementField(bucket);
     if (!map.dataURL) continue;
     const filter = document.createElementNS(defs.namespaceURI, 'filter');
     filter.setAttribute('id', bucket.id); filter.setAttribute('x', '0%'); filter.setAttribute('y', '0%');

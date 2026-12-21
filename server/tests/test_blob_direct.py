@@ -130,18 +130,53 @@ def test_commit_promotes_without_reading_back_bytes(tmp_path, dual):
         remote.get_bytes.assert_not_called()
 
 
+@pytest.mark.parametrize("capability", [{}, {"supports_unsigned_multipart": False}], ids=["omitted", "false"])
+def test_legacy_multipart_uses_proxy_without_creating_an_upload(direct, monkeypatch, capability):
+    client, db, remote = direct
+    presign_multipart_upload = Mock(wraps=remote.presign_multipart_upload)
+    monkeypatch.setattr(remote, "presign_multipart_upload", presign_multipart_upload)
+    response = client.post(URL + "/presign-upload", headers=ALICE, json={"size": 16 * 1024**2 + 1, **capability})
+    assert response.status_code == 200
+    assert response.json() == {
+        "already_exists": False, "mode": "proxy", "direct": False, "method": "PUT", "url": URL,
+    }
+    presign_multipart_upload.assert_not_called()
+    with db.transaction() as run:
+        assert run("SELECT 1 FROM blob_uploads").fetchone() is None
+
+
+@pytest.mark.parametrize("capability", [{}, {"supports_unsigned_multipart": False}], ids=["omitted", "false"])
+def test_single_part_presign_does_not_require_multipart_capability(direct, capability):
+    client, _, _ = direct
+    response = client.post(URL + "/presign-upload", headers=ALICE, json={
+        **REQUEST, "multipart_threshold": len(DATA), **capability,
+    })
+    assert response.status_code == 200
+    plan = response.json()
+    assert plan["direct"] is True and plan["mode"] == "single"
+    assert plan["required_headers"]["Content-MD5"] == MD5
+
+
 def test_multipart_commit_is_scoped_and_retryable(direct):
     client, db, remote = direct
-    plan = client.post(URL + "/presign-upload", headers=ALICE, json={**SIZE, "multipart_threshold": 1}).json()
+    response = client.post(URL + "/presign-upload", headers=ALICE, json={
+        **SIZE, "multipart_threshold": 1, "supports_unsigned_multipart": True,
+    })
+    assert response.status_code == 200
+    plan = response.json()
+    assert plan["direct"] is True and plan["already_exists"] is False
     assert plan["mode"] == "multipart" and plan["part_size"] == 8 * 1024**2
     parts = [{"part_number": 1, "etag": "test-etag"}]
     commit = {**SIZE, "session_id": plan["session_id"], "upload_id": plan["upload_id"], "parts": parts}
     assert client.post(URL + "/commit", headers=BOB, json=commit).status_code == 404
     assert client.post(URL + "/commit", headers=ALICE, json={**commit, "size": 0}).status_code == 409
     assert client.post(URL + "/commit", headers=ALICE, json={**commit, "upload_id": "other"}).status_code == 409
-    assert client.post(URL + "/commit", headers=ALICE, json=commit).status_code == 200
-    assert client.post(URL + "/commit", headers=ALICE, json=commit).status_code == 200
+    response = client.post(URL + "/commit", headers=ALICE, json=commit)
+    assert response.status_code == 200 and response.json()["stored"] is True
+    retry = client.post(URL + "/commit", headers=ALICE, json=commit)
+    assert retry.status_code == 200 and retry.json()["stored"] is False
     assert remote.completed == [("provider-id", parts)]
+    assert db.pending_blob_upload("a", DIGEST) is None
     assert db.owned_blob("b", DIGEST) is None
 
 

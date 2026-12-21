@@ -142,6 +142,9 @@ interface RoomState {
   followedViewport: RemoteViewportEvent | null;
   mathServiceNotice: { message: string; retryAt: number } | null;
   operationNotice: string | null;
+  hydration: { phase: 'idle' | 'loading' | 'hydrating' | 'synced'; percent: number; loadedBytes: number;
+    totalBytes: number; loadedTargets: number; totalTargets: number };
+  hydrationPriorityTargetId: string | null;
 }
 
 interface CollabStore extends RoomState {
@@ -153,6 +156,8 @@ interface CollabStore extends RoomState {
   setLastBlobSource(source: Omit<BlobSource, 'updatedAt'> | null): void;
   setCommittedStrokes(targetId: string, documentId: string, strokeIds: ReadonlySet<string>): void;
   clearCommittedStrokes(targetId: string): void;
+  setHydration(progress: RoomState['hydration']): void;
+  setHydrationPriorityTarget(targetId: string | null): void;
 }
 
 function emptyRoom(): RoomState {
@@ -164,6 +169,8 @@ function emptyRoom(): RoomState {
     committedStrokeIdsByTarget: {}, targetDocumentIds: {}, followingClientId: null, followedViewport: null,
     followPaused: false, followers: [], spotlight: null,
     mathServiceNotice: null, operationNotice: null, lastBlobSource: null,
+    hydration: { phase: 'idle', percent: 0, loadedBytes: 0, totalBytes: 0, loadedTargets: 0, totalTargets: 0 },
+    hydrationPriorityTargetId: null,
   };
 }
 
@@ -199,6 +206,8 @@ export const useCollabStore = create<CollabStore>()((set, get) => ({
     committedStrokeIdsByTarget: { ...state.committedStrokeIdsByTarget, [targetId]: strokeIds },
     targetDocumentIds: { ...state.targetDocumentIds, [targetId]: documentId },
   })),
+  setHydration: (hydration) => set({ hydration }),
+  setHydrationPriorityTarget: (hydrationPriorityTargetId) => set({ hydrationPriorityTargetId }),
   clearCommittedStrokes: (targetId) => set((state) => {
     if (!(targetId in state.committedStrokeIdsByTarget) && !(targetId in state.targetDocumentIds)) return state;
     const committedStrokeIdsByTarget = { ...state.committedStrokeIdsByTarget };

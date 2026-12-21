@@ -1,7 +1,10 @@
 import type { ArtboardConfig, ArtboardPreset, BBox, PaperConfig, PaperPattern, PaperTone } from '../types/ink';
 import type { Camera, Point } from './geometry';
 
+type FixedPaperTone = Exclude<PaperTone, 'auto'>;
+
 export const paperColors: Record<PaperTone, string> = {
+  auto: '#FFFFFF',
   kokuyo: '#F8F7F0',
   cream: '#F6EFE0',
   white: '#FFFFFF',
@@ -10,7 +13,7 @@ export const paperColors: Record<PaperTone, string> = {
   ice: '#EEF4F9',
   blush: '#FAF2F3',
   kraft: '#EADCC4',
-  dark: '#181A1E',
+  dark: '#0F1012',
   chalkboard: '#1D2B24',
   blueprint: '#16325B',
   sepia: '#F8F3E6',      // legacy
@@ -18,22 +21,23 @@ export const paperColors: Record<PaperTone, string> = {
 };
 
 export const paperLineColors: Record<PaperTone, string> = {
+  auto: '#ECEEF2',
   kokuyo: '#CFDCE2',
   cream: '#DFD3BD',
-  white: '#E2E5EC',
+  white: '#ECEEF2',
   mist: '#D8DCE3',
   sage: '#CFE0CC',
   ice: '#CFDDE9',
   blush: '#E8D4D8',
   kraft: '#CEBA98',
-  dark: '#2D313B',
+  dark: '#22252C',
   chalkboard: '#30453B',
   blueprint: '#3A649E',
   sepia: '#DFD3BD',      // legacy
   'soft-gray': '#D8DCE3', // legacy
 };
 
-/** Tone presets for the UI; 11 selectable + 2 legacy. */
+/** Tone presets for the UI. */
 export interface PaperTonePreset {
   label: string;
   dark: boolean;
@@ -41,7 +45,8 @@ export interface PaperTonePreset {
 }
 
 export const PAPER_TONE_PRESETS: Record<PaperTone, PaperTonePreset> = {
-  kokuyo: { label: '国誉米白', dark: false, recommended: true },
+  auto: { label: '跟随外观', dark: false, recommended: true },
+  kokuyo: { label: '国誉米白', dark: false },
   cream: { label: '巴川暖纸', dark: false },
   white: { label: '纯净素白', dark: false },
   mist: { label: '雾凇浅灰', dark: false },
@@ -62,14 +67,22 @@ function isValidHex(raw: string | null | undefined): boolean {
   return /^[0-9a-f]{3}$/i.test(value) || /^[0-9a-f]{6}$/i.test(value);
 }
 
-export function resolvePaperBackground(paper?: Partial<PaperConfig>): string {
-  if (paper?.customBgColor && isValidHex(paper.customBgColor)) return paper.customBgColor;
-  return paperColors[paper?.tone ?? 'kokuyo'];
+export function resolvePaperTone(tone: PaperTone = 'auto', dark = false): FixedPaperTone {
+  return tone === 'auto' ? dark ? 'dark' : 'white' : tone;
 }
 
-export function resolvePaperLineColor(paper?: Partial<PaperConfig>): string {
+export function resolvePaperForTheme(paper: PaperConfig, dark: boolean): PaperConfig {
+  return paper.tone === 'auto' ? { ...paper, tone: resolvePaperTone(paper.tone, dark) } : paper;
+}
+
+export function resolvePaperBackground(paper?: Partial<PaperConfig>, dark = false): string {
+  if (paper?.customBgColor && isValidHex(paper.customBgColor)) return paper.customBgColor;
+  return paperColors[resolvePaperTone(paper?.tone, dark) as FixedPaperTone] ?? paperColors.white;
+}
+
+export function resolvePaperLineColor(paper?: Partial<PaperConfig>, dark = false): string {
   if (paper?.customLineColor && isValidHex(paper.customLineColor)) return paper.customLineColor;
-  return paperLineColors[paper?.tone ?? 'kokuyo'];
+  return paperLineColors[resolvePaperTone(paper?.tone, dark) as FixedPaperTone] ?? paperLineColors.white;
 }
 
 /** Checks if paper background (preset or custom) is dark, requiring dark-paper stroke blending. */

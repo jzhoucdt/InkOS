@@ -4,7 +4,7 @@
 /src-tauri/target/
 /src-tauri/gen/
 /bench/fixtures/
-/bench/output/_*.json
+/bench/results/_*.json
 *.tsbuildinfo
 *.log
 .env
@@ -12,5 +12,6 @@
 !.env.example
 .DS_Store
 Thumbs.db
-
-/bench/output/
+/server/data/
+__pycache__/
+.pytest_cache/

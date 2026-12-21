@@ -1,0 +1,48 @@
+.lib-empty.fv-welcome {
+  position: relative;
+  align-items: flex-start;
+  width: min(620px, 100%);
+  min-height: 0;
+  margin: 68px auto 0;
+  padding: 36px;
+  border: 1px solid var(--fv-border-hair, #eaeaea);
+  border-radius: 20px;
+  background: var(--fv-bg-canvas, #fff);
+  text-align: left;
+}
+html.dark .lib-empty.fv-welcome { background: #161719; }
+.fv-welcome-dismiss { position: absolute; top: 12px; right: 12px; display: grid; place-items: center; width: 28px; height: 28px; border-radius: 7px; color: var(--ink-text-muted); }
+.fv-welcome-dismiss:hover { background: var(--ink-subtle); color: var(--ink-text-primary); }
+.fv-welcome-mark { display: block; margin-bottom: 24px; }
+.fv-welcome-copy { margin: 0; color: var(--ink-text-primary); font-size: 18px; font-weight: 500; line-height: 1.9; letter-spacing: -0.02em; }
+.lib-empty.fv-welcome.is-hydrating { flex-direction: row; align-items: center; gap: 12px; }
+.fv-welcome.is-hydrating .fv-welcome-copy { color: var(--ink-text-secondary); font-size: 15px; }
+.fv-welcome-spinner {
+  flex: none;
+  width: 17px;
+  height: 17px;
+  border: 1.5px solid var(--fv-border-hair);
+  border-top-color: var(--ink-text-muted);
+  border-radius: 50%;
+  animation: fv-welcome-spin 850ms linear infinite;
+}
+@keyframes fv-welcome-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .fv-welcome-spinner { animation: none; } }
+.fv-welcome-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 28px; }
+.fv-welcome-discovery { display: flex; flex-wrap: wrap; align-items: baseline; gap: 5px 8px; width: 100%; margin-top: 24px; padding-top: 16px; border-top: 1px solid #eaeaea; color: #64748b; font-size: 12px; line-height: 1.7; }
+.fv-welcome-discovery > button { color: var(--ink-text-primary); font-size: inherit; font-weight: 550; white-space: nowrap; }
+.fv-welcome-discovery > button:hover { text-decoration: underline; text-underline-offset: 3px; }
+.fv-welcome-discovery > button:focus-visible { outline: 2px solid var(--ink-text-muted); outline-offset: 3px; border-radius: 3px; }
+:is(html.dark, [data-theme='dark']) .fv-welcome-discovery { border-color: #2a2c33; color: #94a3b8; }
+.fv-welcome-primary, .fv-welcome-secondary { display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-height: 36px; padding: 8px 15px; border: 1px solid var(--fv-border-hair, #eaeaea); border-radius: 8px; font-size: 12px; font-weight: 550; }
+.fv-welcome-primary { border-color: var(--fv-accent-fill, #0a0a0a); background: var(--fv-accent-fill, #0a0a0a); color: var(--fv-accent-text-on, #fff); }
+.fv-welcome-secondary { background: var(--fv-bg-canvas, #fff); color: var(--ink-text-primary); }
+.fv-welcome-secondary:hover { background: var(--ink-subtle); }
+.fv-welcome-primary:focus-visible, .fv-welcome-secondary:focus-visible, .fv-welcome-dismiss:focus-visible { outline: 2px solid var(--ink-text-muted); outline-offset: 3px; }
+@media (width < 768px) {
+  .lib-empty.fv-welcome { margin-top: 34px; padding: 27px 23px; border-radius: 16px; }
+  .fv-welcome-copy { font-size: 16px; line-height: 1.9; }
+  .fv-welcome-mark { margin-bottom: 20px; }
+  .fv-welcome-actions { margin-top: 24px; gap: 8px; }
+  .fv-welcome-primary, .fv-welcome-secondary { padding-inline: 11px; }
+}

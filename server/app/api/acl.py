@@ -1,13 +1,17 @@
 """Tree ACL administration and capability link resolution."""
 
 from contextlib import contextmanager
+import hashlib
+import secrets
 from typing import Literal
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field, model_validator
+from starlette.concurrency import run_in_threadpool
 
 from ..services.acl_service import PermissionDeniedError, UserIdentity
+from ..services.collab_policy import link_access
 
 
 Resource = Literal["folder", "workspace", "document", "canvas"]
@@ -89,6 +93,11 @@ def register_acl_routes(app, db, acl, owner):
     router = APIRouter(prefix="/api/acl")
     path = "/nodes/{res_kind}/{res_id}"
 
+    def unified_share(run, workspace_id):
+        account = db.workspace_owner(run, workspace_id, None)
+        share = db.current_workspace_share(account, workspace_id, run=run) if account else None
+        return share if share and share.get("link_access") is not None else None
+
     def describe(run, node, user):
         kind, key, node_id = node["res_kind"], node["res_id"], node["id"]
         role = acl.resolve_effective_role(user, kind, key, run=run)
@@ -96,13 +105,21 @@ def register_acl_routes(app, db, acl, owner):
             raise HTTPException(403, "Access denied")
         admin = role in {"owner", "admin"}
         link = db.active_link(run, node_id) if admin else None
+        modern = unified_share(run, key) if admin and kind == "workspace" else None
+        if modern:
+            mode = link_access(modern)
+            link = ({"token": modern["unified_token"], "role": "editor" if mode == "auth_edit" else "viewer",
+                     "expires_at": modern["expires_at"]} if mode != "off" else None)
         entries = []
         if admin:
             has_profiles = has_dailyos_profiles(db, run)
             for row in run("SELECT * FROM acl_entries WHERE node_id = ? ORDER BY principal_id", (node_id,)):
                 display_name = row["principal_id"]
                 if row["principal_kind"] == "user":
-                    display_name = user_display_name(run, row["principal_id"], has_profiles)
+                    profile = db.collaboration_profile(run, row["principal_id"])
+                    display_name = (profile["display_name"] or row["principal_id"]) if profile else (
+                        user_display_name(run, row["principal_id"], has_profiles)
+                    )
                 entries.append({
                     "principalId": row["principal_id"], "principalKind": row["principal_kind"],
                     "displayName": display_name,
@@ -203,23 +220,71 @@ def register_acl_routes(app, db, acl, owner):
             return describe(run, node, user)
 
     @router.delete(path + "/entries/{principal_id}")
-    def revoke(res_kind: Resource, res_id: str, principal_id: str, user: str = Depends(owner)):
-        with edit(res_kind, res_id, user, create=False) as (run, node):
-            check_owner_grant(run, node, user, principal_id)
-            db.delete_acl_entry(node["id"], principal_id, run=run)
-            return describe(run, node, user)
+    async def revoke(res_kind: Resource, res_id: str, principal_id: str, user: str = Depends(owner)):
+        def remove():
+            with edit(res_kind, res_id, user, create=False) as (run, node):
+                check_owner_grant(run, node, user, principal_id)
+                workspace_owner = db.workspace_owner(run, res_id, None) if res_kind == "workspace" else None
+                member = run("SELECT principal_kind FROM acl_entries WHERE node_id = ? AND principal_id = ?",
+                             (node["id"], principal_id)).fetchone()
+                detached = workspace_owner and member and member["principal_kind"] == "user"
+                if detached:
+                    db.remove_workspace_member(workspace_owner, res_id, principal_id, "keep", run=run)
+                else:
+                    db.delete_acl_entry(node["id"], principal_id, run=run)
+                return describe(run, node, user), detached
+
+        result, disconnected = await run_in_threadpool(remove)
+        share_service = getattr(app.state, "share_service", None)
+        if disconnected and share_service:
+            await share_service.disconnect_member(res_id, principal_id)
+        return result
 
     @router.put(path + "/link")
-    def set_link(res_kind: Resource, res_id: str, body: Link, user: str = Depends(owner)):
-        with edit(res_kind, res_id, user, create=body.enabled) as (run, node):
-            db.set_permanent_link(node["id"], body.enabled, body.role, body.expiresAt, user, run=run)
-            return describe(run, node, user)
+    async def set_link(res_kind: Resource, res_id: str, body: Link, user: str = Depends(owner)):
+        def save():
+            with edit(res_kind, res_id, user, create=body.enabled) as (run, node):
+                modern = unified_share(run, res_id) if res_kind == "workspace" else None
+                if modern:
+                    token = secrets.token_urlsafe(32)
+                    mode = "off" if not body.enabled else "auth_edit" if body.role == "editor" else "auth_view"
+                    modern = db.set_workspace_share_policy(
+                        modern["owner"], res_id, new_id="share_" + secrets.token_urlsafe(16), token=token,
+                        token_hash=hashlib.sha256(token.encode()).hexdigest(),
+                        changes={"link_access": mode, "expires_at": body.expiresAt}, run=run,
+                    )
+                else:
+                    db.set_permanent_link(node["id"], body.enabled, body.role, body.expiresAt, user, run=run)
+                return describe(run, node, user), modern
+
+        result, share = await run_in_threadpool(save)
+        share_service = getattr(app.state, "share_service", None)
+        if share and share_service:
+            await share_service.configure_workspace_share(share)
+        return result
 
     @router.get("/links/{token}")
-    def resolve_link(token: str):
-        row = db.resolve_permanent_link(token)
-        if not row:
-            raise HTTPException(404, "Unknown or expired link")
+    async def resolve_link(token: str, request: Request):
+        row = await run_in_threadpool(db.resolve_permanent_link, token)
+        if row and row["res_kind"] == "workspace":
+            with db.transaction() as run:
+                if unified_share(run, row["res_id"]):
+                    raise HTTPException(404, "Unknown or expired link")
+        if row is None:
+            share_service = getattr(app.state, "share_service", None)
+            if share_service is None:
+                raise HTTPException(404, "Unknown or expired link")
+            await app.state.authorize_explicit_request(request)
+            share = await run_in_threadpool(lambda: share_service.authorize_share(request, token=token))
+            if not share.get("unified_token"):
+                raise HTTPException(404, "Unknown or expired link")
+            node = await run_in_threadpool(db.get_acl_node, "workspace", share["workspace_id"])
+            if node is None:
+                raise HTTPException(404, "Unknown or expired link")
+            role = await run_in_threadpool(share_service._require_role, share, request.state.share_viewer)
+            return {"token": token, "role": role, "expiresAt": share["expires_at"], "nodeId": node["id"],
+                    "resKind": "workspace", "resId": node["res_id"],
+                    "permanentUrl": permanent_url("workspace", node["res_id"], node["id"])}
         return {
             **link_info(row), "nodeId": row["node_id"], "resKind": row["res_kind"], "resId": row["res_id"],
             "permanentUrl": permanent_url(row["res_kind"], row["res_id"], row["node_id"]),

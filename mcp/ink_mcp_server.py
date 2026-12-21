@@ -39,6 +39,7 @@ from .tools.spatial import anchor_to, query_spatial
 from .ink_render import open_pdf_page, overview_extent, pdf_page_size, render, shape_paths
 from .ink_store import (
     append_operations, append_strokes, as_bbox, blob_available, BOX_KEYS, cached_clusters, create_pre_write_snapshot,
+    _document_records,
     create_workspace_snapshot, database, document_id_for_target, entity_timestamp, find_cluster,
     latest_entity_operation, list_snapshots, list_workspace_snapshots, list_workspaces, live_entities,
     make_operation, millis, paper_for_target, parse_target_page, pdf_source_for_target, read_blob, read_session_state,
@@ -64,6 +65,29 @@ EPOCH = datetime(1970, 1, 1, tzinfo=utc_timezone.utc)
 
 class ToolArguments(BaseModel):
     model_config = VALIDATION
+
+    @classmethod
+    def model_json_schema(cls, *args, **kwargs):
+        schema = super().model_json_schema(*args, **kwargs)
+        definitions = schema.get("$defs", {})
+
+        def inline(value, active=()):
+            if isinstance(value, list):
+                return [inline(item, active) for item in value]
+            if not isinstance(value, dict):
+                return value
+            reference = value.get("$ref")
+            if isinstance(reference, str) and reference.startswith("#/$defs/"):
+                name = reference.removeprefix("#/$defs/")
+                if name not in active and name in definitions:
+                    expanded = inline(deepcopy(definitions[name]), (*active, name))
+                    siblings = {key: item for key, item in value.items() if key != "$ref"}
+                    return {**expanded, **inline(siblings, active)}
+            return {key: inline(item, active) for key, item in value.items() if key != "$defs"}
+
+        result = inline(schema)
+        result.pop("$defs", None)
+        return result
 
 
 class Position(ToolArguments):
@@ -129,6 +153,14 @@ class SpatialAnchorInput(ToolArguments):
 def _clusters(db, owner, workspace=None):
     # Scope after assigning IDs so a colliding saved cluster ID has the same suffix in every tool.
     clusters = cached_clusters(db, owner)
+    caller = db.actor.user_id if db.actor else owner
+    documents = _document_records(db, owner)
+    layers_by_document = {doc_id: {layer.get("id"): layer for layer in doc.get("layers", []) if isinstance(layer, dict)}
+                          for doc_id, doc in documents.items()}
+    clusters = [cluster for cluster in clusters if all(
+        not ((layer := layers_by_document.get(cluster.doc_id, {}).get(stroke.get("layerId"), {})).get("visibility") == "private"
+             and layer.get("ownerUserId", layer.get("owner_user_id")) != caller)
+        for stroke in cluster.strokes)]
     if workspace is not None:
         clusters = [cluster for cluster in clusters if cluster.doc_id in workspace.doc_ids]
     return clusters
@@ -518,11 +550,22 @@ def ink_get_dirty_clusters(since: Annotated[int, Field(ge=0)] = 0, doc_id: Id | 
 
 
 @contextmanager
-def _render_target(db, owner, workspace, doc_id, target_id):
+def _render_target(db, owner, workspace, doc_id, target_id, *, author_filter=None, layer_filter=None):
     collections = ("clips", "images", "notes")
     rows = live_entities(db, owner, collections, doc_id, target_id=target_id)
-    selected = {name: [item for _, _, item in rows[name]] for name in collections}
-    strokes = _visual_strokes(render_strokes(db, owner, doc_id, target_id))
+    document = workspace.documents.get(doc_id, {})
+    layer_map = {layer.get("id"): layer for layer in document.get("layers", []) if isinstance(layer, dict)}
+    def visible(item):
+        layer = layer_map.get(item.get("layerId"), {})
+        caller = db.actor.user_id if db.actor else owner
+        if layer.get("visibility") == "private" and layer.get("ownerUserId", layer.get("owner_user_id")) != caller:
+            return False
+        if layer_filter and layer_filter.casefold() not in str(item.get("layerId", "")).casefold() and layer_filter.casefold() not in str(layer.get("name", "")).casefold():
+            return False
+        author = item.get("authorUserId") or item.get("authorName") or ""
+        return not author_filter or author_filter.casefold() in str(author).casefold()
+    selected = {name: [item for _, _, item in rows[name] if visible(item)] for name in collections}
+    strokes = _visual_strokes([row for row in render_strokes(db, owner, doc_id, target_id) if visible(row[2])])
     badges = []
     for _, link in _workspace_links(db, owner, workspace):
         for end, other in (("from", "to"), ("to", "from")):
@@ -533,7 +576,6 @@ def _render_target(db, owner, workspace, doc_id, target_id):
                 page = detail["page"]
                 label = link.get("label") or (f"{title} P.{page}" if page is not None else title)
                 badges.append({"bbox": anchor["bbox"], "label": label, "badgeOffset": anchor.get("badgeOffset")})
-    document = workspace.documents.get(doc_id, {})
     page_number = parse_target_page(target_id)
     page_size = None
     if target_id.startswith("pdf-page:"):
@@ -558,14 +600,16 @@ def _render_target(db, owner, workspace, doc_id, target_id):
 @validate_call(config=VALIDATION)
 def ink_render_page_overview(doc_id: Id | None = None, target_id: Id | None = None,
                              format: Literal["png", "svg"] = "png", highlight_since: Since = None,
-                             timezone: str = DEFAULT_TIMEZONE, workspace_id: Id | None = None) -> dict:
+                             timezone: str = DEFAULT_TIMEZONE, workspace_id: Id | None = None,
+                             author_filter: str | None = None, layer_filter: str | None = None,
+                             annotate_authors: bool = False) -> dict:
     """Render a whole target with its original page or paper, annotations and numbered cluster marks."""
     since_ms = None if highlight_since is None else parse_since_timestamp(highlight_since, timezone)
     with database() as (db, owner):
         workspace, doc_id = _check_target(db, owner, doc_id, target_id, workspace_id)
         clusters = [cluster for cluster in _clusters(db, owner, workspace)
                     if (cluster.doc_id, cluster.target_id) == (doc_id, target_id)]
-        with _render_target(db, owner, workspace, doc_id, target_id) as (strokes, composite):
+        with _render_target(db, owner, workspace, doc_id, target_id, author_filter=author_filter, layer_filter=layer_filter) as (strokes, composite):
             legend = [{"mark": f"[C{number}]", **cluster.summary()}
                       for number, cluster in enumerate(clusters, 1)]
             metadata = {}
@@ -576,7 +620,7 @@ def ink_render_page_overview(doc_id: Id | None = None, target_id: Id | None = No
             bounds, scale = overview_extent(strokes, include_page_margins=composite["pdf_page"] is not None,
                                             **{key: composite[key] for key in
                                                ("page_size", "clips", "images", "notes", "spatial_badges")})
-            output = render(strokes, bounds, scale, legend=legend, svg=format == "svg", highlight_since=since_ms, **composite)
+            output = render(strokes, bounds, max(scale, 2) if annotate_authors else scale, legend=legend, svg=format == "svg", highlight_since=since_ms, annotate_authors=annotate_authors, author_filter=author_filter, layer_filter=layer_filter, **composite)
     return {"doc_id": doc_id, "workspace_id": workspace.id, "target_id": target_id, "legend": legend, **metadata, **output}
 
 
@@ -584,7 +628,8 @@ def ink_render_page_overview(doc_id: Id | None = None, target_id: Id | None = No
 def ink_render_region(cluster_id: Id | None = None, dpi: Annotated[int, Field(ge=300, le=600)] = 300,
                       sub_box: Box | None = None, highlight_since: Since = None,
                       timezone: str = DEFAULT_TIMEZONE, doc_id: Id | None = None, workspace_id: Id | None = None,
-                      target_id: Id | None = None) -> dict:
+                      target_id: Id | None = None, author_filter: str | None = None,
+                      layer_filter: str | None = None, annotate_authors: bool = False) -> dict:
     """Render a cluster or target sub-box at 300-600 DPI with its original page and annotations."""
     since_ms = None if highlight_since is None else parse_since_timestamp(highlight_since, timezone)
     with database() as (db, owner):
@@ -610,8 +655,8 @@ def ink_render_region(cluster_id: Id | None = None, dpi: Annotated[int, Field(ge
                 bbox = (max(sub_box.minX, x0), max(sub_box.minY, y0), min(sub_box.maxX, x1), min(sub_box.maxY, y1))
                 if bbox[0] >= bbox[2] or bbox[1] >= bbox[3]:
                     raise ValueError("The sub_box does not intersect the cluster")
-        with _render_target(db, owner, workspace, doc_id, target_id) as (strokes, composite):
-            output = render(strokes, bbox, dpi / 96, dpi=dpi, highlight_since=since_ms, **composite)
+        with _render_target(db, owner, workspace, doc_id, target_id, author_filter=author_filter, layer_filter=layer_filter) as (strokes, composite):
+            output = render(strokes, bbox, dpi / 96, dpi=dpi, highlight_since=since_ms, annotate_authors=annotate_authors, author_filter=author_filter, layer_filter=layer_filter, **composite)
     return {"cluster_id": cluster_id, "dpi": dpi, "doc_id": doc_id, "workspace_id": workspace.id,
             "target_id": target_id, **output}
 
@@ -966,7 +1011,14 @@ def _attachments(db, owner, document, rows):
     for index, row in enumerate(rows, 1):
         header, _, payload = row.get("imageDataUrl", "").partition(",")
         mime_type = header.removeprefix("data:").removesuffix(";base64")
-        if header == f"data:{mime_type};base64" and mime_type in extensions and payload:
+        if not (header == f"data:{mime_type};base64" and mime_type in extensions and payload):
+            digest = row.get("imageSha256") or row.get("imageBlobHash")
+            contents = read_blob(db, owner, digest) if isinstance(digest, str) else None
+            mime_type = row.get("imageMime") if row.get("imageMime") in extensions else None
+            if contents is not None and mime_type:
+                payload = b64encode(contents).decode("ascii")
+        if mime_type in extensions and payload:
+            payload = payload if isinstance(payload, str) else b64encode(payload).decode("ascii")
             attachments.append({"path": f"attachments/image-{index}.{extensions[mime_type]}", "mimeType": mime_type,
                                 "data_base64": payload, "targetId": row.get("targetId"), "entityId": row.get("id")})
     return attachments

@@ -66,6 +66,109 @@ function alpha(cutoff: number, elapsed: number): number {
 
 const cornerCosine = Math.cos(42 * Math.PI / 180)
 
+/** Number of samples retained on either side of a macro-corner lookahead. */
+export const MACRO_CORNER_LOOKAHEAD = 8
+
+export interface MacroCornerOptions {
+  /** Minimum accumulated arc length used to form each macro chord. */
+  minArc?: number
+  /** Minimum incoming and outgoing chord length required for a corner. */
+  minChord?: number
+  /** Maximum number of samples walked in either direction. */
+  maxSteps?: number
+  /** Cosine threshold below which a point is considered a corner. */
+  threshold?: number
+}
+
+function pointDistance(a: PositionSample, b: PositionSample): number {
+  return Math.hypot(a.x - b.x, a.y - b.y)
+}
+
+function macroCornerVectors(
+  points: readonly PositionSample[],
+  index: number,
+  options: Omit<MacroCornerOptions, 'threshold'> = {},
+): { cosine: number; cross: number } {
+  const minArc = Math.max(0, options.minArc ?? 6)
+  const minChord = Math.max(0, options.minChord ?? 4.5)
+  const maxSteps = Math.max(1, Math.floor(options.maxSteps ?? 6))
+  if (index <= 0 || index >= points.length - 1) return { cosine: 1, cross: 0 }
+
+  let backIndex = index
+  let backArc = 0
+  for (let step = 0; step < maxSteps && backIndex > 0 && backArc < minArc; step += 1) {
+    backArc += pointDistance(points[backIndex], points[backIndex - 1])
+    backIndex -= 1
+  }
+
+  let forwardIndex = index
+  let forwardArc = 0
+  for (let step = 0; step < maxSteps && forwardIndex < points.length - 1 && forwardArc < minArc; step += 1) {
+    forwardArc += pointDistance(points[forwardIndex], points[forwardIndex + 1])
+    forwardIndex += 1
+  }
+
+  const backX = points[index].x - points[backIndex].x
+  const backY = points[index].y - points[backIndex].y
+  const forwardX = points[forwardIndex].x - points[index].x
+  const forwardY = points[forwardIndex].y - points[index].y
+  const backLength = Math.hypot(backX, backY)
+  const forwardLength = Math.hypot(forwardX, forwardY)
+  if (backLength < minChord || forwardLength < minChord) return { cosine: 1, cross: 0 }
+  if (backArc > 0 && backLength / backArc < 0.82) return { cosine: 1, cross: 0 }
+  if (forwardArc > 0 && forwardLength / forwardArc < 0.82) return { cosine: 1, cross: 0 }
+  const norm = backLength * forwardLength
+  return {
+    cosine: (backX * forwardX + backY * forwardY) / norm,
+    cross: (backX * forwardY - backY * forwardX) / norm,
+  }
+}
+
+/**
+ * Compute the cosine between macro-scale incoming and outgoing chords at an
+ * index. Short pixel-grid steps are skipped until a useful arc length has
+ * accumulated, which keeps quantization jitter from being mistaken for a
+ * stroke fold.
+ */
+export function macroCornerCosine(
+  points: readonly PositionSample[],
+  index: number,
+  options: Omit<MacroCornerOptions, 'threshold'> = {},
+): number {
+  return macroCornerVectors(points, index, options).cosine
+}
+
+/** Detect macro-scale folds, suppressing adjacent detections and alternating sawtooth noise. */
+export function detectMacroCorners(
+  points: readonly PositionSample[],
+  options: MacroCornerOptions = {},
+): number[] {
+  const corners = Array<number>(points.length).fill(0)
+  if (points.length < 3) return corners
+  const threshold = options.threshold ?? 0.55
+  const metrics = points.map((_, index) => macroCornerVectors(points, index, options))
+  const isAlternating = (a: number, b: number) =>
+    a > 0 && a < points.length - 1 && b > 0 && b < points.length - 1 &&
+    metrics[a].cosine <= threshold && metrics[b].cosine <= threshold &&
+    metrics[a].cross * metrics[b].cross < 0
+
+  for (let index = 1; index < points.length - 1; index += 1) {
+    const { cosine } = metrics[index]
+    if (cosine > threshold) continue
+    // Reject purely local alternating sawtooth zigzags (e.g. coarse periodic noise)
+    // while keeping genuine isolated folds and 2-turn hairpins intact.
+    if ((isAlternating(index - 1, index) && isAlternating(index, index + 1)) ||
+      (isAlternating(index, index + 1) && isAlternating(index + 1, index + 2)) ||
+      (isAlternating(index - 2, index - 1) && isAlternating(index - 1, index))) {
+      continue
+    }
+    // Lower cosine means a sharper fold. Ties are assigned to the first
+    // sample in a plateau so quantized corners still yield one apex marker.
+    if (cosine < metrics[index - 1].cosine && cosine <= metrics[index + 1].cosine) corners[index] = 1
+  }
+  return corners
+}
+
 export function isInkCorner(start: PositionSample, middle: PositionSample, end: PositionSample,
   threshold = cornerCosine): boolean {
   const dx = middle.x - start.x

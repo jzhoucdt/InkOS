@@ -1,0 +1,11 @@
+.ink-collab-tabs { display: flex; align-items: center; gap: 4px; min-width: 0; overflow-x: auto; }
+.ink-collab-tab { display: flex; align-items: center; flex: 0 0 auto; gap: 3px; padding: 3px; border-radius: 10px; border: 1px solid var(--lg-outer-border); color: var(--ink-text-secondary); }
+.ink-collab-tab.is-active { background: var(--accent-soft); color: var(--accent); }
+.ink-collab-tab button { border: 0; background: transparent; color: inherit; cursor: pointer; padding: 5px 7px; font-size: 12px; }
+.ink-collab-tab button:first-child { max-width: 190px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ink-collab-shell { display: flex; flex-direction: column; height: 100dvh; color: var(--ink-text-primary); background: var(--ink-bg); }
+.ink-collab-shell-bar { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--ink-border); z-index: 40; flex-shrink: 0; }
+.ink-collab-shell-content { flex: 1; min-height: 0; overflow: hidden; }
+.shared-embedded { height: 100%; }
+.shared-embedded .ink-app { height: 100%; }
+.shared-embedded .shared-landing { min-height: 100%; }

@@ -4,8 +4,11 @@ import { useInkStore } from '../store/useInkStore';
 export interface SuiteApp {
   id: string;
   label: string;
-  url: string;
+  url?: string;
   icon?: string;
+  subtitle?: string;
+  downloadUrl?: string;
+  desktopProtocol?: string;
 }
 
 export interface CloudExtensionConfig {
@@ -23,15 +26,45 @@ export interface SuiteExtensionConfig {
   enabled: boolean;
   suiteName?: string;
   apps: SuiteApp[];
+  auth?: { loginUrl?: string };
   sso?: { endpoint: string; profilePath: string; themeSyncEnabled: boolean };
   cloud?: CloudExtensionConfig;
 }
 
-export const suiteConfig: SuiteExtensionConfig = { enabled: false, apps: [] };
+export const suiteConfig: SuiteExtensionConfig = {
+  enabled: false,
+  apps: [],
+  ...(import.meta.env.VITE_SUITE_LOGIN_URL ? { auth: { loginUrl: import.meta.env.VITE_SUITE_LOGIN_URL } } : {}),
+};
 
-export const DEFAULT_ACCENT = '#007AFF';
-const darkDefaultAccent = '#0A84FF';
-const legacyDefaultAccents = ['#5A4FD8', '#4F46E5', DEFAULT_ACCENT];
+export const defaultDaySuiteApp: SuiteApp = {
+  id: 'day',
+  label: '行板 · Folven Day',
+  subtitle: '日程与专注',
+  icon: '/icons/folven-day-ceramic.svg',
+  downloadUrl: import.meta.env.VITE_FOLVEN_DAY_DOWNLOAD_URL || 'https://github.com/jzhoucdt/folven-day',
+  desktopProtocol: import.meta.env.VITE_FOLVEN_DAY_PROTOCOL,
+};
+
+export function suiteAppDestination(app: SuiteApp, desktop: boolean) {
+  const webUrl = app.url?.trim();
+  const protocol = app.desktopProtocol?.trim();
+  const downloadUrl = app.downloadUrl?.trim();
+  if (webUrl && /^https?:\/\//i.test(webUrl) && URL.canParse(webUrl)) {
+    return { kind: 'web', url: webUrl, label: '打开 ↗' } as const;
+  }
+  if (desktop && protocol && /^[a-z][a-z\d+.-]*:\/\//i.test(protocol) && URL.canParse(protocol)) {
+    return { kind: 'desktop', url: protocol, label: '打开桌面端 ↗' } as const;
+  }
+  if (downloadUrl && /^https?:\/\//i.test(downloadUrl) && URL.canParse(downloadUrl)) {
+    return { kind: 'web', url: downloadUrl, label: '了解与获取 ↗' } as const;
+  }
+  return null;
+}
+
+export const DEFAULT_ACCENT = '#0A0A0A';
+const darkDefaultAccent = '#ECEDEF';
+const legacyDefaultAccents = ['#5A4FD8', '#4F46E5', '#007AFF', '#0A84FF', DEFAULT_ACCENT, darkDefaultAccent];
 
 function isHexColor(value: unknown): value is string {
   return typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value);
@@ -68,6 +101,7 @@ export function useAppTheme(followSystemTheme = false): void {
     const applyMode = () => {
       const mode = systemTheme ? (systemTheme.matches ? 'dark' : 'light') : theme.mode;
       root.classList.toggle('dark', mode === 'dark');
+      root.dataset.theme = mode;
       const tokens = accentTokens(mode, theme.accentColor);
       for (const property of ACCENT_PROPERTIES) {
         if (tokens) root.style.setProperty(property, tokens[property]);

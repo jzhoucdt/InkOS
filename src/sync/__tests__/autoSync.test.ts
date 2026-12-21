@@ -75,4 +75,29 @@ describe('auto sync scheduler', () => {
     expect(run).toHaveBeenCalledOnce();
     scheduler.close();
   });
+
+  it('halts after a non-retryable failure until explicitly reset', async () => {
+    let retryable = false;
+    const run = vi.fn().mockResolvedValue('access denied');
+    const scheduler = installAutoSync({ run, attempts: () => 1, changed: () => false, hasConflicts: async () => false,
+      shouldRetry: () => retryable });
+    await vi.advanceTimersByTimeAsync(150);
+    expect(run).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(600_000);
+    window.dispatchEvent(new Event('online'));
+    document.dispatchEvent(new Event('visibilitychange'));
+    scheduler.queueChanged(true, 1);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(run).toHaveBeenCalledOnce();
+    retryable = true;
+    scheduler.resetHalt();
+    await scheduler.sync();
+    expect(run).toHaveBeenCalledTimes(2);
+    scheduler.halt();
+    scheduler.queueChanged(true, 2);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(run).toHaveBeenCalledTimes(2);
+    expect(vi.getTimerCount()).toBe(0);
+    scheduler.close();
+  });
 });

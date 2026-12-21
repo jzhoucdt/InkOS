@@ -2,6 +2,7 @@ import base64
 import hashlib
 import secrets
 import time
+from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import parse_qs, urlsplit
 
 from cryptography.hazmat.primitives.asymmetric import rsa
@@ -209,3 +210,40 @@ def test_callback_on_another_worker_uses_one_time_state(db, provider, monkeypatc
             run("UPDATE oidc_authorizations SET expires_at = 0")
         assert second.post(PREFIX + "/callback", json=expired).status_code == 400
         assert len(provider.exchanges) == 1
+
+
+def test_seat_limit_registration_is_transactional_under_race(db, monkeypatch):
+    monkeypatch.setenv("MAX_SEATS", "2")
+    with TestClient(create_app(db, require_auth=True)) as client:
+        def register(index):
+            return client.post("/api/auth/register", json={
+                "username": f"race-{index}", "password": secrets.token_urlsafe(16),
+            })
+
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            responses = list(pool.map(register, range(6)))
+        assert sum(response.status_code == 201 for response in responses) == 2
+        denied = [response for response in responses if response.status_code == 403]
+        assert len(denied) == 4
+        assert all(response.json()["detail"]["code"] == "SEAT_LIMIT_REACHED" for response in denied)
+        assert all(response.json()["detail"]["seat_limit"] == 2 for response in denied)
+        with db.transaction() as run:
+            assert run("SELECT COUNT(*) AS count FROM accounts").fetchone()["count"] == 2
+
+
+def test_oidc_seat_limit_blocks_new_account_but_allows_existing_user(db, provider, monkeypatch):
+    monkeypatch.setenv("SEAT_LIMIT", "1")
+    provider.claims.update(email="member@example.test", email_verified=True)
+    with oidc_client(db, provider) as client:
+        registered = client.post("/api/auth/register", json={
+            "username": "member@example.test", "password": secrets.token_urlsafe(16),
+        })
+        assert registered.status_code == 201
+        existing = client.post(PREFIX + "/callback", json=provider.begin(client))
+        assert existing.status_code == 200, existing.text
+        provider.claims.update(email="new-member@example.test", sub=secrets.token_urlsafe(8))
+        denied = client.post(PREFIX + "/callback", json=provider.begin(client))
+        assert denied.status_code == 403
+        assert denied.json()["detail"]["code"] == "SEAT_LIMIT_REACHED"
+        with db.transaction() as run:
+            assert run("SELECT COUNT(*) AS count FROM accounts").fetchone()["count"] == 1

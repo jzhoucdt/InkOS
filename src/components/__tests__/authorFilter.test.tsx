@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CanvasInteractionProvider } from '../../canvas/canvasInteraction';
 import { InkCanvas } from '../../canvas/InkCanvas';
 import { newDocument } from '../../store/library';
-import { authorFilterHelper, selectActiveLayers, useInkStore } from '../../store/useInkStore';
+import { AI_AUTHOR_KEY, authorFilterHelper, selectActiveLayers, useInkStore } from '../../store/useInkStore';
 import type { Stroke } from '../../types/ink';
 import { LayerPanel } from '../LayerPanel';
 
@@ -30,8 +30,17 @@ describe('author filters', () => {
   let mount: HTMLDivElement;
   let root: Root;
   const panel = <LayerPanel ownerDocId={board.id} resourceKind="canvas" targetId={targetId} />;
-  const buttons = () => Array.from(mount.querySelectorAll<HTMLButtonElement>('[aria-label="作者筛选"] button'));
-  const click = (label: string) => act(() => buttons().find((button) => button.textContent === label)!.click());
+  const buttons = () => Array.from(mount.querySelectorAll<HTMLButtonElement>('[aria-label="作者筛选"] button[title^="高亮 "]'));
+  const click = (label: string) => act(() => buttons().find((button) => button.title === `高亮 ${label}`)!.click());
+  const toggleVisibility = (label: string) => act(() => {
+    const authorId = label === 'AI' ? AI_AUTHOR_KEY : label;
+    const visible = !useInkStore.getState().hiddenAuthorIds.includes(authorId);
+    mount.querySelector<HTMLButtonElement>(`[aria-label="${visible ? '隐藏' : '显示'} ${label}"]`)!.click();
+  });
+  const resetVisibility = () => act(() => {
+    Array.from(mount.querySelectorAll<HTMLButtonElement>('[aria-label="作者筛选"] button'))
+      .find((button) => button.textContent === '显示所有笔迹')?.click();
+  });
 
   beforeEach(() => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
@@ -60,14 +69,19 @@ describe('author filters', () => {
 
   it('only lists authors in this document, merges AI sources and resets all toggles', async () => {
     await act(() => root.render(panel));
-    expect(buttons().map((button) => button.textContent)).toEqual(['Ada', 'Bo', 'AI']);
+    expect(buttons().map((button) => button.title.replace('高亮 ', ''))).toEqual(['Ada', 'Bo', 'AI']);
     await click('Ada');
     await click('AI');
-    expect(buttons()[0].getAttribute('aria-pressed')).toBe('false');
+    expect(useInkStore.getState().highlightedAuthorId).toBe(AI_AUTHOR_KEY);
+    act(() => Array.from(mount.querySelectorAll<HTMLButtonElement>('[aria-label="作者筛选"] button'))
+      .find((button) => button.textContent === '显示全部作者')!.click());
+    expect(useInkStore.getState().highlightedAuthorId).toBeNull();
+    toggleVisibility('Ada');
+    toggleVisibility('AI');
     expect(useInkStore.getState().hiddenAuthorIds).toEqual(['Ada', 'via:mcp']);
-    await click('Ada');
+    toggleVisibility('Ada');
     expect(useInkStore.getState().hiddenAuthorIds).toEqual(['via:mcp']);
-    await click('全部显示');
+    resetVisibility();
     expect(useInkStore.getState().hiddenAuthorIds).toEqual([]);
     expect(useInkStore.getState().strokesByTarget[targetId]).toBe(strokes);
   });
@@ -77,7 +91,7 @@ describe('author filters', () => {
     await act(() => root.render(panel));
     expect(mount.querySelector('[aria-label="作者筛选"]')).toBeNull();
     act(() => useInkStore.setState({ strokesByTarget: { [targetId]: [legacy, strokes[4]] } }));
-    expect(buttons().map((button) => button.textContent)).toEqual(['AI']);
+    expect(buttons().map((button) => button.title.replace('高亮 ', ''))).toEqual(['AI']);
   });
 
   it.each(['ai-review', 'custom:assistant'])('filters %s ink independently of its author', async (layerId) => {
@@ -87,9 +101,9 @@ describe('author filters', () => {
     const ink = [strokes[1], { ...strokes[1], id: 'review', layerId }];
     useInkStore.setState({ documents: [{ ...board, layers }], strokesByTarget: { [targetId]: ink } });
     await act(() => root.render(panel));
-    expect(buttons().map((button) => button.textContent)).toEqual(['Ada', 'AI']);
-    await click('AI');
-    expect(buttons()[1].getAttribute('aria-pressed')).toBe('false');
+    expect(buttons().map((button) => button.title.replace('高亮 ', ''))).toEqual(['Ada', 'AI']);
+    toggleVisibility('AI');
+    expect(mount.querySelector<HTMLButtonElement>('[aria-label="显示 AI"]')?.getAttribute('aria-pressed')).toBe('false');
     const state = useInkStore.getState();
     expect(ink.filter(authorFilterHelper(state.hiddenAuthorIds, selectActiveLayers(state)))).toEqual([strokes[1]]);
   });
@@ -103,8 +117,8 @@ describe('author filters', () => {
     </CanvasInteractionProvider>));
     const canvas = mount.querySelector<HTMLElement>('.ink-canvas')!;
     Object.assign(canvas, { setPointerCapture: vi.fn(), hasPointerCapture: () => true, releasePointerCapture: vi.fn() });
-    await click('Ada');
-    await click('AI');
+    toggleVisibility('Ada');
+    toggleVisibility('AI');
     expect(useInkStore.getState().selectionByTarget[targetId]).toEqual(['b']);
     const state = useInkStore.getState();
     act(() => state.setTargetSelection(targetId, [], { recordHistory: false }));

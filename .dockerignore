@@ -1,0 +1,16 @@
+.git
+.github
+.pytest_cache
+.venv
+node_modules
+dist
+release-assets
+src-tauri/target
+src-tauri/gen
+server/data
+server/.pytest_cache
+**/__pycache__
+*.pyc
+.env
+.env.*
+!.env.example

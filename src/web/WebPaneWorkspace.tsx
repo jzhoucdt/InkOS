@@ -12,7 +12,7 @@ function WebPlayer({ address, title }: { address: WebPaneAnchor; title: string }
   const embed = webPaneEmbedUrl(address.url, address.timestampSec);
   const guidance = <div className="web-pane-guide ink-material-l2">
     <Monitor size={15} aria-hidden="true" />
-    <span>使用 InkOS 桌面版浏览任意学习网站、同步视频时间并截取区域。</span>
+    <span>使用 素幅 桌面版浏览任意学习网站、同步视频时间并截取区域。</span>
   </div>;
   if (!embed) return <div className="web-pane-fallback">
     <Globe size={26} aria-hidden="true" />

@@ -4,6 +4,7 @@ import { getArtboardBounds } from '../canvas/paperRenderer';
 import { downloadExport, exportDocuments, type ExportOptions, type FocusedExportContext, type WorkspaceExportContext } from '../export/exportEngine';
 import { listPdfPages } from '../pdf/pdfPageOrder';
 import type { InkDocument, InkSelection } from '../types/ink';
+import { useInkStore } from '../store/useInkStore';
 import { LiquidPillButton } from '../ui/glass/LiquidPillButton';
 import { LiquidSegmented } from '../ui/glass/LiquidSegmented';
 import { LiquidSelect } from '../ui/glass/LiquidSelect';
@@ -16,7 +17,7 @@ const modes: { id: Mode; title: string; desc: string; ext: string; icon: LucideI
   { id: 'annotated-pdf', title: '矢量 PDF', desc: '原文 + 矢量墨迹，可选附加草稿纸', ext: '.pdf', icon: FileText },
   { id: 'canvas', title: '高清画布', desc: 'PNG / SVG / PDF 位图或矢量快照', ext: '.png', icon: FileImage },
   { id: 'markdown', title: 'Markdown + LaTeX', desc: '笔记、公式与图片附件打包', ext: '.md', icon: FileType2 },
-  { id: 'inkos', title: '.inkos 备份', desc: '无损归档，可完整导回 InkOS', ext: '.inkos', icon: Package },
+  { id: 'inkos', title: '.inkos 备份', desc: '无损归档，可完整导回 素幅', ext: '.inkos', icon: Package },
 ];
 
 /** Parses a page range like "1, 3-5" against `total` pages; returns an error message for invalid input. */
@@ -51,6 +52,9 @@ function yieldToBrowser() {
 }
 
 export function ExportModal({ documents, selectedPages, selection, forceZip, folderName, focused, workspace, onClose }: ExportModalProps) {
+  const isSharedWorkspace = useInkStore((state) => state.isSharedWorkspace);
+  const allowForkExport = useInkStore((state) => state.allowForkExport);
+  const exportAllowed = !isSharedWorkspace || allowForkExport;
   const focusedCanvas = focused?.kind === 'canvas' || focused?.kind === 'companion';
   const boards = focused ? (focusedCanvas ? [focused.ownerDoc] : []) : documents.filter(({ kind }) => kind === 'board');
   const hasPages = focused ? !focusedCanvas : boards.length !== documents.length;
@@ -81,7 +85,7 @@ export function ExportModal({ documents, selectedPages, selection, forceZip, fol
   };
   const range = showPages && options.pageScope === 'range' ? parsePageRange(options.range, totalPages) : null;
   const invalid = !workspaceScope && Boolean(range && (range.error || !range.pages.length));
-  const currentTitle = focused?.resource?.label ?? documents[0]?.title ?? 'InkOS';
+  const currentTitle = focused?.resource?.label ?? documents[0]?.title ?? '素幅';
   const title = folderName ? `导出文件夹「${folderName}」` : workspaceScope && workspace ? `导出工作区「${workspace.title}」`
     : focused ? `导出「${currentTitle}」` : documents.length === 1 ? `导出「${documents[0].title}」` : `批量导出 ${documents.length} 个文档`;
   const subtitle = workspaceScope && workspace ? `工作区包含 ${workspace.documents.length} 份资料和 ${workspace.canvases.length} 张画布`
@@ -100,7 +104,7 @@ export function ExportModal({ documents, selectedPages, selection, forceZip, fol
 
   async function submit(event: FormEvent) {
     event.preventDefault();
-    if (exporting.current || invalid || documents.length === 0) return;
+    if (!exportAllowed || exporting.current || invalid || documents.length === 0) return;
     exporting.current = true;
     setError('');
     setStage(0);
@@ -125,7 +129,7 @@ export function ExportModal({ documents, selectedPages, selection, forceZip, fol
     }
   }
 
-  return (
+  return exportAllowed ? (
     <Dialog title={title} className="ink-export-dialog" headless onClose={() => { if (!exporting.current) onClose(); }}>
       <form className="export-form" onSubmit={(event) => void submit(event)}>
         <fieldset disabled={busy} className="export-fieldset">
@@ -309,5 +313,7 @@ export function ExportModal({ documents, selectedPages, selection, forceZip, fol
         </fieldset>
       </form>
     </Dialog>
-  );
+  ) : <Dialog title="导出不可用" className="ink-export-dialog" onClose={onClose}>
+    <div className="export-body"><p role="status">房主已关闭另存与导出。</p></div>
+  </Dialog>;
 }

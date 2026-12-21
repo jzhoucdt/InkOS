@@ -7,6 +7,8 @@ import { getRoomBlobCache } from './roomBlobCache';
 import { createSyncClient, SyncHttpError, type BlobDownloadProgress, type ShareAuthHeaders, type SyncConfig } from './syncClient';
 import { RANGE_STREAM_THRESHOLD } from './transferConstants';
 import { assertWorkspaceSyncAccount, downloadDocumentBlob } from './workspaceSync';
+import { recordOnDemandCacheAccess, touchWorkspaceOnDemandCache, evictOnDemandCacheLru } from './onDemandCache';
+import { useInkStore } from '../store/useInkStore';
 
 export { InkPdfRangeTransport } from '../pdf/inkPdfRangeTransport';
 
@@ -36,6 +38,9 @@ export async function openPdfSourceWithWaterfall(sync: SyncConfig, options: Open
     ? await getRoomBlobCache(sha256, docId, workspaceId) : undefined;
   signal?.throwIfAborted();
   const cached = shared ? await roomCache?.read() : (await inkDb.blobs.get(sha256))?.blob;
+  const sourceDoc = !shared ? await inkDb.documents.get(workspaceId ?? docId) : undefined;
+  const cloudOnly = sourceDoc?.syncState === 'cloud-only';
+  if (cloudOnly) await touchWorkspaceOnDemandCache(workspaceId ?? docId);
   if (cached) {
     roomCache?.markSource('local', name);
     return { mode: 'bytes', bytes: new Uint8Array(await cached.arrayBuffer()), channel: 'local' };
@@ -60,6 +65,13 @@ export async function openPdfSourceWithWaterfall(sync: SyncConfig, options: Open
       ? await client.downloadBlob(sha256, onProgress, { signal: downloadSignal })
       : await downloadDocumentBlob(config, sha256, onProgress, { documentId: docId, name, signal: downloadSignal });
     const bytes = new Uint8Array(await blob.arrayBuffer());
+    if (cloudOnly) {
+      const id = workspaceId ?? docId;
+      await recordOnDemandCacheAccess(id, sha256, blob.size, 'pdf');
+      const settings = useInkStore.getState().workspaceSettings;
+      void evictOnDemandCacheLru({ maxBytes: settings.onDemandCacheMaxBytes, ttlDays: settings.onDemandCacheTtlDays,
+        activeWorkspaceId: id }).catch(() => undefined);
+    }
     if (roomCache) {
       if (await sha256Bytes(bytes.buffer) !== sha256) throw new Error('PDF 文件校验失败，请重新下载');
       downloadSignal?.throwIfAborted();
@@ -70,7 +82,7 @@ export async function openPdfSourceWithWaterfall(sync: SyncConfig, options: Open
   };
 
   const totalLength = head?.contentLength;
-  if (head?.exists && head.acceptRanges && totalLength != null && totalLength > (shared || roomCache ? 0 : RANGE_STREAM_THRESHOLD)) {
+  if (!cloudOnly && head?.exists && head.acceptRanges && totalLength != null && totalLength > (shared || roomCache ? 0 : RANGE_STREAM_THRESHOLD)) {
     const fetchBytes = client.createBlobRangeReader(sha256, 'pdf_range', totalLength);
     const db = shared ? roomCache?.db : inkDb;
     const read = db ? cachedPdfReader(db, sha256, totalLength, fetchBytes) : fetchBytes;

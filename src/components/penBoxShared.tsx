@@ -21,7 +21,7 @@ export type PenKind = Exclude<BrushKind, 'eraser'>;
 export const brushIcons: Record<PenKind, LucideIcon> = { gel: Pen, fountain: Feather, ballpoint: Pen, pencil: Pencil, highlighter: Highlighter, engineering: ArrowUpRight, neon: Sparkles };
 export const brushLabels: Record<PenKind, string> = { gel: '签字笔', fountain: '钢笔', ballpoint: '圆珠笔', pencil: '铅笔', highlighter: '荧光笔', engineering: '工程笔', neon: '霓虹发光笔' };
 export const brushShort: Record<PenKind, string> = { gel: '签字', fountain: '钢笔', ballpoint: '圆珠', pencil: '铅笔', highlighter: '荧光', engineering: '工程', neon: '霓虹' };
-export const penKinds: PenKind[] = ['gel', 'fountain', 'pencil', 'highlighter', 'engineering', 'neon'];
+export const penKinds: PenKind[] = ['gel', 'fountain', 'ballpoint', 'pencil', 'highlighter', 'engineering', 'neon'];
 export const engineeringModes: [EngineeringSubMode, string][] = [['dashed', '虚线'], ['dotted', '点线'], ['arrow', '箭头']];
 const pressurePresets = [['轻柔', 0.7], ['线性', 1], ['硬朗', 1.5]] as const;
 const neonSwatches = ['#00A8FF', '#10E860', '#FF2A9D', '#FF6B00', '#A855F7', '#FFE600'];
@@ -373,10 +373,13 @@ function PressureCurve({ pressureGamma }: { pressureGamma?: number }) {
   </div>;
 }
 
-export function SelectionBadge({ count, className = '' }: { count: number; className?: string }) {
-  return <div className={`ink-selection-badge ${className}`} role="status" data-ink-pen-ui="selection-badge">
+export function SelectionBadge({ count, className = '', style, concise = false }: {
+  count: number; className?: string; style?: React.CSSProperties; concise?: boolean;
+}) {
+  return <div className={`ink-selection-badge ${className}`} style={style} role="status" data-ink-pen-ui="selection-badge">
     <span className="ink-selection-badge-dot" aria-hidden="true" />
-    正在编辑选区{count > 0 && <span className="font-mono-tabular"> · {count}</span>}
+    {concise ? <span>已选 <span className="font-mono-tabular">{count}</span> 笔</span>
+      : <>正在编辑选区{count > 0 && <span className="font-mono-tabular"> · {count}</span>}</>}
   </div>;
 }
 

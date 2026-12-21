@@ -223,7 +223,7 @@ button.collab-presence-row[aria-pressed='true'] {
 
 .collab-presence-live-dot {
   margin-inline-start: 2px;
-  animation: collab-live-breathe 2.4s ease-in-out infinite;
+  animation: collab-live-breathe 2.4s ease-in-out 1;
 }
 
 .collab-presence-avatar[data-collab-tooltip]::after,

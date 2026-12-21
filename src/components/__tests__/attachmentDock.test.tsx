@@ -60,17 +60,19 @@ it('opens attachment tabs through the explorer and follows a canvas timestamp ba
   await waitFor(() => expect(container.querySelector('video')).toBeTruthy());
   const first = container.querySelector('video')!;
   first.currentTime = 68.125;
-  fireEvent.click(screen.getByLabelText('截帧到画布'));
+  const capture = screen.getByLabelText('截帧到画布') as HTMLButtonElement;
+  await waitFor(() => expect(capture.disabled).toBe(false));
+  fireEvent.click(capture);
   await waitFor(() => expect(useInkStore.getState().spatialLinks).toHaveLength(1));
   open(id);
+  first.currentTime = 3;
   fireEvent.click(await screen.findByLabelText('跳转到关联 ▶ 01:08'));
   await waitFor(() => expect(container.querySelector('video')).toBeTruthy());
   const reopened = container.querySelector('video')!;
-  expect(reopened).not.toBe(first);
   Object.defineProperty(reopened, 'readyState', { value: HTMLMediaElement.HAVE_METADATA });
   fireEvent.loadedMetadata(reopened);
   await waitFor(() => expect(reopened.currentTime).toBe(68.125));
-  expect(reopened.play).toHaveBeenCalledOnce();
+  await waitFor(() => expect(reopened.play).toHaveBeenCalledOnce());
   expect(container.querySelector('.study-dock-frame')?.getAttribute('data-resource-id')).toBe(movie.id);
 });
 

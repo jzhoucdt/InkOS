@@ -14,7 +14,7 @@
     用于跨版本相对对比。
 
 CLI:
-  python scripts/perf/backend-bench.py --out bench/output/backend-baseline.json \
+  python scripts/perf/backend-bench.py --out bench/results/backend-baseline.json \
       --iterations 20 --warmup 5 --seed-docs 200 --seed-strokes 5000
 """
 from __future__ import annotations
@@ -178,7 +178,7 @@ def bench_endpoint(
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--out", default="bench/output/backend-baseline.json")
+    parser.add_argument("--out", default="bench/results/backend-baseline.json")
     parser.add_argument("--iterations", type=int, default=20)
     parser.add_argument("--warmup", type=int, default=5)
     parser.add_argument("--seed-docs", type=int, default=200)

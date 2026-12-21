@@ -29,6 +29,7 @@ interface Content {
   layers: ReadonlySet<LayerId>;
   layerOrder?: ReadonlyMap<LayerId, number>;
   layerOpacity?: ReadonlyMap<LayerId, number>;
+  strokeOpacity?: (stroke: Stroke) => number;
   resolveLayer?: (stroke: Stroke) => LayerId;
   hidden: ReadonlySet<string>;
   fade?: { ids: ReadonlySet<string>; startedAt: number; bounds: BBox[] };
@@ -48,12 +49,14 @@ function compareStrokes(content: Content, a: Stroke, b: Stroke): number {
 
 function drawLayerStroke(ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D, content: Content,
   stroke: Stroke, geometry?: PreparedStrokeGeometry, cache = true, dimmed = false): boolean {
+  const authorOpacity = content.strokeOpacity?.(stroke) ?? 1;
   let opacity = content.layerOpacity?.get(layerId(content, stroke));
+  if (authorOpacity !== 1) opacity = (opacity ?? 1) * authorOpacity;
   if (content.fade?.ids.has(stroke.id)) {
     opacity = (opacity ?? 1) * strokeFadeOpacity(content.fade.startedAt, performance.now());
   }
   if (opacity !== undefined && opacity <= 0) return false;
-  if (dimmed) drawStroke(ctx, stroke, content.darkPaper, cache, geometry, opacity, true);
+  if (dimmed) drawStroke(ctx, stroke, content.darkPaper, cache, geometry, opacity ?? 1, true);
   else if (opacity === undefined) drawStroke(ctx, stroke, content.darkPaper, cache, geometry);
   else drawStroke(ctx, stroke, content.darkPaper, cache, geometry, opacity);
   return true;
@@ -433,7 +436,8 @@ export class InkTileCache {
     const changes = strokeChanges ?? (before && getIncrementalStrokeChanges(before.strokes, content.strokes));
     if (changes?.removed.length) releaseRasterStrokes(changes.removed);
     if (!before || before.darkPaper !== content.darkPaper || before.layerOrder !== content.layerOrder ||
-      before.layerOpacity !== content.layerOpacity || before.layers !== content.layers || before.resolveLayer !== content.resolveLayer) {
+      before.layerOpacity !== content.layerOpacity || before.strokeOpacity !== content.strokeOpacity ||
+      before.layers !== content.layers || before.resolveLayer !== content.resolveLayer) {
       for (const tile of this.tiles.values()) releaseTile(tile);
       this.tiles.clear();
       this.contentRevision++;
@@ -708,7 +712,7 @@ export class InkTileCache {
         width: placement.width + 2 * gutter, height: placement.height + 2 * gutter, scale,
         translateX: gutter + phaseX - tile.x * scale, translateY: gutter + phaseY - tile.y * scale,
         darkPaper: content.darkPaper, zoom, bounds: worldBounds(frame, placementBounds(placement), gutter),
-        opacities: layerOpacity && tile.strokes.map((stroke) => layerOpacity.get(layerId(content, stroke)) ?? 1),
+        opacities: tile.strokes.map((stroke) => (layerOpacity?.get(layerId(content, stroke)) ?? 1) * (content.strokeOpacity?.(stroke) ?? 1)),
       },
       strokes: tile.strokes,
     });

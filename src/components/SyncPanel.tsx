@@ -1,6 +1,7 @@
-import { AlertCircle, Check, Download, GitMerge, RefreshCw, WifiOff } from 'lucide-react';
+import { AlertCircle, Check, Download, GitMerge, LogOut, RefreshCw, WifiOff } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { inkDb } from '../db/inkDb';
+import { useInkStore } from '../store/useInkStore';
 import { LiquidPillButton } from '../ui/glass/LiquidPillButton';
 import {
   buildDiagnosticPackage,
@@ -13,6 +14,8 @@ import {
   type DiagnosticPackage,
 } from '../sync/deviceSyncState';
 import './transferStatusPill.css';
+import { requestAccountLogout } from './LogoutConfirmModals';
+import { LifeosAccountLink } from './SuiteControls';
 
 const statusLabels: Record<DeviceSyncStatus, string> = {
   idle: '空闲',
@@ -48,6 +51,7 @@ function formatTime(timestamp: number | null): string {
 
 function DeviceRow({ record }: { record: DeviceSyncRecord }) {
   const StatusIcon = statusIcons[record.status];
+  const statusLabel = record.status === 'idle' && record.lastSuccessAt !== null ? '已同步' : statusLabels[record.status];
   return <li className="sync-panel-row" data-device-status={record.status} data-device-local={record.isLocal}>
     <div className="sync-panel-row-heading">
       <span className="sync-panel-device">
@@ -57,7 +61,7 @@ function DeviceRow({ record }: { record: DeviceSyncRecord }) {
       </span>
       <span className="sync-panel-status" data-status={record.status} role="status">
         <StatusIcon size={12} strokeWidth={1.5} aria-hidden="true" />
-        {statusLabels[record.status]}
+        <span>{statusLabel}</span>
       </span>
     </div>
     <div className="sync-panel-meta font-mono-tabular">
@@ -84,6 +88,7 @@ function defaultDownload(pkg: DiagnosticPackage, fileName: string): void {
 
 export function SyncPanel({ onResync, onExportDiagnostics }: SyncPanelProps) {
   const [records, setRecords] = useState<DeviceSyncRecord[]>([]);
+  const signedIn = useInkStore((state) => Boolean(state.workspaceSettings.authToken));
 
   useEffect(() => {
     let mounted = true;
@@ -117,6 +122,10 @@ export function SyncPanel({ onResync, onExportDiagnostics }: SyncPanelProps) {
       <LiquidPillButton size="sm" variant="subtle" bucket="lg-refract-pill-sm" onClick={exportDiagnostics}>
         <Download size={12} strokeWidth={1.5} aria-hidden="true" />导出诊断包
       </LiquidPillButton>
+      <LifeosAccountLink className="sync-panel-account-link" />
+      {signedIn && <LiquidPillButton size="sm" variant="danger" onClick={requestAccountLogout}>
+        <LogOut size={12} strokeWidth={1.5} aria-hidden="true" />退出登录
+      </LiquidPillButton>}
     </div>
   </section>;
 }

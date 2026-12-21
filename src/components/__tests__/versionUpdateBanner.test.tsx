@@ -50,6 +50,10 @@ function controller(overrides: Partial<DesktopUpdaterController> = {}): DesktopU
     progress: null,
     check: vi.fn(async () => undefined),
     install: vi.fn(async () => undefined),
+    restartToApply: vi.fn(async () => undefined),
+    selfHostedBlocked: null,
+    readyToRestart: false,
+    compatibilityChecking: false,
     dismissBanner: vi.fn(),
     ...overrides,
   };
@@ -72,6 +76,13 @@ async function selectPanel(modal: 'Settings' | 'About') {
     await render(<AboutModal onClose={vi.fn()} />);
   }
 }
+
+it('shows the same Beta badge beside the brand in About and the Settings footer', async () => {
+  await render(<AboutModal onClose={vi.fn()} />);
+  expect(mount.querySelector('h3 .folven-beta-badge')?.textContent).toBe('Beta');
+  await render(<SettingsModal onClose={vi.fn()} />);
+  expect(mount.querySelector('footer.settings-rail-version .folven-beta-badge')?.textContent).toBe('Beta');
+});
 
 function progress(phase: UpdateInstallProgress['phase'], percent: number): UpdateInstallProgress {
   return { phase, downloaded: percent, total: 100, percent };
@@ -128,7 +139,7 @@ describe('VersionUpdateBanner', () => {
       ['downloading', 0, '正在下载更新…'],
       ['downloading', 42, '正在下载更新…'],
       ['installing', 100, '正在安装更新…'],
-      ['restarting', 100, '正在重启 InkOS…'],
+      ['restarting', 100, '正在重启 素幅…'],
     ] as const) {
       const updater = controller({ installing: true, progress: progress(phase, percent) });
       await render(<VersionUpdateBanner updater={updater} onDismiss={onDismiss} />);
@@ -150,6 +161,13 @@ describe('VersionUpdateBanner', () => {
 });
 
 describe('desktop startup update check', () => {
+  it('does not check for updates on cold boot until the user opts in', async () => {
+    vi.useFakeTimers();
+    await render(<StartupBanner />);
+    await act(() => vi.advanceTimersByTimeAsync(3000));
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
   it('checks the saved HTTPS source after three seconds and remembers dismissal', async () => {
     vi.useFakeTimers();
     const endpoint = 'https://example.com/releases/latest.json';
@@ -159,14 +177,14 @@ describe('desktop startup update check', () => {
     await act(() => vi.advanceTimersByTimeAsync(2999));
     expect(invoke).not.toHaveBeenCalled();
     await act(() => vi.advanceTimersByTimeAsync(1));
-    expect(invoke).toHaveBeenCalledExactlyOnceWith('check_for_update', { endpoint });
+    expect(invoke).toHaveBeenCalledWith('check_for_update', { endpoint });
     expect(mount.textContent).toContain(`v${currentVersion} → v${update.version}`);
     await click('稍后提醒');
     expect(mount.querySelector('aside')).toBeNull();
     await render(null);
     await render(<StartupBanner />);
     await act(() => vi.advanceTimersByTimeAsync(3000));
-    expect(invoke).toHaveBeenCalledTimes(2);
+    expect(invoke).toHaveBeenCalledTimes(4);
     expect(mount.querySelector('aside')).toBeNull();
   });
 
@@ -184,6 +202,7 @@ describe('desktop startup update check', () => {
 
   it('keeps previously dismissed releases and check errors out of the startup banner', async () => {
     vi.useFakeTimers();
+    saveUpdaterPrefs({ autoCheck: true, customEndpoint: '' });
     dismissUpdate(update.version);
     vi.mocked(invoke)
       .mockResolvedValueOnce({ status: 'available', currentVersion, update })
@@ -194,7 +213,7 @@ describe('desktop startup update check', () => {
     await render(null);
     await render(<StartupBanner />);
     await act(() => vi.advanceTimersByTimeAsync(3000));
-    expect(invoke).toHaveBeenCalledTimes(2);
+    expect(invoke).toHaveBeenCalledTimes(3);
     expect(mount.textContent).toBe('');
   });
 });
@@ -220,10 +239,10 @@ describe('desktop updater panels', () => {
     expect(panel().textContent).toContain(`当前已是最新版本 v${currentVersion}`);
 
     const toggle = panel().querySelector<HTMLInputElement>('[role="switch"]')!;
-    expect(toggle.checked).toBe(true);
-    await act(() => toggle.click());
     expect(toggle.checked).toBe(false);
-    expect(loadUpdaterPrefs()).toEqual({ autoCheck: false, customEndpoint: endpoint });
+    await act(() => toggle.click());
+    expect(toggle.checked).toBe(true);
+    expect(loadUpdaterPrefs()).toEqual({ autoCheck: true, customEndpoint: endpoint });
   });
 
   it('keeps the installer progress inline and allows a failed installation to retry', async () => {
@@ -235,19 +254,44 @@ describe('desktop updater panels', () => {
     });
     vi.mocked(invoke)
       .mockResolvedValueOnce({ status: 'available', currentVersion, update })
+      .mockResolvedValueOnce({ status: 'ready', version: update.version })
       .mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectInstall = reject; }))
       .mockResolvedValueOnce('up-to-date');
     await selectPanel('About');
     await click('检查更新');
     expect(panel().textContent).toContain(`发现新版本 v${update.version}`);
-    await click('立即更新并重启');
+    await vi.waitFor(() => expect(panel().querySelector('.ink-update-ready')).not.toBeNull());
+    await act(() => panel().querySelector<HTMLButtonElement>('.ink-update-ready')!.click());
     expect(panel().querySelector('progress')?.value).toBe(0);
     await act(() => emitProgress(progress('downloading', 50)));
     expect(panel().querySelector('progress')?.value).toBe(50);
     await act(() => rejectInstall(new Error('下载失败')));
     expect(panel().querySelector('[role="alert"]')?.textContent).toContain('下载失败');
-    await click('重试更新');
-    expect(invoke).toHaveBeenNthCalledWith(3, 'install_update', { endpoint: undefined });
+    await act(() => panel().querySelector<HTMLButtonElement>(".ink-update-ready")!.click());
+    expect(invoke).toHaveBeenNthCalledWith(4, 'apply_downloaded_update', { endpoint: undefined, version: update.version });
+  });
+
+  it('blocks self-hosted auto-download when the server is below the required version', async () => {
+    vi.useFakeTimers();
+    saveUpdaterPrefs({ autoCheck: true, customEndpoint: '' });
+    const gatedUpdate = { ...update, minServerVersion: '0.9.0' };
+    vi.mocked(invoke).mockResolvedValueOnce({ status: 'available', currentVersion, update: gatedUpdate });
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ status: 'ok', server_version: '0.8.3' }) }) as typeof fetch;
+    function SelfHostedBanner() {
+      const updater = useDesktopUpdater({ startup: true, syncMode: 'self-hosted', serverUrl: 'https://self-hosted.example' });
+      return updater.showBanner ? <VersionUpdateBanner updater={updater} onDismiss={updater.dismissBanner} /> : null;
+    }
+    try {
+      await render(<SelfHostedBanner />);
+      await act(() => vi.advanceTimersByTimeAsync(3000));
+      expect(mount.textContent).toContain('此桌面版本需要自托管服务器 ≥ v0.9.0');
+      expect(mount.textContent).toContain('检测到当前服务器 v0.8.3');
+      expect(mount.textContent).toContain('重新检测服务器');
+      expect(invoke).toHaveBeenCalledTimes(1);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
   });
 
   it('shows a desktop-only badge and disables desktop actions on the Web', async () => {

@@ -55,7 +55,9 @@ def safe_cursor(run, last_safe_cursor: int, head: int) -> int:
     if last_safe_cursor >= head:
         return head
     rows = run(
-        "SELECT cursor FROM operations WHERE cursor > ? AND cursor <= ? ORDER BY cursor",
+        """SELECT cursor FROM (
+               SELECT cursor FROM operations UNION ALL SELECT cursor FROM retired_operation_cursors
+           ) AS committed WHERE cursor > ? AND cursor <= ? ORDER BY cursor""",
         (last_safe_cursor, head), stream=True,
     )
     try:

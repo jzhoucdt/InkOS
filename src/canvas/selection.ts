@@ -2,6 +2,12 @@ import { computePointsBBox, strokePaths } from '../engine/spatialIndex';
 import { isClosedShape } from '../engine/shapeStroke';
 import type { BBox, CanvasImage, CanvasPageFrame, DocRefCard, InkSelection, PdfClipCard, Stroke } from '../types/ink';
 
+export function applyModifierSelection(currentIds: readonly string[], hitId: string | undefined, additive: boolean): string[] {
+  if (!additive) return hitId ? [hitId] : [];
+  if (!hitId) return [...currentIds];
+  return currentIds.includes(hitId) ? currentIds.filter((id) => id !== hitId) : [...currentIds, hitId];
+}
+
 export function selectedElementIds({ strokes, notes, images, clips, docRefs = [], pageFrames }: InkSelection): string[] {
   return [...strokes, ...notes, ...images, ...clips, ...docRefs, ...pageFrames].map(({ id }) => id);
 }

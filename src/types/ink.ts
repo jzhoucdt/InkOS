@@ -14,6 +14,10 @@ export type CanvasTargetId =
 export type LayerId = string;
 export type LayerMode = 'auto' | 'manual';
 export type AutoLayerKey = 'base' | 'images' | 'highlighter' | 'pencil' | 'gel' | 'fountain' | 'engineering' | 'neon' | 'shape' | 'text' | 'ai-notes';
+export interface InkAuthorship {
+  authorUserId?: string;
+  authorName?: string;
+}
 
 export interface LayerMeta {
   id: LayerId;
@@ -25,6 +29,9 @@ export interface LayerMeta {
   isPdfImportLayer?: boolean;
   autoKey?: AutoLayerKey;
   system?: boolean;
+  /** Shared layers are visible to workspace collaborators. Private drafts remain author-only. */
+  visibility?: 'shared' | 'private';
+  ownerUserId?: string;
 }
 
 /** A pen sample in target coordinates, with pressure in [0, 1] and tilt in degrees. */
@@ -136,11 +143,10 @@ export interface InkTranscription {
   strokeIds?: string[];
 }
 
-export interface Stroke {
+export interface Stroke extends InkAuthorship {
   id: string;
   targetId: CanvasTargetId;
   layerId: LayerId;
-  authorUserId?: string;
   via?: 'gui' | 'mcp' | 'api';
   batchId?: string;
   /** The preset at draw time, so later preset edits preserve existing ink. */
@@ -158,12 +164,14 @@ export interface Stroke {
   /** Marks ink pending recognition. */
   dirty: boolean;
   transcription?: InkTranscription;
+  transcriptionFingerprint?: string;
   createdAt: number;
   updatedAt: number;
 }
 
 export type PaperPattern = 'blank' | 'ruled' | 'dot-ruled' | 'dot' | 'grid' | 'engineering' | 'isometric' | 'cornell';
 export type PaperTone =
+  | 'auto'
   | 'kokuyo'
   | 'cream'
   | 'white'
@@ -202,7 +210,7 @@ export interface StylusSettings {
 }
 
 /** A positioned Markdown note attached to a board, PDF page, or scratchpad. */
-export interface MarkdownNote {
+export interface MarkdownNote extends InkAuthorship {
   id: string;
   targetId: CanvasTargetId;
   layerId?: LayerId;
@@ -222,7 +230,7 @@ export interface MarkdownNote {
 }
 
 /** An image placed on a target, linked to the source PDF rectangle and one-based page. */
-export interface PdfClipCard {
+export interface PdfClipCard extends InkAuthorship {
   id: string;
   targetId: CanvasTargetId;
   layerId?: LayerId;
@@ -231,6 +239,9 @@ export interface PdfClipCard {
   sourceLabel?: string;
   sourceRect: BBox;
   imageDataUrl: string;
+  imageSha256?: string;
+  imageMime?: string;
+  imageBytes?: number;
   imageBlobHash?: string;
   x: number;
   y: number;
@@ -244,7 +255,7 @@ export interface PdfClipCard {
 export type DocRefSizePreset = 'S' | 'M' | 'L';
 export type DocRefPreviewMode = 'crop' | 'fit';
 
-export interface DocRefCard {
+export interface DocRefCard extends InkAuthorship {
   id: string;
   targetId: CanvasTargetId;
   layerId?: LayerId;
@@ -262,7 +273,7 @@ export interface DocRefCard {
   updatedAt: number;
 }
 
-export interface CanvasImage {
+export interface CanvasImage extends InkAuthorship {
   id: string;
   targetId: CanvasTargetId;
   layerId?: LayerId;
@@ -274,11 +285,14 @@ export interface CanvasImage {
   skew?: number;
   crop?: { x: number; y: number; width: number; height: number };
   imageDataUrl: string;
+  imageSha256?: string;
+  imageMime?: string;
+  imageBytes?: number;
   imageBlobHash?: string;
   createdAt: number;
 }
 
-export interface CanvasPageFrame {
+export interface CanvasPageFrame extends InkAuthorship {
   id: string;
   targetId: CanvasTargetId;
   layerId?: LayerId;
@@ -374,6 +388,7 @@ export interface VirtualPdfPage {
 
 export interface InkDocument {
   id: string;
+  externalOrigin?: ExternalFileOrigin;
   parentWorkspaceId?: string | null;
   workspace?: StudyWorkspaceConfig;
   toolWheel?: WorkspaceToolWheel;
@@ -385,10 +400,14 @@ export interface InkDocument {
   pinned: boolean;
   trashedAt: number | null;
   coverDataUrl: string | null;
+  coverBlobSha256?: string | null;
   sourceSha256: string | null;
+  sourceLocalOnly?: boolean;
   thumbnailPacks?: { pdfSha256: string; batches: string[] };
   pageCount: number;
-  syncState: 'synced' | 'syncing' | 'unsynced' | 'error';
+  syncState: 'local-only' | 'synced' | 'cloud-only' | 'pinned-offline' | 'syncing' | 'unsynced' | 'error';
+  pinnedOffline?: boolean;
+  onDemandCachedAt?: number | null;
   syncError?: string;
   readingState: ReadingState;
   lastOpenedAt: number;
@@ -421,13 +440,45 @@ export interface ImageAnnotation {
 export interface WorkspaceResourceGroup {
   id: string;
   name: string;
+  parentId?: string | null;
   collapsed?: boolean;
   order: number;
+  externalMount?: ExternalFolderMount;
+}
+
+export interface ExternalFolderMount {
+  provider: 'baidu' | 'webdav';
+  connectionId?: string;
+  remotePath: string;
+  label?: string;
+  mountedAt?: number;
+}
+
+export interface ExternalFileOrigin {
+  provider: 'baidu' | 'webdav';
+  connectionId?: string;
+  remotePath: string;
+  fsId?: string | number;
+  fileName?: string;
+  size?: number;
+}
+
+export interface ExternalDriveSource {
+  provider: 'baidu' | 'webdav';
+  connectionId?: string;
+  fsId?: string;
+  path: string;
+  size?: number;
+  label?: string;
 }
 
 export interface WorkspaceResource {
   id: string;
   kind: WorkspaceResourceKind;
+  externalSource?: ExternalDriveSource;
+  externalOrigin?: ExternalFileOrigin;
+  sourceLocalOnly?: boolean;
+  sourceBytes?: number;
   blockDoc?: import('../blocknote/blockModel').BlockDocData;
   /** SHA-256 key in the existing source blob store. */
   blobId?: string;
@@ -439,7 +490,7 @@ export interface WorkspaceResource {
   /** Existing storage target used by this workspace canvas without copying its content. */
   legacyTargetId?: CanvasTargetId;
   label: string;
-  groupId?: string;
+  groupId?: string | null;
   order?: number;
   paperOverride?: PaperConfig;
   artboard?: ArtboardConfig;
@@ -580,10 +631,16 @@ export interface WorkspaceSnapshot extends WorkspaceSnapshotMetadata {
   cloudOnly?: false;
 }
 
-export type WorkspaceSnapshotEntry = WorkspaceSnapshot | (WorkspaceSnapshotMetadata & {
+export type CompressedWorkspaceSnapshotEntry = Omit<WorkspaceSnapshot, 'payload'> & {
+  payloadGzip: Uint8Array<ArrayBuffer>;
+};
+
+export type WorkspaceSnapshotEntry = WorkspaceSnapshot | CompressedWorkspaceSnapshotEntry | (WorkspaceSnapshotMetadata & {
   storageSource: 'cloud';
   cloudOnly: true;
 });
+
+export type StoredWorkspaceSnapshotEntry = WorkspaceSnapshotEntry;
 
 export interface TimeMachinePreviewState {
   workspaceId: string;
@@ -636,6 +693,11 @@ export type MathAutoMode = 'silent-suggest' | 'off' | 'always';
 export type WheelZoomSensitivity = 'fine' | 'normal' | 'fast';
 
 export interface WorkspaceSettings {
+  syncMode?: 'local' | 'cloud' | 'self-hosted';
+  defaultSyncMode?: 'cloud' | 'local';
+  startupBehavior?: 'restore_last' | 'always_bookshelf';
+  onDemandCacheMaxBytes?: number;
+  onDemandCacheTtlDays?: number;
   handedness: 'left' | 'right';
   wheelZoomSensitivity?: WheelZoomSensitivity;
   copyWithPaperBackground?: boolean;

@@ -12,11 +12,10 @@ export function getLowLatency2DContext(canvas: HTMLCanvasElement): CanvasRenderi
   if (contexts.has(canvas)) return contexts.get(canvas)!;
   let context: CanvasRenderingContext2D | null = null;
   try {
-    context = canvas.getContext('2d', { desynchronized: true });
+    context = canvas.getContext('2d');
   } catch {
     context = null;
   }
-  context ??= canvas.getContext('2d');
   contexts.set(canvas, context);
   return context;
 }

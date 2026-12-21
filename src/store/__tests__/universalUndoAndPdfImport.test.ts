@@ -12,6 +12,7 @@ import { inkDb } from '../../db/inkDb';
 import { insertImportedPageFrames } from '../../pdf/canvasPageFrameImport';
 import { listPdfPages } from '../../pdf/pdfPageOrder';
 import type { SyncCollection } from '../../sync/syncClient';
+import { encodeStrokeForWire } from '../../sync/strokeCompactCodec';
 import type {
   CanvasImage, CanvasPageFrame, CanvasTargetId, DocRefCard, InkDocument, MarkdownNote, PdfClipCard, SpatialLink, Stroke, VirtualPdfPage,
 } from '../../types/ink';
@@ -98,10 +99,19 @@ async function pendingOperation(collection: SyncCollection, entityId: string) {
 async function expectPersisted<T extends { id: string }>(
   collection: SyncCollection, table: Pick<Table<T, string>, 'get'>, id: string, value: T | undefined,
 ) {
-  expect(await table.get(id)).toEqual(value);
+  const persisted = await table.get(id);
+  const inlineImage = value && (collection === 'images' || collection === 'clips') &&
+    'imageDataUrl' in value && typeof value.imageDataUrl === 'string' && value.imageDataUrl.startsWith('data:image/');
+  if (inlineImage) {
+    expect(persisted).toMatchObject({ ...value, imageDataUrl: '',
+      imageSha256: expect.stringMatching(/^[a-f0-9]{64}$/), imageMime: expect.stringMatching(/^image\//),
+      imageBytes: expect.any(Number) });
+    expect((persisted as unknown as { imageBytes: number }).imageBytes).toBeGreaterThan(0);
+  } else expect(persisted).toEqual(value);
   const operation = await pendingOperation(collection, id);
   expect(operation).toMatchObject({ documentId: workspaceId, action: value ? 'put' : 'delete' });
-  expect(operation.value).toEqual(value);
+  expect(operation.value).toEqual(collection === 'strokes' && value
+    ? encodeStrokeForWire(value as unknown as Stroke) : persisted);
 }
 
 async function expectPersistedStructure() {
@@ -123,6 +133,34 @@ beforeEach(async () => {
   const documents = [board, source];
   await inkDb.documents.bulkPut(documents);
   useInkStore.setState({ documents, activeTabId: workspaceId, libraryReady: true, hydrated: true });
+});
+
+describe('content-addressed image persistence', () => {
+  it('stores image bytes separately while retaining inline pixels in the live canvas state', async () => {
+    const imageDataUrl = `data:image/png;base64,${'aGVsbG8A'.repeat(16_384)}`;
+    const canvasImage = { ...image, id: 'content-addressed-image', imageDataUrl };
+    const clipCard = { ...clip, id: 'content-addressed-clip', imageDataUrl };
+    expect(get().addImage(canvasImage)).toBe(true);
+    expect(get().addClipCard(clipCard)).toBe(true);
+    await get().flushPersistence();
+
+    const imageOp = await pendingOperation('images', canvasImage.id);
+    const clipOp = await pendingOperation('clips', clipCard.id);
+    const imageValue = imageOp.value as CanvasImage;
+    const clipValue = clipOp.value as PdfClipCard;
+    expect(imageValue).toMatchObject({ imageDataUrl: '', imageSha256: expect.stringMatching(/^[a-f0-9]{64}$/),
+      imageMime: 'image/png', imageBytes: expect.any(Number) });
+    expect(clipValue).toMatchObject({ imageDataUrl: '', imageSha256: imageValue.imageSha256,
+      imageMime: 'image/png', imageBytes: imageValue.imageBytes });
+    expect(imageValue.imageBytes).toBeGreaterThan(90_000);
+    expect(JSON.stringify(imageOp)).not.toContain('base64');
+    expect(JSON.stringify(clipOp)).not.toContain('base64');
+    expect(1 - JSON.stringify(imageOp).length / JSON.stringify(canvasImage).length).toBeGreaterThan(0.99);
+    expect(1 - JSON.stringify(clipOp).length / JSON.stringify(clipCard).length).toBeGreaterThan(0.99);
+    expect(await inkDb.blobs.get(imageValue.imageSha256!)).toBeDefined();
+    expect(get().imagesByTarget[targetId].find(({ id }) => id === canvasImage.id)?.imageDataUrl).toBe(imageDataUrl);
+    expect(get().clipsByTarget[targetId].find(({ id }) => id === clipCard.id)?.imageDataUrl).toBe(imageDataUrl);
+  });
 });
 
 afterEach(async () => {

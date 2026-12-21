@@ -6,6 +6,7 @@ import { suiteConfig } from '../../config/suiteConfig';
 import { inkDb } from '../../db/inkDb';
 import { useInkStore } from '../../store/useInkStore';
 import { applyVerifiedAccount, clearActiveSuiteProfile, parseSuiteProfile, refreshActiveSuiteProfile } from '../../sync/ssoClient';
+import * as logoutModals from '../LogoutConfirmModals';
 import { AccountBadge } from '../SuiteControls';
 
 const serverUrl = 'https://sync.example.com';
@@ -36,6 +37,21 @@ afterEach(async () => {
 });
 
 describe('account badge', () => {
+  it('closes the account menu and requests logout confirmation before changing the session', async () => {
+    const requestLogout = vi.spyOn(logoutModals, 'requestAccountLogout');
+    request.mockResolvedValueOnce(Response.json({}));
+    applyVerifiedAccount(account, token);
+    render(<AccountBadge onCloudAuth={vi.fn()} />);
+    const trigger = screen.getByRole('button', { name: 'reader' });
+    await act(async () => { fireEvent.click(trigger); });
+    fireEvent.click(screen.getByRole('button', { name: '退出登录' }));
+
+    expect(requestLogout).toHaveBeenCalledOnce();
+    expect(useInkStore.getState().workspaceSettings.accountId).toBe(account.accountId);
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+    expect(screen.queryByRole('button', { name: '退出登录' })).toBeNull();
+  });
+
   it('resolves desktop profile and protected avatar paths on the server, then falls back to the nickname', async () => {
     const revoke = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
     vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:avatar');
@@ -72,7 +88,7 @@ describe('account badge', () => {
     act(() => useInkStore.getState().setWorkspaceSettings({ authToken: 'different' }));
     expect(useInkStore.getState().workspaceSettings.accountProfile).toBeUndefined();
     expect(screen.queryByRole('button', { name: 'Alex' })).toBeNull();
-    expect(screen.getByRole('button', { name: '我的账户' }).querySelector('img')).toBeNull();
+    expect(screen.getByRole('button', { name: '织野账号 · Folven ID' }).querySelector('img')).toBeNull();
   });
 
   it('uses the verified username without an avatar and ignores a different account response', async () => {

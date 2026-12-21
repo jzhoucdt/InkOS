@@ -35,7 +35,7 @@ describe('workspace tool sets and wheels', () => {
       }
       expect(preset.brushSlots.find(({ kind }) => kind === 'eraser')).toMatchObject({ eraserMode: 'partial' });
     }
-    expect(BUILT_IN_TOOL_SETS[0].brushSlots[0]).toMatchObject({ id: 'math-gel-black', size: 1.5, smoothing: 0.10 });
+    expect(BUILT_IN_TOOL_SETS[0].brushSlots[0]).toMatchObject({ id: 'math-gel-black', size: 1.5, smoothing: 0.28 });
     expect(BUILT_IN_TOOL_SETS[2].suggestedPaper).toEqual({ tone: 'chalkboard', pattern: 'blank' });
   });
 

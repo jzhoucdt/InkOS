@@ -12,7 +12,7 @@ export const DEFAULT_LASER_CONFIG: LaserToolConfig = { color: '#FF2E4C', size: 6
 export const LAST_ACTIVE_TOOL_WHEEL_KEY = 'last-active-tool-wheel';
 
 function brush(id: string, name: string, kind: BrushPreset['kind'], color: string, size: number,
-  opacity = 1, smoothing = 0.10): BrushPreset {
+  opacity = 1, smoothing = 0.28): BrushPreset {
   return { id, name, kind, color, size, opacity, smoothing };
 }
 

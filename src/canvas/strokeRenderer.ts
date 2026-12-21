@@ -139,6 +139,23 @@ function dimmedStrokeColor(color: string, darkPaper: boolean): string {
   return `rgb(${channels.join(' ')} / ${alpha})`;
 }
 
+/** Auto-adapts dark neutral ink (black/charcoal) to crisp chalk-white on dark paper, matching Apple Notes/Freeform. */
+export function adaptStrokeColorForSurface(color: string, isDarkSurface: boolean, brushKind: Stroke['brush']['kind']): string {
+  if (!isDarkSurface || brushKind === 'highlighter' || brushKind === 'neon') return color;
+  if (!/^#(?:[\da-f]{3,4}|[\da-f]{6}|[\da-f]{8})$/i.test(color)) return color;
+  const hex = color.length <= 5 ? Array.from(color.slice(1), (digit) => digit.repeat(2)).join('') : color.slice(1);
+  const red = Number.parseInt(hex.slice(0, 2), 16);
+  const green = Number.parseInt(hex.slice(2, 4), 16);
+  const blue = Number.parseInt(hex.slice(4, 6), 16);
+  const chroma = Math.max(red, green, blue) - Math.min(red, green, blue);
+  const luminance = .2126 * red + .7152 * green + .0722 * blue;
+  if (chroma > 32 || luminance >= 62) return color;
+  const lift = (channel: number, target: number) =>
+    Math.max(196, Math.min(248, Math.round(target - channel * .35))).toString(16).padStart(2, '0');
+  const alpha = hex.length === 8 ? hex.slice(6, 8) : '';
+  return `#${lift(red, 242)}${lift(green, 244)}${lift(blue, 247)}${alpha}`;
+}
+
 function neonHighlight(color: string): string {
   const short = /^#([\da-f])([\da-f])([\da-f])$/i.exec(color);
   const hex = short ? short.slice(1).map((digit) => digit.repeat(2)).join('') : color.slice(1);
@@ -177,7 +194,7 @@ export function drawStroke(
   const { brush, snappedShape, shape } = stroke;
   if (!shape && !stroke.points.length) return;
   ctx.save();
-  const color = dimmed ? dimmedStrokeColor(brush.color, isDarkSurface) : brush.color;
+  const color = dimmed ? dimmedStrokeColor(brush.color, isDarkSurface) : adaptStrokeColorForSurface(brush.color, isDarkSurface, brush.kind);
   ctx.fillStyle = ctx.strokeStyle = color;
   const style = strokeStyle(stroke);
   ctx.globalAlpha = style.opacity * layerOpacity * (dimmed ? .34 : 1);

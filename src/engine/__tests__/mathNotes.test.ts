@@ -79,6 +79,22 @@ describe('exact Math Notes results', () => {
     });
     expect(result?.decimalText).toBeUndefined();
   });
+
+  it.each([
+    ['\\lambda = \\frac{6 \\times 10^{-6} \\times 0.3}{3}', '6e-7'],
+    ['v_0 = 2 + 3 \\times 4', '14'],
+    ['λ = (6 * 10^-6 * 0.3) / 3', '6e-7'],
+    ['\\lambda = \\frac{d \\sin\\theta_3}{3} = \\frac{6 \\times 10^{-6} \\times 0.3}{3}', '6e-7'],
+    ['\\lambda = \\frac{d \\sin\\theta_3}{3} = \\frac{6 \\times 10^{-6} \\times 0.3}{3} =', '6e-7'],
+    ['\\lambda = 1 + 1 = 2', '2'],
+    ['1 + 1 = 2', '2'],
+  ])('evaluates derivation %s as %s', (input, resultText) => {
+    expect(evaluateMathNote(input)).toMatchObject({ resultText, exactText: resultText });
+  });
+
+  it.each(['x + 2 = 5', '2*x = 10', 'x^2 - 4 = 0'])('does not reinterpret equation %s as a derivation', (input) => {
+    expect(evaluateMathNote(input)).toBeNull();
+  });
 });
 
 describe('Math Notes formatting', () => {

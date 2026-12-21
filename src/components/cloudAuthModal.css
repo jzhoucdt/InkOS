@@ -1,8 +1,16 @@
 .ink-dialog.ink-cloud-auth-dialog {
-  --lg-modal-bg: light-dark(rgba(250, 251, 253, .96), rgba(28, 30, 35, .97));
+  --lg-modal-bg: light-dark(#FFFFFF, #161719);
+  --accent: var(--fv-accent-fill, #0a0a0a);
+  --accent-ring: color-mix(in srgb, var(--fv-accent-fill, #0a0a0a) 20%, transparent);
+  border: 1px solid var(--fv-border-hair, #eaeaea);
+  background: var(--fv-bg-canvas, #fff);
   --ink-text-secondary: light-dark(#484b53, #e0e2e9);
   --ink-text-muted: light-dark(#565a61, #c9cdd5);
 }
+
+.ink-cloud-auth-emblem { display: flex; justify-content: center; padding-block: 2px 8px; }
+.ink-cloud-auth-dialog .lg-refract-backdrop { opacity: 0; }
+.ink-cloud-auth-dialog .lg-btn-prominent { color: var(--fv-accent-text-on, #fff); background: var(--fv-accent-fill, #0a0a0a); }
 
 .ink-cloud-auth-fields,
 .ink-cloud-auth-card {
@@ -25,6 +33,10 @@
 
 .ink-cloud-auth-fields .lg-segmented > button {
   min-height: 29px;
+}
+
+.ink-cloud-auth-fields .ink-cloud-auth-login-modes.is-stretch {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
 }
 
 .ink-cloud-auth-field {
@@ -56,6 +68,65 @@
   justify-self: start;
 }
 
+.ink-cloud-auth-link,
+.ink-cloud-auth-account-link {
+  color: var(--fv-ink-primary);
+  font-size: var(--ink-fs-sm, 12px);
+  text-decoration: none;
+  text-underline-offset: 2px;
+}
+
+.ink-cloud-auth-link {
+  justify-self: end;
+}
+
+.ink-cloud-auth-link:hover,
+.ink-cloud-auth-account-link:hover {
+  text-decoration: underline;
+}
+
+.ink-cloud-auth-account-link {
+  justify-self: center;
+  padding-block: 2px 8px;
+}
+
+.ink-cloud-auth-text-button {
+  justify-self: start;
+  padding: 2px 0;
+  border: 0;
+  background: transparent;
+  color: var(--fv-ink-primary);
+  font: inherit;
+  font-size: var(--ink-fs-sm, 12px);
+  cursor: pointer;
+}
+
+.ink-cloud-auth-text-button:disabled {
+  color: var(--ink-text-muted);
+  cursor: default;
+}
+
+.ink-cloud-auth-terms {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr);
+  align-items: start;
+  gap: 8px;
+  color: var(--ink-text-secondary);
+  font-size: var(--ink-fs-sm, 12px);
+  line-height: 1.45;
+}
+
+.ink-cloud-auth-terms input {
+  width: 15px;
+  height: 15px;
+  margin: 1px 0 0;
+  accent-color: var(--accent);
+}
+
+.ink-cloud-auth-dialog .ink-dialog-body {
+  max-height: min(78vh, 720px);
+}
+
 .ink-cloud-auth-message {
   display: flex;
   align-items: center;
@@ -79,7 +150,7 @@
   display: flex;
   justify-content: flex-end;
   gap: 8px;
-  --lg-prominent-bg: color-mix(in srgb, var(--info) 80%, black);
+  --lg-prominent-bg: var(--fv-accent-fill);
 }
 
 .ink-cloud-auth-dialog[data-cloud-captcha] {
@@ -90,6 +161,27 @@ body:has(.ink-cloud-auth-dialog[data-cloud-captcha])::after {
   position: fixed;
   z-index: 99;
   inset: 0;
-  background: rgb(0 0 0 / 35%);
+  background: var(--lg-scrim, rgb(0 0 0 / 35%));
   content: '';
 }
+
+#aliyunCaptcha-mask {
+  z-index: 2147483645 !important;
+}
+
+#aliyunCaptcha-window-popup {
+  z-index: 2147483646 !important;
+}
+
+.ink-dialog.ink-cloud-auth-dialog {
+  background: light-dark(#FFFFFF, #161719);
+  border: 1px solid var(--fv-border-hair);
+}
+.ink-cloud-auth-dialog .ink-dialog-head h2 { display: flex; align-items: center; gap: 10px; }
+.ink-cloud-auth-dialog .ink-dialog-head img { width: 34px; height: 34px; }
+.ink-cloud-auth-dialog .lg-btn-prominent {
+  --lg-prominent-bg: var(--fv-accent-fill);
+  background: var(--fv-accent-fill);
+  color: var(--fv-accent-text-on) !important;
+}
+.ink-cloud-auth-dialog :focus-visible { outline-color: var(--fv-focus-ring); }

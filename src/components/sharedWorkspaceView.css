@@ -1,10 +1,10 @@
 :is(.shared-landing, .shared-toolbar) {
-  --shared-accent: light-dark(#007AFF, #0A84FF);
+  --shared-accent: var(--fv-accent-fill);
   --shared-accent-soft: color-mix(in srgb, var(--shared-accent) 12%, transparent);
 }
 
 .shared-landing {
-  --shared-stage: #F3F4F6;
+  --shared-stage: var(--fv-bg-canvas);
   --shared-grid: rgba(15, 23, 42, 0.038);
   --shared-sheen: rgba(255, 255, 255, 0.28);
   display: grid;
@@ -20,7 +20,7 @@
 }
 
 .dark .shared-landing {
-  --shared-stage: #111317;
+  --shared-stage: var(--fv-bg-canvas);
   --shared-grid: rgba(255, 255, 255, 0.045);
   --shared-sheen: rgba(255, 255, 255, 0.035);
 }
@@ -246,8 +246,47 @@
 
 .shared-workspace-notice > span:last-of-type { overflow-wrap: anywhere; }
 
+.shared-stage1-progress {
+  display: grid;
+  grid-column: 1 / -1;
+  gap: 7px;
+  padding: 2px 4px 0;
+  color: var(--ink-text-secondary);
+  font-size: var(--ink-fs-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.shared-stage1-track {
+  display: block;
+  height: 2px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--shared-accent) 17%, transparent);
+}
+
+.shared-stage1-track > span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--shared-accent);
+  box-shadow: 0 0 8px color-mix(in srgb, var(--shared-accent) 55%, transparent);
+  transition: width 180ms ease-out;
+}
+
 @keyframes shared-spin { to { transform: rotate(360deg); } }
 
 @media (prefers-reduced-motion: reduce) {
   .shared-spinner { animation: none; }
+}
+.shared-export-guard {
+  display: inline-flex;
+  min-height: 28px;
+  align-items: center;
+  padding-inline: 10px;
+  border: 1px solid var(--ink-border);
+  border-radius: 999px;
+  background: var(--lg-well-bg);
+  color: var(--ink-text-muted);
+  font-size: 10.5px;
+  white-space: nowrap;
 }

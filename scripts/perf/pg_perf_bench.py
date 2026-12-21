@@ -12,7 +12,7 @@ PostgreSQL 基准脚本（仅 PG 环境；SQLite 基准见 `backend-bench.py`）
 
 CLI:
   INKOS_PG_DSN=... python scripts/perf/pg_perf_bench.py \
-      --iterations 20 --out bench/output/pg-baseline.json
+      --iterations 20 --out bench/results/pg-baseline.json
 
 说明：
   - 本脚本只做数据库层计时，不含 HTTP 接口 p95；接口层基准请在部署后的
@@ -92,7 +92,7 @@ def git_head() -> str | None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--out", default="bench/output/pg-baseline.json")
+    parser.add_argument("--out", default="bench/results/pg-baseline.json")
     parser.add_argument("--iterations", type=int, default=20)
     args = parser.parse_args()
 

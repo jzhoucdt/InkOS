@@ -9,6 +9,18 @@ from .services.acl_service import resolve_grants
 
 
 class AclDatabaseMixin:
+    @staticmethod
+    def put_collaboration_profile(run, user_id, *, display_name, avatar_url, masked_contact):
+        run("""INSERT INTO collaboration_member_profiles (user_id, display_name, avatar_url, masked_contact)
+               VALUES (?, ?, ?, ?) ON CONFLICT (user_id) DO UPDATE SET
+               display_name = excluded.display_name, avatar_url = excluded.avatar_url,
+               masked_contact = excluded.masked_contact""", (user_id, display_name, avatar_url, masked_contact))
+
+    @staticmethod
+    def collaboration_profile(run, user_id):
+        row = run("SELECT * FROM collaboration_member_profiles WHERE user_id = ?", (user_id,)).fetchone()
+        return dict(row) if row else None
+
     @contextmanager
     def acl_write(self, run=None):
         if run is not None:

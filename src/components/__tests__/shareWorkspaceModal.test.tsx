@@ -14,6 +14,7 @@ import {
 import { cacheShareToken, invalidateShareToken } from '../../sync/collabShareLink';
 import { SyncHttpError } from '../../sync/syncClient';
 import { waitForShareSync } from '../../sync/syncForShare';
+import { resolveStudyWorkspace } from '../../store/workspaceModel';
 import { ShareWorkspaceModal, type SyncBeforeShare } from '../ShareWorkspaceModal';
 import { TopBar } from '../TopBar';
 
@@ -114,6 +115,23 @@ describe('ShareWorkspaceModal', () => {
       input.dispatchEvent(new Event('input', { bubbles: true }));
     });
   }
+
+  it.each([false, true])('shows the external video privacy notice with an active share %s', async (sharing) => {
+    if (sharing) activeShare();
+    const workspace = newDocument('board', '学习笔记', workspaceId);
+    workspace.workspace = resolveStudyWorkspace(workspace, [workspace]);
+    useInkStore.setState({ documents: [workspace] });
+    await renderModal();
+    expect(mount.querySelector('.share-external-drive-notice')).toBeNull();
+
+    await act(() => useInkStore.setState({ documents: [{ ...workspace, workspace: { ...workspace.workspace!, resources: [{
+      id: 'mounted-lecture', kind: 'video', label: '课程.mp4', createdAt: 1,
+      externalSource: { provider: 'baidu', fsId: '23', path: '/课程.mp4' },
+    }] } }] }));
+    expect(mount.querySelector('.share-external-drive-notice')?.textContent).toBe(
+      '百度网盘 / 外部云盘视频受权限与体积限制暂不随分享同步（笔记与截帧引用正常共享）；如需共享该视频，请转存至您的 素幅 个人云盘',
+    );
+  });
 
   it('offers five expiry choices, defaults to seven days, and restores the issued link in the same session', async () => {
     const share = summary();

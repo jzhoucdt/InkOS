@@ -13,6 +13,8 @@ use tauri::{
     Emitter,
 };
 
+mod deep_link;
+mod local_streamer;
 mod ocr_sidecar;
 mod updater;
 #[cfg(desktop)]
@@ -73,6 +75,105 @@ struct RuntimeInfo {
 #[tauri::command]
 fn exit_app(app: tauri::AppHandle) {
     app.exit(0);
+}
+
+fn validate_external_url(raw: &str) -> Result<url::Url, String> {
+    if raw.chars().any(|character| character.is_ascii_control()) {
+        return Err("URL must not contain control characters".to_owned());
+    }
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("URL 不能为空".to_owned());
+    }
+    if trimmed.len() > 4096 {
+        return Err("URL 长度超过限制".to_owned());
+    }
+    if trimmed
+        .chars()
+        .any(|character| character.is_ascii_control() || character.is_whitespace())
+    {
+        return Err("URL 不得包含控制字符或空白字符".to_owned());
+    }
+    let parsed = url::Url::parse(trimmed).map_err(|_| "URL 格式无效".to_owned())?;
+    let local_http = parsed.scheme() == "http"
+        && matches!(parsed.host_str(), Some("localhost" | "127.0.0.1"));
+    if parsed.scheme() != "https" && !local_http {
+        return Err("外部 URL 必须使用 HTTPS".to_owned());
+    }
+    if parsed.host_str().map_or(true, str::is_empty) {
+        return Err("URL 必须包含主机名".to_owned());
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("URL 不得包含用户凭据".to_owned());
+    }
+    Ok(parsed)
+}
+
+#[tauri::command]
+fn open_external_url(url: String) -> Result<(), String> {
+    let parsed = validate_external_url(&url)?;
+    open_system_url(&parsed)
+}
+
+#[tauri::command]
+fn open_suite_desktop_url(url: String) -> Result<(), String> {
+    // Accept custom launch protocols only. Web links stay on the regular HTTPS handler.
+    if url.len() > 4096 || url.chars().any(|ch| ch.is_control() || ch.is_whitespace()) {
+        return Err("桌面应用链接未配置".to_owned());
+    }
+    let parsed = url::Url::parse(&url).map_err(|_| "桌面应用链接无效".to_owned())?;
+    if !url.contains("://")
+        || matches!(
+            parsed.scheme(),
+            "http" | "https" | "file" | "data" | "javascript" | "tauri"
+        )
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+    {
+        return Err("桌面应用链接无效".to_owned());
+    }
+    open_system_url(&parsed)
+}
+
+fn open_system_url(parsed: &url::Url) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        use windows::{
+            core::{w, HSTRING},
+            Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL},
+        };
+        let address = HSTRING::from(parsed.as_str());
+        let result =
+            unsafe { ShellExecuteW(None, w!("open"), &address, None, None, SW_SHOWNORMAL) };
+        if result.0 as isize <= 32 {
+            return Err("无法打开系统浏览器".to_owned());
+        }
+        return Ok(());
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(parsed.as_str())
+            .spawn()
+            .map_err(|error| format!("无法打开系统浏览器: {error}"))?;
+        return Ok(());
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(parsed.as_str())
+            .spawn()
+            .map_err(|error| format!("无法打开系统浏览器: {error}"))?;
+        return Ok(());
+    }
+
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+    {
+        let _ = parsed;
+        Err("当前平台不支持打开系统浏览器".to_owned())
+    }
 }
 
 #[tauri::command]
@@ -281,10 +382,16 @@ pub fn run() {
 
     let builder = tauri::Builder::default();
     #[cfg(windows)]
-    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| {
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, _| {
         // Return from the synchronous Windows activation message before showing the window.
         let app = app.clone();
-        tauri::async_runtime::spawn(async move { reveal_main_window(&app) });
+        let uri = deep_link::extract_deep_link_from_args(args);
+        tauri::async_runtime::spawn(async move {
+            reveal_main_window(&app);
+            if let Some(uri) = uri {
+                deep_link::handle_incoming_deep_link(&app, uri);
+            }
+        });
     }));
 
     #[cfg(desktop)]
@@ -292,13 +399,20 @@ pub fn run() {
     let builder = builder
         .plugin(tauri_plugin_process::init())
         .manage(ocr_sidecar::LocalOcr::default())
+        .manage(local_streamer::LocalStreamerState::default())
         .manage(TraySettings::default())
+        .manage(deep_link::PendingDeepLink::from_env_args())
         .invoke_handler(tauri::generate_handler![
+            deep_link::take_pending_deep_link,
             exit_app,
             get_runtime_info,
             set_minimize_to_tray,
             get_minimize_to_tray,
+            open_external_url,
+            open_suite_desktop_url,
             read_local_file_chunk,
+            local_streamer::register_direct_stream,
+            local_streamer::unregister_direct_stream,
             #[cfg(desktop)]
             web_pane::web_pane_open,
             #[cfg(desktop)]
@@ -318,12 +432,16 @@ pub fn run() {
             ocr_sidecar::run_local_ocr_cluster,
             updater::get_updater_config,
             updater::check_for_update,
-            updater::install_update,
-            updater::download_and_run_installer
+            #[cfg(desktop)]
+            updater::download_update,
+            #[cfg(desktop)]
+            updater::apply_downloaded_update,
+            updater::install_update
         ]);
 
     #[cfg(desktop)]
     let builder = builder
+        .manage(updater::StagedUpdateState::default())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             setup_tray(app)?;
@@ -350,9 +468,7 @@ pub fn run() {
             }
         });
 
-    let app = builder
-        .build(context)
-        .expect("error starting InkOS");
+    let app = builder.build(context).expect("error starting InkOS");
     #[cfg(windows)]
     drop(startup_lock);
     app.run(|_, _| {});
@@ -361,6 +477,34 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn validates_external_urls_strictly() {
+        assert!(validate_external_url("https://openapi.baidu.com/v1").is_ok());
+        assert!(validate_external_url("http://localhost:3000/pay").is_ok());
+        assert!(validate_external_url("http://127.0.0.1:8080/pay").is_ok());
+        for invalid in [
+            "http://openapi.baidu.com/",
+            "http://evil.localhost/",
+            "http://127.0.0.2/",
+            "file:///C:/Windows/calc.exe",
+            "javascript:alert(1)",
+            "cmd:calc.exe",
+            "https://user:pass@example.com/",
+            "https://example.com/a\r\nb",
+            "https://example.com/a b",
+            "https://example.com/a\tb",
+            "",
+        ] {
+            assert!(
+                validate_external_url(invalid).is_err(),
+                "accepted {invalid:?}"
+            );
+        }
+        assert!(
+            validate_external_url(&format!("https://example.com/{}", "a".repeat(4096))).is_err()
+        );
+    }
 
     #[test]
     fn main_close_behavior_follows_tray_setting() {

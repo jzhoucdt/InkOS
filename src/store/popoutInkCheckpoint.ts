@@ -3,6 +3,8 @@ import { inkDb } from '../db/inkDb';
 import { stripSyncOperationLegacyPayload } from '../sync/legacySyncPayload';
 import { documentIdForTarget, type SyncOperation } from '../sync/syncClient';
 import { putCoalescedSyncOps } from '../sync/pendingSyncOps';
+import { decodeStrokeFromWire } from '../sync/strokeCompactCodec';
+import { mergeStrokeMetadata } from '../sync/strokeMetadataPatch';
 import type { CanvasImage, CanvasPageFrame, CanvasTargetId, DocRefCard, MarkdownNote, PdfClipCard, SpatialLink, Stroke, ToolSet } from '../types/ink';
 
 export interface PopoutInkCheckpoint {
@@ -29,7 +31,8 @@ function opTable(collection: CheckpointCollection): Table<CheckpointEntity, stri
 function isCheckpointOperation(op: SyncOperation): op is SyncOperation & { collection: CheckpointCollection } {
   return op !== null && typeof op === 'object' && typeof op.opId === 'string' && typeof op.documentId === 'string'
     && typeof op.entityId === 'string' && checkpointCollections.some((collection) => collection === op.collection)
-    && (op.action === 'delete' || (op.action === 'put' && typeof op.value === 'object' && op.value !== null
+    && (op.action === 'delete' || (op.action === 'patch' && op.collection === 'strokes') ||
+      (op.action === 'put' && typeof op.value === 'object' && op.value !== null
       && 'id' in op.value && op.value.id === op.entityId));
 }
 
@@ -77,11 +80,17 @@ export async function readPopoutInkCheckpoint(winId: string): Promise<{
         if (!isCheckpointOperation(op)) continue;
         const cleanOp = stripSyncOperationLegacyPayload(op);
         const table = opTable(cleanOp.collection);
-        const value = cleanOp.action === 'put' ? cleanOp.value as CheckpointEntity : await table.get(cleanOp.entityId);
+        const value = cleanOp.action === 'put'
+          ? cleanOp.collection === 'strokes' ? decodeStrokeFromWire(cleanOp.value as Record<string, unknown>) as CheckpointEntity
+            : cleanOp.value as CheckpointEntity
+          : await table.get(cleanOp.entityId);
         if (value && 'targetId' in value) targets.set(value.targetId, cleanOp.documentId);
         if (cleanOp.collection === 'spatialLinks') workspaceIds.add(cleanOp.documentId);
         if (committed) continue;
         if (cleanOp.action === 'delete') await table.delete(cleanOp.entityId);
+        else if (cleanOp.action === 'patch' && cleanOp.collection === 'strokes' && value) {
+          await inkDb.strokes.put(mergeStrokeMetadata(value as Stroke, cleanOp.value as Record<string, unknown>));
+        }
         else if (value) await table.put(value);
         await putCoalescedSyncOps([cleanOp], inkDb.syncOps);
       }

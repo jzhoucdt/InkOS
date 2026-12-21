@@ -1,6 +1,8 @@
-import { liveQuery } from 'dexie';
-import { inkDb, openGuestInkDb, type InkOSDB } from '../db/inkDb';
+import { liveQuery, type Table } from 'dexie';
+import { inkDb, openGuestInkDb, personalInkDb, type InkOSDB } from '../db/inkDb';
+import { accountCacheBlocked, classifyAuthRevocation, registerAccountDisconnector, registerGuestAccountResolver, revokeAccountSession } from '../db/accountSessionGuard';
 import { forEachTargetRow, readWorkspaceDocuments, workspaceContentScope } from '../db/workspaceContent';
+import { handwritingFtsEntries, replaceTargetFts } from '../db/ftsIndex';
 import { bindCollabRoom, useCollabStore } from '../store/collabStore';
 import { flushLibrary, loadWorkspaceDocuments, refreshLibrary } from '../store/library';
 import { defaultReadingState } from '../store/libraryState';
@@ -8,9 +10,12 @@ import { normalizePageFrame } from '../store/pageFrames';
 import { invalidateAnchorPreviewCache } from '../store/spatialLinkPreview';
 import { useInkStore, type InkTargetChanges } from '../store/useInkStore';
 import { stripLegacyTranscriptionStrokeIds } from '../engine/transcriptionFingerprint';
-import type { CanvasTargetId, InkDocument, SpatialLink, Stroke } from '../types/ink';
+import { mergeStrokeMetadata } from './strokeMetadataPatch';
+import { decodeStrokeFromWire } from './strokeCompactCodec';
+import type { CanvasTargetId, CanvasPageFrame, InkDocument, SpatialLink, Stroke, WorkspaceSettings } from '../types/ink';
 import { CollabHttpError, CollabRoomClient, fetchShareBootstrap, getWorkspaceShare,
   type ShareBootstrap, type ShareSummary } from './collabClient';
+import type { ShareTargetChunk } from './shareBundle';
 import { invalidateShareToken, readShareToken } from './collabShareLink';
 import { bindRoomBlobCache, confirmRoomBlobHashes } from './roomBlobCache';
 import { documentIdForTarget, type RemoteOperation, type SyncConfig, type SyncOperation, type SyncVersion } from './syncClient';
@@ -18,10 +23,29 @@ import { applyRoomOperation, assertWorkspaceSyncAccount, isNewer, isSyncPullCatc
   onSyncPullFinished, ownerRoomVersionScope, prepareOwnerRoomOperation, retainRoomNavigation } from './workspaceSync';
 import { compactPendingSyncOps, MAX_PENDING_SYNC_OPS, readLatestPendingSyncOps } from './pendingSyncOps';
 import { stripSyncOperationLegacyPayload } from './legacySyncPayload';
+import { retainLocalCover } from './workspaceBlobReferences';
+import { emitCloudAccessNotice } from './cloudAccessNotice';
 
 const contentCollections = ['strokes', 'notes', 'clips', 'images', 'docRefs', 'pageFrames'] as const;
 const OWNER_PUMP_DEBOUNCE_MS = 150;
 const ROOM_REFRESH_INTERVAL_MS = 16;
+
+async function refreshHandwritingIndex(db: InkOSDB, targetId: CanvasTargetId): Promise<void> {
+  const strokes = await db.strokes.where('targetId').equals(targetId).toArray();
+  await replaceTargetFts(targetId, 'handwriting', handwritingFtsEntries(targetId, strokes), db);
+}
+
+async function addMissingRows<T extends { id: string }>(table: Table<T, string>, rows: T[]): Promise<void> {
+  if (!rows.length) return;
+  const existing = await table.bulkGet(rows.map(({ id }) => id));
+  const seen = new Set<string>();
+  const missing = rows.filter((row, index) => {
+    if (existing[index] || seen.has(row.id)) return false;
+    seen.add(row.id);
+    return true;
+  });
+  if (missing.length) await table.bulkAdd(missing);
+}
 const MAX_INCREMENTAL_STROKES = 32;
 const MAX_RECENT_AI_BATCHES = 8;
 
@@ -33,13 +57,18 @@ function isAiEdit(op: RemoteOperation): op is AiEdit {
 
 function incomingRoomOperation(message: RemoteOperation): RemoteOperation {
   const operation = stripSyncOperationLegacyPayload(message);
-  const { authorUserId, via, batchId, value } = operation;
+  const { authorUserId, authorName, via, batchId } = operation;
+  if (operation.collection === 'strokes' && operation.action === 'put' && operation.value && typeof operation.value === 'object') {
+    operation.value = decodeStrokeFromWire(operation.value as Record<string, unknown>);
+  }
+  const value = operation.value;
   if (operation.collection !== 'strokes' || operation.action !== 'put' || !value || typeof value !== 'object' ||
-    (!authorUserId && !via && !batchId)) return operation;
+    (!authorUserId && !authorName && !via && !batchId)) return operation;
 
   // The layer filters read the persisted stroke, not the room operation envelope.
   const stroke = { ...value } as Stroke;
   if (typeof authorUserId === 'string' && authorUserId) stroke.authorUserId = authorUserId;
+  if (typeof authorName === 'string' && authorName) stroke.authorName = authorName;
   if (via === 'mcp' || via === 'gui' || via === 'api') stroke.via = via;
   if (typeof batchId === 'string' && batchId.trim()) stroke.batchId = batchId;
   return { ...operation, value: stroke };
@@ -51,7 +80,7 @@ function allowedDocIds(workspace: InkDocument, documents: InkDocument[]): Set<st
     (doc.parentWorkspaceId === workspace.id || resourceIds.has(doc.id))).map(({ id }) => id)]);
 }
 
-const blobReferenceFields = new Set(['sha256', 'sourceSha256', 'blobSha256']);
+const blobReferenceFields = new Set(['sha256', 'sourceSha256', 'blobSha256', 'imageSha256', 'imageBlobHash']);
 const sha256Pattern = /^[a-f0-9]{64}$/;
 
 function collectBlobReferences(value: unknown, hashes: Set<string>) {
@@ -114,9 +143,10 @@ async function roomDocumentIds(db: InkOSDB, workspaceId: string): Promise<Set<st
 async function operationAllowed(db: InkOSDB, workspaceId: string, op: SyncOperation,
   roomIds?: Set<string>): Promise<false | { previousTarget?: CanvasTargetId; target?: CanvasTargetId }> {
   if (!op || typeof op.opId !== 'string' || typeof op.documentId !== 'string' || typeof op.entityId !== 'string' ||
-    !Number.isFinite(op.timestamp) || !['put', 'delete'].includes(op.action)) return false;
+    !Number.isFinite(op.timestamp) || !['put', 'delete', 'patch'].includes(op.action)) return false;
   const value = op.value as { id?: string; targetId?: CanvasTargetId; docId?: string } | undefined;
   if (op.action === 'put' && value?.id !== op.entityId) return false;
+  if (op.action === 'patch' && (op.collection !== 'strokes' || value?.id !== op.entityId || typeof value.targetId !== 'string')) return false;
   if (op.collection === 'pageFrames' && op.action === 'put' && (typeof value?.docId !== 'string' || !value.docId)) return false;
   if (op.collection === 'spatialLinks' && op.documentId !== workspaceId) return false;
   const link = op.collection === 'spatialLinks' && op.action === 'put' ? op.value as SpatialLink : undefined;
@@ -157,6 +187,10 @@ async function operationAllowed(db: InkOSDB, workspaceId: string, op: SyncOperat
       const target = value?.targetId;
       if (current && documentIdForTarget(current.targetId) !== op.documentId) return false;
       if (op.action === 'delete') return { previousTarget: current?.targetId };
+      if (op.action === 'patch') {
+        if (!current || current.targetId !== target || documentIdForTarget(current.targetId) !== op.documentId) return false;
+        return { previousTarget: current.targetId, target: current.targetId };
+      }
       if (typeof target !== 'string' || documentIdForTarget(target) !== op.documentId) return false;
       return { previousTarget: current?.targetId, target };
     }
@@ -165,7 +199,7 @@ async function operationAllowed(db: InkOSDB, workspaceId: string, op: SyncOperat
 }
 
 function preserveGuestNavigation(document: InkDocument, current?: InkDocument): InkDocument {
-  return retainRoomNavigation({ ...document, trashedAt: null, coverDataUrl: null,
+  return retainRoomNavigation({ ...document, trashedAt: null, ...retainLocalCover(document, current),
     syncState: 'synced', syncError: undefined, readingState: { ...defaultReadingState, ...document.readingState } }, current);
 }
 
@@ -177,6 +211,7 @@ async function writeGuestBootstrap(db: InkOSDB, bootstrap: ShareBootstrap, repla
   const ids = allowedDocIds(workspace, bootstrap.documents);
   const documents = new Map(bootstrap.documents.filter((doc) => ids.has(doc.id) && doc.trashedAt == null).map((doc) => [doc.id, doc]));
   documents.set(workspace.id, workspace);
+  const patchedStrokeTargets = new Set<CanvasTargetId>();
   await db.transaction('rw', [db.documents, ...contentCollections.map((name) => db[name]), db.spatialLinks, db.syncVersions, db.syncOps], async () => {
     const pending = replace ? await readLatestPendingSyncOps(db.syncOps) : [];
     const local = new Map<string, InkDocument>();
@@ -212,7 +247,7 @@ async function writeGuestBootstrap(db: InkOSDB, bootstrap: ShareBootstrap, repla
     }
     await db.documents.bulkPut([...documents.values()].map((document) => preserveGuestNavigation(document, local.get(document.id))));
     await db.strokes.bulkPut(bootstrap.strokes.filter((row) => ids.has(documentIdForTarget(row.targetId)))
-      .map(stripLegacyTranscriptionStrokeIds));
+      .map((row) => stripLegacyTranscriptionStrokeIds(decodeStrokeFromWire(row as unknown as Record<string, unknown>))));
     await db.notes.bulkPut(bootstrap.notes.filter((row) => ids.has(documentIdForTarget(row.targetId))));
     await db.clips.bulkPut(bootstrap.clips.filter((row) => ids.has(documentIdForTarget(row.targetId))));
     await db.images.bulkPut(bootstrap.images.filter((row) => ids.has(documentIdForTarget(row.targetId))));
@@ -238,16 +273,23 @@ async function writeGuestBootstrap(db: InkOSDB, bootstrap: ShareBootstrap, repla
         case 'strokes': case 'notes': case 'clips': case 'images': case 'docRefs': case 'pageFrames': case 'spatialLinks': {
           const table = db[op.collection];
           if (op.action === 'put') {
-            const value = op.collection === 'strokes' ? stripLegacyTranscriptionStrokeIds(op.value as never) : op.value;
+            const value = op.collection === 'strokes'
+              ? stripLegacyTranscriptionStrokeIds(decodeStrokeFromWire(op.value as Record<string, unknown>)) : op.value;
             await table.put(value as never);
-          }
-          else await table.delete(op.entityId);
+          } else if (op.action === 'patch' && op.collection === 'strokes') {
+            const current = await db.strokes.get(op.entityId);
+            if (current) {
+              await db.strokes.put(mergeStrokeMetadata(current, op.value as Record<string, unknown>));
+              patchedStrokeTargets.add(current.targetId);
+            }
+          } else await table.delete(op.entityId);
           break;
         }
       }
       await db.syncVersions.put({ key, timestamp: op.timestamp, opId: op.opId });
     }
   });
+  for (const targetId of patchedStrokeTargets) await refreshHandwritingIndex(db, targetId);
   return documents;
 }
 
@@ -279,6 +321,7 @@ function bindOperationBridge(client: CollabRoomClient, db: InkOSDB, workspaceId:
   const acknowledged = new Set<string>();
   const rejected = new Set<string>();
   const sent = new Map<string, SyncOperation>();
+  let ownerLayerFallbackCreated = false;
   const seenOpIds = new Set<string>();
   async function refreshRoomContent() {
     refreshTimer = undefined;
@@ -321,8 +364,15 @@ function bindOperationBridge(client: CollabRoomClient, db: InkOSDB, workspaceId:
       await replaceBootstrap(await guest.fetchBootstrap());
     } catch (error) {
       if (!active) return;
-      if (error instanceof CollabHttpError && [401, 404].includes(error.status)) {
-        client.close(error.status === 401 ? 'unauthorized' : 'unavailable');
+      if (error instanceof CollabHttpError && [401, 402, 403, 404, 426].includes(error.status)) {
+        if ([402, 403, 426].includes(error.status)) emitCloudAccessNotice({
+          status: error.status as 402 | 403 | 426, detail: error.detail, actionUrl: error.actionUrl, actionLabel: error.actionLabel,
+          workspaceId: useCollabStore.getState().workspaceId ?? undefined,
+        });
+        if (error.status === 403 && classifyAuthRevocation(error) && owner) revokeAccountSession(error, owner);
+        const closeReasons: Record<number, string> = { 401: 'unauthorized', 402: 'payment-required', 403: 'forbidden',
+          404: 'unavailable', 426: 'upgrade-required' };
+        client.close(closeReasons[error.status]);
       } else {
         const retryMs = error instanceof CollabHttpError ? (error.retryAfter ?? 3) * 1000 : 3000;
         retryTimer = setTimeout(() => enqueue(reloadGuest), Math.max(1000, retryMs));
@@ -334,6 +384,14 @@ function bindOperationBridge(client: CollabRoomClient, db: InkOSDB, workspaceId:
     if (!count || !active) return;
     useCollabStore.setState({ operationNotice: message });
     await reloadGuest();
+  }
+  function createOwnerLayerFallback() {
+    const room = useCollabStore.getState();
+    useCollabStore.setState({ operationNotice: '原稿层已受保护，已切换到新的公共协作层。' });
+    if (owner || ownerLayerFallbackCreated || !room.workspaceId) return;
+    const store = useInkStore.getState();
+    store.setCollaborationPolicy({ isSharedWorkspace: true });
+    ownerLayerFallbackCreated = Boolean(store.createLayer(room.workspaceId));
   }
   function pump() {
     if (!active || !ready) return;
@@ -457,9 +515,11 @@ function bindOperationBridge(client: CollabRoomClient, db: InkOSDB, workspaceId:
     const versionScope = await scope;
     let documentsChanged = false;
     const aiEdits: AiEdit[] = [];
+    const patchedStrokeTargets = new Set<CanvasTargetId>();
     for (const message of batch) {
       if (!active || inkDb !== db) return;
-      if (message.cursor <= minCursor) continue;
+      if (message.cursor <= minCursor && !fromBundle) continue;
+      if (fromBundle) minCursor = Math.max(minCursor, message.cursor);
       const operation = incomingRoomOperation(message);
       // Only competing edits to this entity need to enter the durable queue before version arbitration.
       const state = useInkStore.getState();
@@ -473,10 +533,13 @@ function bindOperationBridge(client: CollabRoomClient, db: InkOSDB, workspaceId:
       if (!change) continue;
       if (isAiEdit(operation)) aiEdits.push(operation);
       const targetId = change.target ?? change.previousTarget;
+      if (operation.collection === 'strokes' && operation.action === 'patch' && targetId) patchedStrokeTargets.add(targetId);
       if (incremental && targetId && (!change.target || !change.previousTarget || change.target === change.previousTarget)) {
         let changes = strokes.get(targetId);
         if (!changes) strokes.set(targetId, changes = new Map());
-        changes.set(operation.entityId, operation.action === 'put' ? operation.value as Stroke : null);
+        const stroke = operation.action === 'put' ? operation.value as Stroke
+          : operation.action === 'patch' ? await db.strokes.get(operation.entityId) ?? null : null;
+        changes.set(operation.entityId, stroke);
         continue;
       }
       if (operation.collection === 'documents') documentsChanged = true;
@@ -496,6 +559,7 @@ function bindOperationBridge(client: CollabRoomClient, db: InkOSDB, workspaceId:
       guest?.didApply(operation);
     }
     if (!active || inkDb !== db) return;
+    for (const targetId of patchedStrokeTargets) await refreshHandwritingIndex(db, targetId);
     recordAiEdits(aiEdits);
     for (const [targetId, changes] of strokes) {
       if (refreshTargets.get('strokes')?.has(targetId)) continue;
@@ -606,10 +670,18 @@ function bindOperationBridge(client: CollabRoomClient, db: InkOSDB, workspaceId:
         });
       }
     }),
-    client.on('error', ({ opId }) => {
-      if (!opId || !sent.delete(opId)) return;
+    client.on('error', ({ opId, code }) => {
+      const ownerLayerProtected = code === 'OWNER_LAYER_PROTECTED';
+      if (!opId || !sent.delete(opId)) {
+        if (ownerLayerProtected) createOwnerLayerFallback();
+        return;
+      }
       rejected.add(opId);
-      if (!owner) enqueue(() => rejectGuestOp(opId, '房间未能保存这次编辑，已重新读取共享内容。'));
+      if (!owner) enqueue(async () => {
+        await rejectGuestOp(opId, '房间未能保存这次编辑，已重新读取共享内容。');
+        if (ownerLayerProtected) createOwnerLayerFallback();
+      });
+      else if (ownerLayerProtected) createOwnerLayerFallback();
       if (waitingForCapacity) pump();
     }),
     client.on('op', ({ op }) => {
@@ -625,8 +697,9 @@ function bindOperationBridge(client: CollabRoomClient, db: InkOSDB, workspaceId:
   return {
     setCursor,
     connectFromHydrated(cursor: number) {
-      setCursor(cursor);
-      hydratedCursor = cursor;
+      const currentCursor = Math.max(minCursor, cursor);
+      setCursor(currentCursor);
+      hydratedCursor = currentCursor;
       client.connect();
     },
     applyIncremental(ops: readonly RemoteOperation[]) { return enqueue(() => applyIncoming(ops, true)); },
@@ -649,30 +722,61 @@ export function mountOwnerCollabRoom(config: SyncConfig, initialShare: ShareSumm
   const db = inkDb;
   const { workspaceId } = initialShare;
   const lifetime = new AbortController();
-  let unmount: () => void;
+  let unmount: () => Promise<void>;
   function connect(share: ShareSummary) {
     const cachedToken = readShareToken(share.id);
     const client = new CollabRoomClient({ ...config, mode: 'owner', shareId: share.id, nickname });
     const detach = bindCollabRoom(client, config.serverUrl, { mode: 'owner', share });
+    useInkStore.getState().setCollaborationPolicy({ isSharedWorkspace: true,
+      protectOwnerLayer: share.protect_owner_layer ?? false,
+      allowForkExport: share.allow_fork_export ?? true });
     const stopCache = bindRoomBlobCache(client, { db, workspaceId, listAllowedBlobHashes: () => workspaceBlobHashes(db, workspaceId) });
-    const bridge = bindOperationBridge(client, db, workspaceId, ownerRoomVersionScope(config), config);
+    const versionScope = ownerRoomVersionScope(config);
+    // A close can invalidate the session before the room starts consuming messages.
+    void versionScope.catch(() => undefined);
+    const bridge = bindOperationBridge(client, db, workspaceId, versionScope, config);
+    const observedSockets = new WeakSet<WebSocket>();
     const unsubscribe = client.on('status', ({ status, reason }) => {
-      if (status !== 'closed' || reason === 'unauthorized') return;
+      if (status === 'connecting' && config.authToken) queueMicrotask(() => {
+        // The room transport's status event omits the native close code on reconnectable closes.
+        const socket = Reflect.get(client, 'socket') as WebSocket | undefined;
+        if (!socket?.addEventListener || observedSockets.has(socket) || lifetime.signal.aborted) return;
+        observedSockets.add(socket);
+        socket.addEventListener('close', ({ code }) => { revokeAccountSession(code, config); }, { once: true });
+      });
+      if (status !== 'closed') return;
+      if (reason === 'unauthorized') { revokeAccountSession(4401, config); return; }
+      const closeReason = reason?.split(':', 1)[0];
+      if (closeReason === 'payment-required' || closeReason === 'forbidden' || closeReason === 'upgrade-required') {
+        const statusCode = ({ 'payment-required': 4402, forbidden: 4403, 'upgrade-required': 4426 } as const)[closeReason];
+        emitCloudAccessNotice({ status: statusCode, detail: reason?.includes(':') ? reason.slice(reason.indexOf(':') + 1).trim() : undefined,
+          workspaceId });
+        return;
+      }
       invalidateShareToken(share.id, cachedToken);
       void getWorkspaceShare(config, workspaceId, lifetime.signal).then(({ share: active }) => {
         if (lifetime.signal.aborted) return;
         useCollabStore.getState().setActiveShare(workspaceId, active);
         if (active?.id === share.id && (reason === 'rotated' || reason === 'revoked')) {
-          unmount();
+          void unmount();
           connect(active);
         }
-      }).catch(() => undefined);
+      }).catch((error: unknown) => { if (!lifetime.signal.aborted) revokeAccountSession(error, config); });
     });
-    unmount = () => { unsubscribe(); stopCache(); detach(); void bridge.stop(); };
+    unmount = () => { unsubscribe(); stopCache(); detach(); return bridge.stop(); };
     client.connect();
   }
   connect(initialShare);
-  return () => { lifetime.abort(); unmount(); };
+  const stop = () => {
+    if (lifetime.signal.aborted) return;
+    lifetime.abort();
+    unregister();
+    const finished = unmount();
+    useInkStore.getState().setCollaborationPolicy({ isSharedWorkspace: false, protectOwnerLayer: false, allowForkExport: true, workspaceOwnerUserId: null });
+    return finished;
+  };
+  const unregister = registerAccountDisconnector(stop);
+  return () => { void stop(); };
 }
 
 interface GuestRoomOptions {
@@ -689,10 +793,23 @@ export interface PreparedGuestRoom {
   leave(): void;
   replaceBootstrap(bootstrap: ShareBootstrap): Promise<void>;
   applyIncremental(ops: readonly RemoteOperation[]): Promise<void>;
+  hydrateTargetChunk(chunk: ShareTargetChunk): Promise<void>;
+  applyMetaChunk(meta: unknown): Promise<void>;
 }
 
 let disposeCurrentGuest: (() => Promise<void>) | undefined;
 let guestTransition = Promise.resolve();
+let guestAccountSettings: WorkspaceSettings | undefined;
+
+export function getGuestRoomAccountSettings(): WorkspaceSettings | undefined {
+  return guestAccountSettings;
+}
+
+export function leaveActiveGuestRoom(): Promise<void> {
+  const leave = guestTransition.then(async () => { await disposeCurrentGuest?.(); });
+  guestTransition = leave.catch(() => undefined);
+  return leave;
+}
 
 export async function mountGuestCollabRoom(options: GuestRoomOptions): Promise<() => void> {
   const room = await prepareGuestCollabRoom(options);
@@ -707,9 +824,11 @@ export function prepareGuestCollabRoom(options: GuestRoomOptions & { onSnapshotR
     await disposeCurrentGuest?.();
     const store = useInkStore;
     const before = store.getState();
-    if (before.hydrated) await before.flushPersistence();
-    await flushLibrary();
-    const baseline = store.getState();
+    if (before.hydrated && inkDb === personalInkDb) {
+      await before.flushPersistence();
+      await flushLibrary();
+    }
+    let baseline = store.getState();
     const storage = openGuestInkDb();
     const { db } = storage;
     const client = new CollabRoomClient({ mode: 'guest', serverUrl, token, sessionToken, nickname, cursor: bootstrap.cursor });
@@ -718,6 +837,8 @@ export function prepareGuestCollabRoom(options: GuestRoomOptions & { onSnapshotR
     let stopCache: (() => void) | undefined;
     let bridge: ReturnType<typeof bindOperationBridge> | undefined;
     let disposal: Promise<void> | undefined;
+    let forgetAccount: (() => void) | undefined;
+    let unregisterGuest: (() => void) | undefined;
     const lifetime = new AbortController();
     const dispose = () => disposal ??= (async () => {
       lifetime.abort();
@@ -733,6 +854,9 @@ export function prepareGuestCollabRoom(options: GuestRoomOptions & { onSnapshotR
         invalidateAnchorPreviewCache();
       }
       await storage.dispose().catch(() => undefined);
+      forgetAccount?.();
+      unregisterGuest?.();
+      guestAccountSettings = undefined;
       if (disposeCurrentGuest === dispose) disposeCurrentGuest = undefined;
     })();
     function release() { void dispose(); }
@@ -740,10 +864,21 @@ export function prepareGuestCollabRoom(options: GuestRoomOptions & { onSnapshotR
     try {
       let canonicalDocs = await writeGuestBootstrap(db, bootstrap, false);
       signal?.throwIfAborted();
+      guestAccountSettings = baseline.hydrated && !accountCacheBlocked() ? baseline.workspaceSettings : undefined;
+      forgetAccount = registerGuestAccountResolver(getGuestRoomAccountSettings);
+      unregisterGuest = registerAccountDisconnector(() => {
+        guestAccountSettings = undefined;
+        const clean = store.getInitialState();
+        baseline = { ...clean, hydrated: baseline.hydrated,
+          workspaceSettings: { ...baseline.workspaceSettings, authToken: '', accountId: undefined, accountProfile: undefined, syncEnabled: false } };
+      });
       storage.activate();
       const { workspace } = bootstrap;
       detach = bindCollabRoom(client, serverUrl, { mode: 'guest', share: bootstrap.share, token, sessionToken,
         participants: bootstrap.participants });
+      store.getState().setCollaborationPolicy({ isSharedWorkspace: true,
+        protectOwnerLayer: bootstrap.share.protect_owner_layer ?? false,
+        allowForkExport: bootstrap.share.allow_fork_export ?? true });
       stopCache = bindRoomBlobCache(client, { db, workspaceId: workspace.id,
         listAllowedBlobHashes: () => workspaceBlobHashes(db, workspace.id) });
       confirmRoomBlobHashes(workspace.id, bootstrap.blobHashes);
@@ -803,6 +938,44 @@ export function prepareGuestCollabRoom(options: GuestRoomOptions & { onSnapshotR
         leave: release,
         replaceBootstrap: operationBridge.replaceBootstrap,
         applyIncremental: operationBridge.applyIncremental,
+        async hydrateTargetChunk(chunk) {
+          const allowedIds = allowedDocIds(bootstrap.workspace, bootstrap.documents);
+          if (!chunk || typeof chunk.targetId !== 'string' || !allowedIds.has(documentIdForTarget(chunk.targetId as CanvasTargetId))) return;
+          const rows = {
+            strokes: chunk.strokes.filter((row) => row.targetId === chunk.targetId),
+            notes: chunk.notes.filter((row) => row.targetId === chunk.targetId),
+            clips: chunk.clips.filter((row) => row.targetId === chunk.targetId),
+            images: chunk.images.filter((row) => row.targetId === chunk.targetId),
+            docRefs: chunk.docRefs.filter((row) => row.targetId === chunk.targetId),
+            pageFrames: chunk.pageFrames.filter((row) => row.targetId === chunk.targetId),
+          };
+          await db.transaction('rw', [db.strokes, db.notes, db.clips, db.images, db.docRefs, db.pageFrames], async () => {
+            await Promise.all([
+              addMissingRows(db.strokes, rows.strokes.map((row) => stripLegacyTranscriptionStrokeIds(row as unknown as Stroke))),
+              addMissingRows(db.notes, rows.notes as never[]), addMissingRows(db.clips, rows.clips as never[]),
+              addMissingRows(db.images, rows.images as never[]), addMissingRows(db.docRefs, rows.docRefs as never[]),
+              addMissingRows(db.pageFrames, rows.pageFrames.map((row) => normalizePageFrame(row as unknown as CanvasPageFrame))),
+            ]);
+          });
+          if (lifetime.signal.aborted || inkDb !== db) return;
+          await refreshHandwritingIndex(db, chunk.targetId as CanvasTargetId);
+          if (lifetime.signal.aborted || inkDb !== db) return;
+          await store.getState().hydrateWorkspace(workspace.id, { force: true });
+        },
+        async applyMetaChunk(meta) {
+          if (!meta || typeof meta !== 'object' || lifetime.signal.aborted) return;
+          const value = meta as { spatialLinks?: unknown; blobHashes?: unknown };
+          if (Array.isArray(value.spatialLinks)) {
+            const allowedIds = allowedDocIds(bootstrap.workspace, bootstrap.documents);
+            const links = value.spatialLinks.filter((link): link is SpatialLink => Boolean(link) && typeof link === 'object' &&
+              allowedLink(link as SpatialLink, workspace.id, allowedIds));
+            if (links.length) await db.spatialLinks.bulkPut(links);
+          }
+          if (Array.isArray(value.blobHashes)) confirmRoomBlobHashes(workspace.id,
+            value.blobHashes.filter((hash): hash is string => typeof hash === 'string'));
+          if (lifetime.signal.aborted || inkDb !== db) return;
+          await store.getState().hydrateWorkspace(workspace.id, { force: true });
+        },
       } satisfies PreparedGuestRoom;
     } catch (error) {
       await dispose();

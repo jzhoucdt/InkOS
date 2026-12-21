@@ -11,6 +11,7 @@ import { PageFrameCard } from '../PageFrameCard';
 import { loadPdf } from '../pdfLoader';
 import { pdfRasterPool, PdfRasterPriority } from '../pdfRasterPool';
 import { pageFrameBitmapKey, previewBitmapCache } from '../previewBitmapCache';
+import pdfWorkspaceStyles from '../pdfWorkspace.css?raw';
 
 vi.mock('../pdfLoader', () => ({ loadPdf: vi.fn() }));
 
@@ -74,5 +75,30 @@ describe('canvas PDF page frame raster', () => {
     expect(previewBitmapCache.size).toBe(0);
     expect(pdfRasterPool.usage.totalPixels).toBe(0);
     expect(destroy).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps overscan and evicted frames free of loading animation and refractive capsules', async () => {
+    const doc = { ...newDocument('pdf', 'Overscan.pdf', 'page-frame-overscan'), sourceSha256: 'overscan-sha' };
+    useInkStore.setState({ documents: [doc] });
+    vi.spyOn(inkDb.blobs, 'get').mockResolvedValue({ sha256: doc.sourceSha256,
+      blob: { arrayBuffer: async () => new ArrayBuffer(1) } as Blob });
+    const neverLoaded = new Promise<PDFDocumentProxy>(() => undefined);
+    vi.mocked(loadPdf).mockReturnValue({ promise: neverLoaded, destroy: vi.fn(async () => undefined) } as unknown as ReturnType<typeof loadPdf>);
+    const frame: CanvasPageFrame = { id: 'overscan', targetId: 'board:page-frame-board', docId: doc.id, page: 1,
+      x: 0, y: 0, w: 160, h: 160, z: 0, createdAt: 0 };
+    const { container, rerender, unmount } = render(<PageFrameCard frame={frame} zoom={1}
+      rasterPriority={PdfRasterPriority.Overscan} snapshotSource={doc} />);
+    try {
+      await waitFor(() => expect(loadPdf).toHaveBeenCalledOnce());
+      expect(container.querySelector('.animate-spin, .pdf-spinner')).toBeNull();
+      expect(container.querySelector('[data-refract-bucket="pill-sm"]')).toBeNull();
+      expect(container.querySelector('.page-frame-card-source')).not.toBeNull();
+      expect(pdfWorkspaceStyles).not.toMatch(/\.pdf-clip-mode-banner\s*\+\s*\.pdf-scroll-stage/);
+
+      rerender(<PageFrameCard frame={frame} zoom={1} rasterPriority={PdfRasterPriority.Visible} snapshotSource={doc} />);
+      await waitFor(() => expect(container.querySelector('.animate-spin')).not.toBeNull());
+    } finally {
+      unmount();
+    }
   });
 });

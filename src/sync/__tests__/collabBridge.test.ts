@@ -2,6 +2,7 @@
 import 'fake-indexeddb/auto';
 import { afterEach, expect, it, vi } from 'vitest';
 import { inkDb } from '../../db/inkDb';
+import { finishAccountLogin, getAccountGuardState, restoreAccountSessionGuard } from '../../db/accountSessionGuard';
 import { useCollabStore } from '../../store/collabStore';
 import { newDocument, updateDocument, updateReadingState } from '../../store/library';
 import { getIncrementalStrokeChanges, useInkStore } from '../../store/useInkStore';
@@ -11,6 +12,7 @@ import { mountGuestCollabRoom, mountOwnerCollabRoom, prepareGuestCollabRoom } fr
 import { MAX_ROOM_BUFFERED_BYTES, MAX_ROOM_PENDING_ACKS, type CollabEvents, type ShareBootstrap, type ShareSummary } from '../collabClient';
 import { cacheShareToken, readShareToken } from '../collabShareLink';
 import * as workspaceSync from '../workspaceSync';
+import { useCloudAccessNotice } from '../cloudAccessNotice';
 import { createSyncOperation, type SyncOperation } from '../syncClient';
 
 class RoomSocket {
@@ -23,10 +25,20 @@ class RoomSocket {
   onclose?: (event: { code: number }) => void;
   onmessage?: (event: { data: string }) => void;
   sent: Array<{ type: string; op?: SyncOperation }> = [];
+  closeListeners = new Set<(event: { code: number }) => void>();
 
   constructor(readonly url: URL) { RoomSocket.socket = this; }
   send(message: string) { this.sent.push(JSON.parse(message)); }
-  close(code = 1000) { this.readyState = 3; this.onclose?.({ code }); }
+  addEventListener(type: string, handler: (event: { code: number }) => void) {
+    if (type === 'close') this.closeListeners.add(handler);
+  }
+  close(code = 1000) {
+    if (this.readyState === 3) return;
+    this.readyState = 3;
+    this.onclose?.({ code });
+    for (const listener of this.closeListeners) listener({ code });
+    this.closeListeners.clear();
+  }
   receive(message: CollabEvents[keyof CollabEvents]) { this.onmessage?.({ data: JSON.stringify(message) }); }
   open() { this.readyState = RoomSocket.OPEN; this.onopen?.(); }
 }
@@ -103,18 +115,21 @@ it('isolates a guest room from signed-in data and exchanges only its scoped edit
 
   vi.stubGlobal('WebSocket', RoomSocket);
   const reloadedNote = note('reloaded-note', 'Latest shared note');
+  const coverBlobSha256 = 'c'.repeat(64);
+  const roomBootstrap = { ...bootstrap, workspace: { ...shared, coverBlobSha256 } };
   const fetchBootstrap = vi.fn(async (url: string, init?: RequestInit) => {
     expect(url).toBe(`${serverUrl}/api/share/${token}/bootstrap`);
     expect(new Headers(init?.headers).has('Authorization')).toBe(false);
-    return Response.json({ ...bootstrap, notes: [reloadedNote] });
+    return Response.json({ ...roomBootstrap, notes: [reloadedNote] });
   });
   vi.stubGlobal('fetch', fetchBootstrap);
-  dispose = await mountGuestCollabRoom({ serverUrl, token, nickname: 'Guest', bootstrap });
+  dispose = await mountGuestCollabRoom({ serverUrl, token, nickname: 'Guest', bootstrap: roomBootstrap });
   const guestDb = inkDb;
   expect(guestDb).not.toBe(personalDb);
   expect(await guestDb.syncVersions.get('guest:notes:collision')).toMatchObject({ timestamp: 1_000, opId: 'bootstrap-note' });
   expect(await guestDb.syncVersions.get('guest:notes:deleted-note')).toMatchObject({ timestamp: 1_000, opId: 'bootstrap-delete' });
   expect(useInkStore.getState().documents.map(({ title }) => title)).toEqual(['Shared']);
+  expect(await guestDb.documents.get(shared.id)).toMatchObject({ coverBlobSha256, coverDataUrl: null });
   expect(useInkStore.getState().notesByTarget[targetId]).toEqual([sharedNote]);
   expect(useInkStore.getState().hydratedWorkspaceIds).toEqual([workspaceId]);
   await useInkStore.getState().evictWorkspaceFromMemory(workspaceId);
@@ -159,9 +174,10 @@ it('isolates a guest room from signed-in data and exchanges only its scoped edit
   expect(await guestDb.notes.get(outside.id)).toBeUndefined();
   expect(await guestDb.notes.get(valid.id)).toEqual(valid);
   updateReadingState(shared.id, { zoom: 2 });
+  await updateDocument(shared.id, { coverDataUrl: 'data:image/png;base64,AA==' }, false);
   await updateDocument(shared.id, { title: 'Renamed' });
   await vi.waitFor(() => expect(socket.sent.find(({ op }) => op?.collection === 'documents')?.op?.value).toMatchObject({
-    title: 'Renamed', readingState: { zoom: shared.readingState.zoom },
+    title: 'Renamed', readingState: { zoom: shared.readingState.zoom }, coverBlobSha256, coverDataUrl: null,
   }));
   expect(useInkStore.getState().documents[0].readingState.zoom).toBe(2);
   socket.receive({ type: 'room-config', permission: 'view', allowMathOcr: false, expiresAt: null });
@@ -258,6 +274,34 @@ it('paints accepted stroke batches and deletes without flushing unrelated edits 
   expect(await inkDb.syncVersions.get('guest:strokes:early')).toMatchObject({ timestamp: 17, deleted: true });
   expect(await inkDb.syncOps.count()).toBe(0);
   for (const read of [refresh, flush, scans]) expect(read).not.toHaveBeenCalled();
+});
+
+it('merges a metadata patch into the existing stroke without replacing its geometry', async () => {
+  await personalDb.open();
+  const original = stroke('ocr-patched', 24, 300);
+  const room = await prepareGuestCollabRoom({ serverUrl, token, nickname: 'Guest',
+    bootstrap: { ...bootstrap, strokes: [original] } });
+  dispose = room.leave;
+  const current = useInkStore.getState().strokesByTarget[targetId][0];
+  const operation = { ...createSyncOperation('strokes', workspaceId, original.id, {
+    id: original.id, targetId, updatedAt: 350, cluster_id: 'cluster-a', dirty: false,
+    transcription: { clusterId: 'cluster-a', text: 'recognized text', source: 'local-ocr', updatedAt: 350,
+      bbox: original.bbox },
+  }, 350), action: 'patch' as const, cursor: bootstrap.cursor + 1 };
+
+  await room.applyIncremental([operation]);
+
+  const live = useInkStore.getState().strokesByTarget[targetId][0];
+  const stored = await inkDb.strokes.get(original.id);
+  expect(live.points).toEqual(current.points);
+  expect(live.brush).toEqual(current.brush);
+  expect(live.cluster_id).toBe('cluster-a');
+  expect(live.dirty).toBe(false);
+  expect(live.transcription?.text).toBe('recognized text');
+  expect(stored?.points).toEqual(current.points);
+  expect(stored?.transcription?.text).toBe('recognized text');
+  expect(await inkDb.ftsEntries.where('[targetId+source]').equals([targetId, 'handwriting']).toArray())
+    .toMatchObject([{ text: 'recognized text', clusterId: 'cluster-a' }]);
 });
 
 it('arbitrates a pending local stroke before a stale remote delete and refreshes an unmounted page', async () => {
@@ -571,6 +615,38 @@ function connectOwner(bufferedBytes = 0) {
   return socket;
 }
 
+it.each([4401, 4403, 4402, 4426])('handles signed-in owner room close code %i safely', async (code) => {
+  await personalDb.open();
+  const accountId = 'room-owner';
+  const document = { ...shared, ownerAccountId: accountId };
+  await personalDb.documents.put(document);
+  await personalDb.notes.put(personalNote);
+  const initial = useInkStore.getInitialState();
+  useInkStore.setState({ ...initial, documents: [document], activeTabId: document.id, hydrated: true, libraryReady: true,
+    workspaceSettings: { ...initial.workspaceSettings, serverUrl, accountId, authToken: 'owner-token' } }, true);
+  try {
+    const socket = connectOwner();
+    await Promise.resolve();
+    socket.close(code);
+    if (code === 4401) {
+      expect(getAccountGuardState()).toBe('revoked');
+      expect(useInkStore.getState().activeTabId).toBeNull();
+      await restoreAccountSessionGuard();
+      expect(await personalDb.documents.count()).toBe(0);
+      expect(await personalDb.notes.count()).toBe(0);
+    } else {
+      expect(getAccountGuardState()).not.toBe('revoked');
+      expect(await personalDb.documents.count()).toBe(1);
+      expect(await personalDb.notes.count()).toBe(1);
+      expect(useCloudAccessNotice.getState().notice?.status).toBe(({ 4402: 4402, 4403: 4403, 4426: 4426 } as const)[code as 4402 | 4403 | 4426]);
+      useCloudAccessNotice.getState().dismiss();
+    }
+  } finally {
+    finishAccountLogin();
+    localStorage.removeItem('inkos:session-guard:event');
+  }
+});
+
 it('counts distinct accepted MCP edits across room messages and carries attribution onto strokes', async () => {
   await personalDb.open();
   await personalDb.documents.put(shared);
@@ -788,6 +864,26 @@ it.each(['bundle', 'bootstrap'] as const)('continues a hydrated %s join without 
   RoomSocket.socket.open();
   RoomSocket.socket.receive({ ...welcome, cursor: 20 });
   await vi.waitFor(() => expect(fetchBootstrap).toHaveBeenCalledOnce());
+});
+
+it.each([402, 403, 426])('stops guest bootstrap reloads for HTTP %i without reconnect retries', async (status) => {
+  await personalDb.open();
+  vi.stubGlobal('WebSocket', RoomSocket);
+  const fetchBootstrap = vi.fn(async () => Response.json({ detail: { code: 'CLOUD_ACCESS_REQUIRED', detail: 'Access paused' } }, { status }));
+  vi.stubGlobal('fetch', fetchBootstrap);
+  const room = await prepareGuestCollabRoom({ serverUrl, token, nickname: 'Guest', bootstrap });
+  dispose = room.leave;
+  room.connect(bootstrap.cursor, 'bundle');
+  const client = RoomSocket.socket;
+  client.open();
+  client.receive({ ...welcome, cursor: bootstrap.cursor + 1, catchUpTruncated: true });
+  await vi.waitFor(() => expect(fetchBootstrap).toHaveBeenCalledOnce());
+  await vi.waitFor(() => expect(useCollabStore.getState().connectionStatus).toBe('closed'));
+  expect(useCloudAccessNotice.getState().notice?.status).toBe(status);
+  await new Promise((resolve) => setTimeout(resolve, 1100));
+  expect(fetchBootstrap).toHaveBeenCalledOnce();
+  expect(RoomSocket.socket).toBe(client);
+  useCloudAccessNotice.getState().dismiss();
 });
 
 it('reloads a truncated catch-up and writes bootstrap versions in one batch', async () => {

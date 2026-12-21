@@ -1,5 +1,11 @@
 # Changelog
 
+## [v0.9.0] - 2026-12-21
+
+**Folven Canvas Public Beta** — Multimodal study desk (PDFs, lecture videos, web panes, notes, and 120Hz handwriting with spatial anchors), expandable PDF margins, 18 native spatial MCP tools writing strictly into an isolated AI layer, live multi-user collaboration with time-machine replay, standalone Docker self-hosting with built-in auth and `/mcp`, silent desktop updater with `min_server_version` anti-brick gate, and video full-bleed / fullscreen playback.
+
+**素幅 · Folven Canvas 公开测试版** — 多模态学习工作台（PDF、网课视频、网页、笔记与 120Hz 手写空间锚点互联）、PDF 自由扩页、18 项原生空间 MCP 工具（严格写入独立 AI 图层、一键可撤销）、多人实时协作与时光机回放、内置鉴权与 `/mcp` 的一键 Docker 自托管、带 `min_server_version` 防变砖门禁的桌面静默更新器，以及视频铺满与全屏播放。
+
 ## [v0.6.0] - 2026-12-15
 
 Introduce Concentric Orbital Arc v4 and Ink Engine 2.0 while decoupling writing from background work.

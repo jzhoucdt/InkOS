@@ -1,13 +1,16 @@
 export const PRISM_ANGLE_MIN = 5;
 export const PRISM_ANGLE_MAX = 85;
 export const PRISM_STOPS: readonly { angle: number; hex: string }[] = [
-  { angle: PRISM_ANGLE_MIN, hex: '#885780' }, { angle: 16, hex: '#C2798B' },
-  { angle: 27, hex: '#D98165' }, { angle: 37, hex: '#DFAF62' },
-  { angle: 49, hex: '#52AC99' }, { angle: 60, hex: '#479FC4' },
-  { angle: 73.5, hex: '#2563EB' }, { angle: PRISM_ANGLE_MAX, hex: '#535990' },
+  { angle: PRISM_ANGLE_MIN, hex: '#E11D48' }, { angle: 15, hex: '#E52521' },
+  { angle: 27, hex: '#F97316' }, { angle: 38, hex: '#EAB308' },
+  { angle: 49, hex: '#16A34A' }, { angle: 61, hex: '#0EA5E9' },
+  { angle: 73, hex: '#2563EB' }, { angle: PRISM_ANGLE_MAX, hex: '#7C3AED' },
 ];
 
-export const DEFAULT_QUICK_INKS = ['#1E2430', '#B83B3B', '#2563EB'] as const;
+export const DEFAULT_QUICK_INKS = ['#1E2430', '#DC2626', '#2563EB'] as const;
+export const MONOCHROME_LENS_RAMP = [
+  '#14161A', '#2B2E35', '#474C56', '#6B7280', '#969CA8', '#C4C9D2', '#E8EBF0', '#FFFFFF',
+] as const;
 
 export interface ColorSwatch {
   code: string;
@@ -76,7 +79,7 @@ export function prismColorAtAngle(angle: number): string {
 
 export function prismAngleForColor(hex: string): number {
   const target = hexToRgb(hex);
-  if (!target || Math.max(...target) - Math.min(...target) < 8) return 73.5;
+  if (!target || Math.max(...target) - Math.min(...target) < 8) return 73;
   let nearest = PRISM_ANGLE_MIN;
   let bestDistance = Infinity;
   for (let index = 1; index < PRISM_STOPS.length; index++) {

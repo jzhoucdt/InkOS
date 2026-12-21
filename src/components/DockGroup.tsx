@@ -254,11 +254,10 @@ export const DockGroup = memo(function DockGroup({
   }
 
   function readDrag(event: DragEvent<HTMLElement>) {
-    if (browseOnly) return null;
     const transfer = event.dataTransfer;
     const tab = readTabDrag(transfer, workspaceId);
     const resourceId = readWorkspaceResourceDrag(transfer, workspaceId);
-    const files = Boolean((onAttachFiles || onImportFolders) && hasWorkspaceFileDrag(transfer));
+    const files = !browseOnly && Boolean((onAttachFiles || onImportFolders) && hasWorkspaceFileDrag(transfer));
     return tab || resourceId || files ? { tab, resourceId, files } : null;
   }
 
@@ -326,7 +325,7 @@ export const DockGroup = memo(function DockGroup({
   return <section className={`study-pane ink-material-l1${isLowerPane ? ' is-lower-pane' : ''}`} data-pane-id={group.id} data-dock-group-id={group.id}
     data-focused={String(focused)} aria-label="标签组" onDropCapture={dropFolder}>
     <div className="study-pane-header" role="toolbar" aria-label="窗格工具栏">
-      <LiquidSurface tier="control" bucket="lg-refract-pill-sm" className={`pane-tab-capsule${singleTabClass}`}
+      <div className={`workspace-glass pane-tab-capsule${singleTabClass}`}
         onDragOver={(event) => dragOver(event, true)} onDragLeave={dragLeave} onDrop={(event) => drop(event, true)}>
         <div ref={tabList} className={`study-dock-tab-list pane-tab-strip${singleTabClass}`} role="tablist" aria-label="标签"
           data-dock-insertion-index={insertion ?? undefined} onKeyDown={navigateTabs}
@@ -343,8 +342,7 @@ export const DockGroup = memo(function DockGroup({
                 event.preventDefault();
                 setTabMenu({ tab, x: event.clientX, y: event.clientY });
               } : undefined}
-              draggable={!browseOnly} onDragStart={(event) => {
-                if (browseOnly) return;
+              draggable onDragStart={(event) => {
                 activeTabDrag = { workspaceId, groupId: group.id, tabId: tab.id, title };
                 event.dataTransfer.setData(DOCK_TAB_MIME, JSON.stringify(activeTabDrag));
                 event.dataTransfer.effectAllowed = 'move';
@@ -362,14 +360,14 @@ export const DockGroup = memo(function DockGroup({
                 <span className="study-dock-tab-title">{title}</span>
               </button>
               {renderTabActions?.(group.id, tab)}
-              {!browseOnly && <button type="button" className="study-dock-tab-close" title={`关闭 ${title}`} aria-label={`关闭 ${title}`}
-                onClick={() => run(() => closeDockTab(workspaceId, group.id, tab.id))}><X size={13} strokeWidth={1.5} aria-hidden="true" /></button>}
+              <button type="button" className="study-dock-tab-close" title={`关闭 ${title}`} aria-label={`关闭 ${title}`}
+                onClick={() => run(() => closeDockTab(workspaceId, group.id, tab.id))}><X size={13} strokeWidth={1.5} aria-hidden="true" /></button>
             </div>;
           })}
           {insertion === group.tabs.length && <span className="study-dock-tab-insert-tail" aria-hidden="true" />}
         </div>
-      </LiquidSurface>
-      <LiquidSurface tier="control" bucket="lg-refract-pill-sm" className="study-dock-actions">
+      </div>
+      <div className="workspace-glass study-dock-actions">
         {onPopout && !browseOnly && activeIndex >= 0 && <button type="button" className="study-pane-icon-btn"
           title="标签操作" aria-label="标签操作" aria-haspopup="menu" aria-expanded={tabMenu !== null}
           onClick={(event) => {
@@ -378,14 +376,12 @@ export const DockGroup = memo(function DockGroup({
           }}><Ellipsis size={16} strokeWidth={1.5} /></button>}
         <button ref={addButton} type="button" className="study-pane-icon-btn" title="打开标签" aria-label="打开标签"
           aria-haspopup="menu" aria-expanded={menu} onClick={() => setMenu(!menu)}><Plus size={16} strokeWidth={1.5} /></button>
-        {!browseOnly && <>
-          <button type="button" className="study-pane-icon-btn" title="向右拆分" aria-label="向右拆分"
-            onClick={() => run(() => splitDockGroup(workspaceId, group.id, 'horizontal'))}><Columns2 size={15} strokeWidth={1.5} /></button>
-          <button type="button" className="study-pane-icon-btn" title="向下拆分" aria-label="向下拆分"
-            onClick={() => run(() => splitDockGroup(workspaceId, group.id, 'vertical'))}><Rows2 size={15} strokeWidth={1.5} /></button>
-        </>}
+        <button type="button" className="study-pane-icon-btn" title="向右拆分" aria-label="向右拆分"
+          onClick={() => run(() => splitDockGroup(workspaceId, group.id, 'horizontal'))}><Columns2 size={15} strokeWidth={1.5} /></button>
+        <button type="button" className="study-pane-icon-btn" title="向下拆分" aria-label="向下拆分"
+          onClick={() => run(() => splitDockGroup(workspaceId, group.id, 'vertical'))}><Rows2 size={15} strokeWidth={1.5} /></button>
         {toolbar}
-      </LiquidSurface>
+      </div>
     </div>
     {tabMenu && createPortal(<div ref={tabMenuRef} className="ink-glass ink-material-l2 study-dock-tab-menu" role="menu"
       style={{ left: Math.max(8, Math.min(tabMenu.x, window.innerWidth - 216)), top: Math.max(8, Math.min(tabMenu.y, window.innerHeight - 100)) }}

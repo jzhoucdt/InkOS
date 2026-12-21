@@ -34,7 +34,9 @@ describe('folder drop import', () => {
 
   it('captures all items synchronously and reads every page of a directory and its nested directories', async () => {
     const firstPage = Array.from({ length: 100 }, (_, index) => fileEntry(new File([], `paper-${index}.PDF`)));
-    const notes = directoryEntry('补录', [fileEntry(new File([], 'notes.PpTx')), fileEntry(new File([], 'ignore.ppt'))]);
+    const images = directoryEntry('图像', [fileEntry(new File([], 'diagram.AVIF'))]);
+    const notes = directoryEntry('补录', [fileEntry(new File([], 'notes.PpTx')), fileEntry(new File([], 'older.ppt')),
+      fileEntry(new File([], 'lecture.mp4')), images.entry, fileEntry(new File([], 'ignore.txt'))]);
     const first = directoryEntry('精读核心', firstPage, [notes.entry, fileEntry(new File([], 'paper-100.pdf'))]);
     const second = directoryEntry('第二批_精读', [fileEntry(new File([], 'draft.DOCX')), fileEntry(new File([], 'notes.txt'))]);
     const loose = fileEntry(new File([], 'loose.pdf'));
@@ -48,13 +50,16 @@ describe('folder drop import', () => {
 
     const extracted = await extractFolderDrop(captured);
     expect(extracted).toMatchObject({ hasFolders: true, folderNames: ['精读核心', '第二批_精读'], skippedNonDocuments: 2 });
-    expect(extracted.items).toHaveLength(104);
-    expect(extracted.items.filter(({ groupName }) => groupName === '精读核心')).toHaveLength(102);
-    expect(extracted.items.map(({ file, groupName }) => [file.name, groupName])).toEqual(expect.arrayContaining([
-      ['notes.PpTx', '精读核心'], ['paper-100.pdf', '精读核心'], ['draft.DOCX', '第二批_精读'], ['loose.pdf', null],
+    expect(extracted.items).toHaveLength(107);
+    expect(extracted.items.filter(({ groupName }) => groupName === '精读核心')).toHaveLength(105);
+    expect(extracted.items.map(({ file, groupName, groupPath }) => [file.name, groupName, groupPath])).toEqual(expect.arrayContaining([
+      ['notes.PpTx', '精读核心', ['精读核心', '补录']], ['older.ppt', '精读核心', ['精读核心', '补录']],
+      ['lecture.mp4', '精读核心', ['精读核心', '补录']], ['diagram.AVIF', '精读核心', ['精读核心', '补录', '图像']],
+      ['paper-100.pdf', '精读核心', ['精读核心']], ['draft.DOCX', '第二批_精读', ['第二批_精读']], ['loose.pdf', null, []],
     ]));
     expect(first.readEntries).toHaveBeenCalledTimes(3);
     expect(notes.readEntries).toHaveBeenCalledTimes(2);
+    expect(images.readEntries).toHaveBeenCalledTimes(2);
     expect(second.readEntries).toHaveBeenCalledTimes(2);
   });
 
@@ -68,14 +73,21 @@ describe('folder drop import', () => {
       relativeFile('slides.PPTX', '第三批/slides.PPTX'),
       relativeFile('nope.txt', '第三批/nope.txt'),
       relativeFile('ignored.inkos', '空分组/ignored.inkos'),
-      relativeFile('ignored.ppt', '空分组/ignored.ppt'),
+      relativeFile('ignored.csv', '空分组/ignored.csv'),
       new File([], 'loose.INKOS'),
       new File([], 'loose.PPT'),
+      relativeFile('lesson.mp4', '第三批/视频/lesson.mp4'),
+      relativeFile('image.png', '第三批/图片/例题/image.png'),
+      new File([], 'loose.AVI'),
     ];
     const expected = {
       items: [
-        { file: files[0], groupName: '第六批_精读补录' }, { file: files[1], groupName: '第三批' },
-        { file: files[5], groupName: null }, { file: files[6], groupName: null },
+        { file: files[0], groupName: '第六批_精读补录', groupPath: ['第六批_精读补录', 'sub'] },
+        { file: files[1], groupName: '第三批', groupPath: ['第三批'] },
+        { file: files[5], groupName: null, groupPath: [] }, { file: files[6], groupName: null, groupPath: [] },
+        { file: files[7], groupName: '第三批', groupPath: ['第三批', '视频'] },
+        { file: files[8], groupName: '第三批', groupPath: ['第三批', '图片', '例题'] },
+        { file: files[9], groupName: null, groupPath: [] },
       ],
       folderNames: ['第六批_精读补录', '第三批', '空分组'], hasFolders: true, skippedNonDocuments: 3,
     };
@@ -84,6 +96,17 @@ describe('folder drop import', () => {
     expect(await extractFolderDrop(captureFolderDrop({
       files, items: [{ kind: 'file', getAsFile: () => files[0] }],
     } as unknown as DataTransfer))).toEqual(expected);
+  });
+
+  it('recognizes media extensions even when Windows supplies no MIME type', async () => {
+    const extensions = ['mp4', 'webm', 'mov', 'm4v', 'mkv', 'avi', 'ogg', 'ogv', 'png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'svg', 'avif'];
+    const files = extensions.map((extension) => relativeFile(`media.${extension}`, `Course/Examples/media.${extension}`));
+    const picked = extractFolderFiles(files);
+    const dropped = await extractFolderDrop(captureFolderDrop({ files } as unknown as DataTransfer));
+    expect(picked).toEqual(dropped);
+    expect(picked.items.map(({ file }) => file.name)).toEqual(files.map(({ name }) => name));
+    expect(picked.items.every(({ groupPath }) => groupPath.join('/') === 'Course/Examples')).toBe(true);
+    expect(picked.skippedNonDocuments).toBe(0);
   });
 
   it('hashes file bytes via WebCrypto and produces the same SHA-256 without SubtleCrypto', async () => {

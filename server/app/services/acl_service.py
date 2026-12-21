@@ -19,6 +19,8 @@ class UserIdentity:
     role: str | None = None
     workspace_id: str | None = None
     token_hash: str | None = None
+    author_name: str | None = None
+    delegated_from: str | None = None
 
     @property
     def scopes(self) -> frozenset[str]:

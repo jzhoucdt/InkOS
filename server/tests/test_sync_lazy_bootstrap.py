@@ -567,18 +567,28 @@ def capture_stream(app, url, *, encoding="gzip", after_chunk=None):
     }
     headers, chunks = {}, []
     started = time.perf_counter()
+    request_sent = False
+    response_complete = asyncio.Event()
 
     async def receive():
-        return {"type": "http.request", "body": b""}
+        nonlocal request_sent
+        if not request_sent:
+            request_sent = True
+            return {"type": "http.request", "body": b"", "more_body": False}
+        await response_complete.wait()
+        return {"type": "http.disconnect"}
 
     async def send(message):
         if message["type"] == "http.response.start":
             assert message["status"] == 200
             headers.update(message["headers"])
-        elif message.get("body"):
-            chunks.append((time.perf_counter() - started, message["body"]))
-            if after_chunk is not None:
-                after_chunk(len(chunks))
+        elif message["type"] == "http.response.body":
+            if message.get("body"):
+                chunks.append((time.perf_counter() - started, message["body"]))
+                if after_chunk is not None:
+                    after_chunk(len(chunks))
+            if not message.get("more_body", False):
+                response_complete.set()
 
     asyncio.run(app(scope, receive, send))
     return headers, chunks

@@ -17,10 +17,10 @@
 生产运行库是 PostgreSQL，SQLite 数字只作对照，不代表生产。
 
 CLI:
-  python scripts/perf/concurrency-bench.py --out bench/output/concurrency.json \
+  python scripts/perf/concurrency-bench.py --out bench/results/concurrency.json \
       --concurrency 50 --requests-per-endpoint 200 --write-batches 20
   python scripts/perf/concurrency-bench.py --database-url postgresql://inkos:bench@127.0.0.1:55432/inkos \
-      --apply-migrations --out bench/output/concurrency-pg.json
+      --apply-migrations --out bench/results/concurrency-pg.json
 """
 from __future__ import annotations
 
@@ -281,7 +281,7 @@ async def main_async(args: argparse.Namespace) -> dict[str, Any]:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--out", default="bench/output/concurrency.json")
+    parser.add_argument("--out", default="bench/results/concurrency.json")
     parser.add_argument("--port", type=int, default=8931)
     parser.add_argument("--concurrency", type=int, default=50)
     parser.add_argument("--requests-per-endpoint", type=int, default=200)

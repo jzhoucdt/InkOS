@@ -2,12 +2,18 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { useCanvasInteraction, type ActiveCanvasSelection, type SelectionBrushDraft } from '../canvas/canvasInteraction';
 import { beginSelectionWheelEdit, endSelectionWheelEdit, flushSelectionWheelEdit, ROUTED_WHEEL_EVENT, type WheelInput } from '../canvas/wheelRouter';
 import { useInkStore } from '../store/useInkStore';
-import type { BrushKind, BrushPreset, EngineeringSubMode } from '../types/ink';
+import type { BrushKind, BrushPreset, EngineeringSubMode, ShapeToolConfig, Stroke } from '../types/ink';
+import type { PenKind } from './penBoxShared';
 
 /** Panels owned by a pen box (the radial color wheel is tracked separately so it can stack on a panel). */
 export type PenBoxPopover = 'detail' | 'size' | 'opacity' | 'smoothing' | 'utility';
 export type ScrubAttribute = 'size' | 'opacity' | 'smoothing';
+export type ShapeColorChannel = 'stroke' | 'fill';
 type WheelBrushPatch = Partial<Pick<BrushPreset, ScrubAttribute | 'color'>>;
+
+export function resolveShapeColorChannel(shapeConfig: ShapeToolConfig, preferred: ShapeColorChannel): ShapeColorChannel {
+  return shapeConfig.fillMode === 'both' ? preferred : shapeConfig.fillMode;
+}
 
 export function useRadialWheelInput(
   root: RefObject<HTMLElement | null>,
@@ -80,23 +86,36 @@ function distinct<T>(values: readonly T[]): boolean {
   return values.some((value) => !Object.is(value, values[0]));
 }
 
+function selectionStrokeBrush({ brush, shape }: Stroke, patch?: Partial<BrushPreset> | null): BrushPreset {
+  if (!shape) return patch ? { ...brush, ...patch } : brush;
+  const color = shape.maskReveal || shape.fillMode === 'fill' ? shape.fillColor || shape.strokeColor : shape.strokeColor;
+  return {
+    ...brush,
+    color: patch?.color ?? color,
+    size: patch?.size ?? shape.strokeWidth,
+    opacity: patch?.opacity ?? shape.opacity,
+  };
+}
+
 /** Merges the selection's strokes (with any live draft) into one displayed brush with mixed-value flags. */
 export function describeSelectionBrush(strokes: ActiveCanvasSelection['strokes'], patch?: Partial<BrushPreset> | null): DisplayedBrush | null {
   if (!strokes.length) return null;
-  const brushes = strokes.map((stroke) => (patch ? { ...stroke.brush, ...patch } : stroke.brush));
+  const brushes = strokes.map((stroke) => selectionStrokeBrush(stroke, patch));
+  const handwriting = brushes.filter((_, index) => !strokes[index].shape);
   const first = brushes[0];
+  const pen = handwriting[0] ?? first;
   return {
     color: first.color,
     size: first.size,
     opacity: first.opacity,
-    smoothing: first.smoothing,
-    kind: first.kind,
-    engineeringSubMode: first.engineeringSubMode,
+    smoothing: pen.smoothing,
+    kind: pen.kind,
+    engineeringSubMode: pen.engineeringSubMode,
     mixedColor: distinct(brushes.map((brush) => brush.color.toLowerCase())),
     mixedSize: distinct(brushes.map((brush) => brush.size)),
     mixedOpacity: distinct(brushes.map((brush) => brush.opacity)),
-    mixedSmoothing: distinct(brushes.map((brush) => brush.smoothing)),
-    mixedKind: distinct(brushes.map((brush) => brush.kind)),
+    mixedSmoothing: distinct(handwriting.map((brush) => brush.smoothing)),
+    mixedKind: distinct(handwriting.map((brush) => brush.kind)),
   };
 }
 
@@ -109,19 +128,23 @@ export function presetPatch(slot: BrushPreset): Partial<BrushPreset> {
 }
 
 function toolBrush({ activeTool, activeBrushPreset, shapeConfig, laserConfig }: Pick<ReturnType<typeof useInkStore.getState>,
-  'activeTool' | 'activeBrushPreset' | 'shapeConfig' | 'laserConfig'>): BrushPreset {
-  if (activeTool === 'shape') return { ...activeBrushPreset, kind: 'gel', color: shapeConfig.color, size: shapeConfig.strokeWidth, opacity: shapeConfig.opacity, smoothing: 0 };
+  'activeTool' | 'activeBrushPreset' | 'shapeConfig' | 'laserConfig'>, activeShapeChannel: ShapeColorChannel): BrushPreset {
+  if (activeTool === 'shape') {
+    const color = activeShapeChannel === 'fill' ? (shapeConfig.fillColor ?? shapeConfig.color) : shapeConfig.color;
+    return { ...activeBrushPreset, kind: 'gel', color, size: shapeConfig.strokeWidth, opacity: shapeConfig.opacity, smoothing: 0 };
+  }
   if (activeTool === 'laser') return { ...activeBrushPreset, kind: 'gel', color: laserConfig.color, size: laserConfig.size, opacity: 1, smoothing: 0 };
   return activeBrushPreset;
 }
 
-function patchActiveTool(patch: WheelBrushPatch) {
+function patchActiveTool(patch: WheelBrushPatch, preferredChannel: ShapeColorChannel) {
   const state = useInkStore.getState();
   if (state.activeTool === 'shape') {
+    const colorChannel = resolveShapeColorChannel(state.shapeConfig, preferredChannel);
     state.setShapeConfig({
       ...(patch.size !== undefined && { strokeWidth: patch.size }),
       ...(patch.opacity !== undefined && { opacity: patch.opacity }),
-      ...(patch.color !== undefined && { color: patch.color }),
+      ...(patch.color !== undefined && (colorChannel === 'fill' ? { fillColor: patch.color } : { color: patch.color })),
     });
     return;
   }
@@ -182,6 +205,10 @@ export function usePenBoxController() {
   const clipMode = useInkStore((s) => s.clipMode);
   const shapeConfig = useInkStore((s) => s.shapeConfig);
   const laserConfig = useInkStore((s) => s.laserConfig);
+  const [shapeColorChannel, setShapeColorChannel] = useState<ShapeColorChannel>('stroke');
+  const preferredShapeChannel = useRef(shapeColorChannel);
+  preferredShapeChannel.current = shapeColorChannel;
+  const activeShapeChannel = resolveShapeColorChannel(shapeConfig, shapeColorChannel);
   const [popover, setPopover] = useState<PenBoxPopover | null>(null);
   const [colorOpen, setColorOpen] = useState(false);
   const draft = useRef<Partial<BrushPreset>>({});
@@ -194,22 +221,24 @@ export function usePenBoxController() {
 
   const selection = activeSelection && activeSelection.strokeIds.length > 0 ? activeSelection : null;
   const isEditingSelection = Boolean(selection);
+  const hasHandwritingSelection = Boolean(selection?.strokes.some((stroke) => !stroke.shape));
+  const hasShapeSelection = Boolean(selection?.strokes.some((stroke) => Boolean(stroke.shape)));
   const selectionKey = selection ? `${selection.targetId}|${selection.strokeIds.join(',')}` : '';
   const livePatch: SelectionBrushDraft['patch'] | null = selection && selectionBrushDraft?.targetId === selection.targetId
     ? selectionBrushDraft.patch : null;
 
   const display = useMemo<DisplayedBrush>(() => {
-    const displayed = toolBrush({ activeTool, activeBrushPreset: preset, shapeConfig, laserConfig });
+    const displayed = toolBrush({ activeTool, activeBrushPreset: preset, shapeConfig, laserConfig }, activeShapeChannel);
     return (selection && describeSelectionBrush(selection.strokes, livePatch)) || {
       ...displayed, mixedColor: false, mixedSize: false, mixedOpacity: false, mixedSmoothing: false, mixedKind: false,
     };
-  }, [selection, livePatch, preset, activeTool, shapeConfig, laserConfig]);
+  }, [selection, livePatch, preset, activeTool, shapeConfig, laserConfig, activeShapeChannel]);
   const brushControls = !clipMode && activeTool === preset.kind && activeTool !== 'eraser';
   const colorAvailable = isEditingSelection || brushControls || (!clipMode && (activeTool === 'shape' || activeTool === 'laser'));
   const attributeAvailable = {
     size: colorAvailable || (!clipMode && activeTool === 'eraser'),
     opacity: isEditingSelection || brushControls || (!clipMode && activeTool === 'shape'),
-    smoothing: isEditingSelection || brushControls,
+    smoothing: isEditingSelection ? hasHandwritingSelection : brushControls,
   };
 
   const ref = useRef({ selection, selectionKey, setSelectionBrushDraft });
@@ -270,15 +299,21 @@ export function usePenBoxController() {
     const current = ref.current.selection;
     if (current) flushSelectionWheelEdit(flushWheelPatch);
     const state = useInkStore.getState();
-    if (!current) return toolBrush(state);
-    const first = state.strokesByTarget[current.targetId]?.find((stroke) => stroke.id === current.strokeIds[0]);
-    return { ...(first ?? current.strokes[0]).brush, ...draft.current };
+    if (!current) return toolBrush(state, resolveShapeColorChannel(state.shapeConfig, preferredShapeChannel.current));
+    const strokes = state.strokesByTarget[current.targetId];
+    const first = strokes?.find((stroke) => stroke.id === current.strokeIds[0]) ?? current.strokes[0];
+    const brush = selectionStrokeBrush(first, draft.current);
+    if (!first.shape) return brush;
+    const pen = current.strokes.find((stroke) => !stroke.shape);
+    if (!pen) return brush;
+    const livePen = strokes?.find((stroke) => stroke.id === pen.id) ?? pen;
+    return { ...brush, smoothing: draft.current.smoothing ?? livePen.brush.smoothing };
   }, [flushWheelPatch]);
 
   const queueWheelPatch = useCallback((patch: WheelBrushPatch) => {
     const { selection: current, selectionKey: key } = ref.current;
     if (!current) {
-      patchActiveTool(patch);
+      patchActiveTool(patch, preferredShapeChannel.current);
       return;
     }
     if (wheelBatch.current && wheelBatch.current.selectionKey !== key) flushWheelPatch();
@@ -318,27 +353,29 @@ export function usePenBoxController() {
   }, [commitSelection]);
 
   // Channel B: single-attribute edits. `preview*` drafts live on the selection, `apply*` commits one undo entry.
+  const applyKind = useCallback((kind: PenKind) => commitSelection({ kind }), [commitSelection]);
+
   const applyColor = useCallback((hex: string) => {
     if (ref.current.selection) commitSelection({ color: hex });
-    else patchActiveTool({ color: hex });
+    else patchActiveTool({ color: hex }, preferredShapeChannel.current);
   }, [commitSelection]);
   const previewColor = useCallback((hex: string | null) => pushDraft('color', hex), [pushDraft]);
 
   const applySize = useCallback((size: number) => {
     if (ref.current.selection) commitSelection({ size });
-    else patchActiveTool({ size });
+    else patchActiveTool({ size }, preferredShapeChannel.current);
   }, [commitSelection]);
   const previewSize = useCallback((size: number | null) => pushDraft('size', size), [pushDraft]);
 
   const applyOpacity = useCallback((opacity: number) => {
     if (ref.current.selection) commitSelection({ opacity });
-    else patchActiveTool({ opacity });
+    else patchActiveTool({ opacity }, preferredShapeChannel.current);
   }, [commitSelection]);
   const previewOpacity = useCallback((opacity: number | null) => pushDraft('opacity', opacity), [pushDraft]);
 
   const applySmoothing = useCallback((smoothing: number) => {
     if (ref.current.selection) commitSelection({ smoothing });
-    else patchActiveTool({ smoothing });
+    else patchActiveTool({ smoothing }, preferredShapeChannel.current);
   }, [commitSelection]);
   const previewSmoothing = useCallback((smoothing: number | null) => pushDraft('smoothing', smoothing), [pushDraft]);
 
@@ -378,9 +415,11 @@ export function usePenBoxController() {
   useOutsideDismiss(Boolean(popover) || colorOpen, closeAllPopovers);
 
   return {
-    selection, isEditingSelection, selectionCount: selection?.strokeIds.length ?? 0, display, colorAvailable, attributeAvailable,
+    selection, isEditingSelection, hasHandwritingSelection, hasShapeSelection,
+    selectionCount: selection?.strokeIds.length ?? 0, display, colorAvailable, attributeAvailable,
+    shapeColorChannel: activeShapeChannel, setShapeColorChannel,
     popover, setPopover, togglePopover, colorOpen, openColor, closeAllPopovers,
-    applySlotPreset, applyColor, previewColor, applySize, previewSize, applyOpacity, previewOpacity,
+    applySlotPreset, applyKind, applyColor, previewColor, applySize, previewSize, applyOpacity, previewOpacity,
     applySmoothing, previewSmoothing, scrub, commitScrub, readWheelBrush, queueWheelPatch, flushWheelPatch,
   };
 }

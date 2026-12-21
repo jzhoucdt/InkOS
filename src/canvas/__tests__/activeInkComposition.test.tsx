@@ -54,18 +54,12 @@ const nativeCanvas = await import(/* @vite-ignore */ nativeCanvasModule).catch((
 } | undefined;
 
 describe('active ink composition', () => {
-  it.each(['available', 'null', 'throws'])('probes the low latency context once when %s', (mode) => {
-    const context = {};
-    const getContext = vi.fn((_kind: string, options?: CanvasRenderingContext2DSettings) => {
-      if (options && mode === 'throws') throw new TypeError();
-      return options && mode === 'null' ? null : context;
-    });
+  it.each([{}, null])('caches the synchronous 2D context result %s', (context) => {
+    const getContext = vi.fn(() => context);
     const canvas = { getContext } as unknown as HTMLCanvasElement;
     expect(getLowLatency2DContext(canvas)).toBe(context);
     expect(getLowLatency2DContext(canvas)).toBe(context);
-    expect(getContext).toHaveBeenNthCalledWith(1, '2d', { desynchronized: true });
-    expect(getContext).toHaveBeenCalledTimes(mode === 'available' ? 1 : 2);
-    if (mode !== 'available') expect(getContext).toHaveBeenLastCalledWith('2d');
+    expect(getContext.mock.calls).toEqual([['2d']]);
   });
 
   it('rejects only intermediate subpixel jitter and keeps sensor changes and contact boundaries', () => {

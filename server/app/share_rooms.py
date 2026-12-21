@@ -10,6 +10,7 @@ import hmac
 from inspect import isawaitable
 from ipaddress import ip_address
 import json
+import logging
 import math
 import re
 import secrets
@@ -24,9 +25,13 @@ from starlette.concurrency import run_in_threadpool
 from starlette.middleware.errors import ServerErrorMiddleware
 
 from .blob_transfer import SHA256_RE
-from .db import SHARE_ANNOTATIONS, Database, wire_operation
+from .collab_canvas import CanvasPrivacy, CanvasRuleError, canvas_authorship, canvas_privacy
+from .db import SHARE_ANNOTATIONS, Database, SnapshotConflict, owner_digest, wire_operation
 from .room_strokes import decode_room_stroke, encode_room_stroke, legacy_room_stroke
 from .services.acl_service import PermissionDeniedError, UserIdentity
+from .services.collab_policy import (
+    can_fork_export, link_access, public_anon_share_allowed, public_anon_share_disabled_detail, share_role,
+)
 
 
 SHARE_TOKEN_HEADER = "X-InkOS-Share-Token"
@@ -34,8 +39,9 @@ SHARE_SESSION_HEADER = "X-InkOS-Share-Session"
 _TOKEN_RE = re.compile(r"[A-Za-z0-9_-]{43}")
 _CLIENT_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,128}")
 _COLOR_RE = re.compile(r"#[0-9a-fA-F]{6}")
+_LOGGER = logging.getLogger(__name__)
 _PALETTE = ("#527d9a", "#b47171", "#64866e", "#9279a3", "#ac8153", "#538d8b", "#9d755e", "#7880ae")
-_BLOB_FIELDS = frozenset({"sha256", "sourceSha256", "blobSha256"})
+_BLOB_FIELDS = frozenset({"sha256", "sourceSha256", "blobSha256", "imageSha256", "imageBlobHash"})
 _SESSION_TTL = 24 * 60 * 60
 _MAX_FRAME_BYTES = 65_536
 _MAX_PARTICIPANTS = 32
@@ -51,6 +57,23 @@ _PRIVACY_HEADERS = {
     "Referrer-Policy": "no-referrer",
     "Cache-Control": "private, no-store",
 }
+
+
+def share_signed_url_ttl_seconds() -> int:
+    """Return the short-lived TTL used for anonymous share blob redirects."""
+    import os
+
+    raw = os.getenv("INKOS_SHARE_SIGNED_URL_TTL_SECONDS")
+    if raw is None:
+        raw = os.getenv("SHARE_SIGNED_URL_TTL_SECONDS", "120")
+    try:
+        return max(1, min(120, int(raw)))
+    except (TypeError, ValueError):
+        return 120
+
+
+def _public_anon_share_disabled():
+    return HTTPException(403, public_anon_share_disabled_detail())
 
 Id = Annotated[str, Field(min_length=1, max_length=512)]
 Sha256 = Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
@@ -206,6 +229,8 @@ class WorkspaceScope:
     annotations: dict[str, list[dict]] = field(default_factory=dict)
     versions: dict[str, dict[str, dict]] = field(default_factory=dict)
     cursor: int = 0
+    privacy: CanvasPrivacy = field(default_factory=CanvasPrivacy)
+    blob_authors: dict[str, set[str]] = field(default_factory=dict)
 
     def allows_target(self, target: Any) -> bool:
         if not isinstance(target, str):
@@ -250,7 +275,9 @@ def resolve_workspace_scope(document_rows: list[dict], workspace_id: str) -> Wor
     return WorkspaceScope(workspace, dict(sorted(documents.items())), hashes, resource_targets)
 
 
-def load_workspace_annotations(db, run, owner, scope, *, blobs_only, pending_snapshots=None):
+def load_workspace_annotations(db, run, owner, scope, *, blobs_only, pending_snapshots=None, viewer=None, privacy=None,
+                               legacy_public=False, governed=False):
+    privacy = privacy or canvas_privacy(db, run, owner, scope.workspace["id"])
     if blobs_only:
         winners = db.read_share_annotation_winners(run, owner, list(scope.documents), blobs_only=True,
                                                    workspace_id=scope.workspace["id"])
@@ -262,7 +289,14 @@ def load_workspace_annotations(db, run, owner, scope, *, blobs_only, pending_sna
         scope.annotations = {collection: [] for collection in SHARE_ANNOTATIONS}
         scope.versions = {collection: {} for collection in SHARE_ANNOTATIONS}
         scope.cursor = db.read_owner_cursor(run, owner, scope.workspace["id"])
-    for (collection, _), op in sorted(winners.items()):
+    operations = [op for _, op in sorted(winners.items())]
+    if governed:
+        operations = canvas_authorship(db, run, owner, scope.workspace["id"], operations)
+    for op in operations:
+        op = privacy.filter_op(op, viewer)
+        if op is None:
+            continue
+        collection = op["collection"]
         if not blobs_only:
             scope.versions[collection][op["entityId"]] = {
                 "timestamp": op["timestamp"], "opId": op["opId"], "documentId": op["documentId"],
@@ -271,15 +305,21 @@ def load_workspace_annotations(db, run, owner, scope, *, blobs_only, pending_sna
         if op["action"] != "put" or not isinstance(value, dict) or value.get("deleted") is True:
             continue
         if not blobs_only:
+            if legacy_public and "authorName" in value:
+                value = {key: item for key, item in value.items() if key not in {"authorUserId", "authorName"}}
             scope.annotations[collection].append(value)
         if collection in {"images", "clips"}:
-            scope.blob_hashes.update(
+            hashes = {
                 digest for digest in _references(value, _BLOB_FIELDS)
                 if isinstance(digest, str) and SHA256_RE.fullmatch(digest)
-            )
+            }
+            scope.blob_hashes.update(hashes)
+            authors = {author for author in (op.get("authorUserId"), value.get("authorUserId")) if isinstance(author, str)}
+            for digest in hashes:
+                scope.blob_authors.setdefault(digest, set()).update(authors)
 
 
-def validate_share_operation(db, run, owner, scope: WorkspaceScope, op: dict) -> bool:
+def validate_share_operation(db, run, owner, scope: WorkspaceScope, op: dict, *, actor=None) -> bool:
     if op.get("documentId") not in scope.documents:
         return False
     collection, entity_id = op["collection"], op["entityId"]
@@ -321,9 +361,17 @@ def validate_share_operation(db, run, owner, scope: WorkspaceScope, op: dict) ->
     if any(not isinstance(digest, str) or not SHA256_RE.fullmatch(digest) for digest in hashes):
         return False
     if not scope.blob_hashes.issuperset(hashes):
-        load_workspace_annotations(db, run, owner, scope, blobs_only=True)
-        if not scope.blob_hashes.issuperset(hashes):
-            return False
+        visible = scope if actor is None else WorkspaceScope(scope.workspace, scope.documents, set(scope.blob_hashes), scope.resource_targets)
+        load_workspace_annotations(db, run, owner, visible, blobs_only=True, viewer=actor)
+        if not visible.blob_hashes.issuperset(hashes):
+            if not actor or collection not in {"images", "clips"}:
+                return False
+            missing = set(hashes) - visible.blob_hashes
+            identifiers, args = db._ids(missing)
+            owned = {row["sha256"] for row in run(f"SELECT sha256 FROM blob_owners WHERE owner = ? AND sha256 IN ({identifiers})",
+                                                  (actor, args))}
+            if owned != missing:
+                return False
     if collection == "documents":
         if any(resource.get("docId") is not None and (
             not isinstance(resource["docId"], str) or resource["docId"] not in scope.documents
@@ -343,18 +391,34 @@ def validate_share_operation(db, run, owner, scope: WorkspaceScope, op: dict) ->
 
 
 def _config(share: dict) -> dict:
-    return {
+    config = {
         "permission": share["permission"], "allowMathOcr": bool(share["allow_math_ocr"]),
         "expiresAt": share["expires_at"],
     }
+    if share.get("link_access") is not None:
+        config.update(link_access=share["link_access"], allow_fork_export=can_fork_export(share),
+                      protect_owner_layer=bool(share["protect_owner_layer"]))
+    return config
 
 
-def build_workspace_bootstrap(scope: WorkspaceScope, share: dict, participants: list[dict]) -> dict:
+def _viewer_config(share, role):
+    config = _config(share)
+    if share.get("link_access") is not None:
+        config["permission"] = "edit" if role in {"owner", "admin", "editor"} else "view"
+        config["allow_fork_export"] = can_fork_export(share, role)
+    return config
+
+
+def _bootstrap_share(share: dict, participants: list[dict], role=None) -> dict:
     return {
-        "share": {
-            "id": share["id"], "workspaceId": share["workspace_id"], **_config(share),
-            "hasPassword": share["password_hash"] is not None, "activeCount": len(participants),
-        },
+        "id": share["id"], "workspaceId": share["workspace_id"], **(_viewer_config(share, role) if role else _config(share)),
+        "hasPassword": share["password_hash"] is not None, "activeCount": len(participants),
+    }
+
+
+def build_workspace_bootstrap(scope: WorkspaceScope, share: dict, participants: list[dict], *, role=None) -> dict:
+    return {
+        "share": _bootstrap_share(share, participants, role),
         "cursor": scope.cursor, "workspace": scope.workspace, "documents": list(scope.documents.values()),
         **scope.annotations, "versions": scope.versions,
         "blobHashes": sorted(scope.blob_hashes), "participants": participants,
@@ -415,6 +479,7 @@ class StrokeLive(Trail):
     phase: Literal["start", "move", "end", "cancel"]
     tool: Id
     opacity: FiniteFloat
+    layerId: Id | None = None
 
 
 class Laser(Trail):
@@ -465,6 +530,9 @@ class _Participant:
     compact_strokes: bool = False
     viewport: dict | None = None
     following_client_id: str | None = None
+    user_id: str | None = None
+    author_name: str | None = None
+    via_token: bool = True
 
     def identity(self) -> dict:
         return {"clientId": self.client_id, "nickname": self.nickname, "color": self.color}
@@ -505,14 +573,16 @@ class _Room:
     cursor: int = 0
     peers: dict[str, _Participant] = field(default_factory=dict)
     checked_cursor: int = 0
+    private_layers: dict[str, str] = field(default_factory=dict)
+    private_strokes: dict[str, str] = field(default_factory=dict)
 
     def participants(self, blob_hashes: set[str] | None = None) -> list[dict]:
         scope = self.scope.blob_hashes if blob_hashes is None else blob_hashes
         return [peer.details(scope) for peer in self.peers.values() if not peer.closing]
 
-    def broadcast(self, message: dict, *, except_peer: _Participant | None = None) -> None:
+    def broadcast(self, message: dict, *, except_peer: _Participant | None = None, viewer: str | None = None) -> None:
         for peer in self.peers.values():
-            if peer is not except_peer:
+            if peer is not except_peer and (viewer is None or peer.user_id == viewer):
                 peer.send(message)
 
     def request_viewport(self, requester: _Participant, target_id: str | None) -> None:
@@ -576,7 +646,7 @@ class ShareRoomHub:
 
     def join(
         self, websocket: WebSocket, share: dict, scope: WorkspaceScope, role: str, session_expires_at: int | None,
-        *, latest_cursor: int, catch_up_truncated: bool = False,
+        *, latest_cursor: int, catch_up_truncated: bool = False, account=None, author_name=None, via_token=True,
     ) -> tuple[_Room, _Participant]:
         room = self.rooms.get(share["id"])
         if room is None:
@@ -593,12 +663,13 @@ class ShareRoomHub:
             used = {peer.color for peer in room.peers.values()}
             color = next((color for color in _PALETTE if color not in used), _PALETTE[len(room.peers) % len(_PALETTE)])
         peer = room.peers[client_id] = _Participant(client_id, nickname, color, role, session_expires_at)
+        peer.user_id, peer.author_name, peer.via_token = account, author_name, via_token
         peer.compact_strokes = websocket.query_params.get("strokeCodec") == "d1"
         online = [other for other in room.peers.values() if not other.closing]
         message = {
             "type": "welcome", **peer.identity(), "role": role, "shareId": share["id"],
             "workspaceId": share["workspace_id"], "cursor": latest_cursor,
-            **_config(share), "participants": room.participants(),
+            **_viewer_config(share, role), "participants": room.participants(),
             "viewports": {p.client_id: p.viewport for p in online if p.viewport},
             "followStates": {p.client_id: p.following_client_id for p in online if p.following_client_id},
         }
@@ -698,37 +769,46 @@ class ShareService:
             if not entry.users:
                 del self._room_locks[share_id]
 
-    def scope(self, share: dict, *, bootstrap=False, blobs=True, watermark=False) -> WorkspaceScope:
+    def scope(self, share: dict, *, bootstrap=False, blobs=True, watermark=False, viewer=None) -> WorkspaceScope:
         owner = share["owner"]
         pending_snapshots = []
         with self.db.transaction(consistent_read=bootstrap or blobs or watermark) as run:
             documents = self.db.read_workspace_documents(
                 run, owner, share["workspace_id"], postgres=self.db.postgres,
             )
+            all_document_ids = {doc["id"] for doc in documents if doc.get("deleted") is not True}
+            privacy = canvas_privacy(self.db, run, owner, share["workspace_id"], documents=documents)
+            if privacy.has_private:
+                documents = privacy.filter_snapshot({"documents": documents}, viewer)["documents"]
             scope = resolve_workspace_scope(documents, share["workspace_id"])
+            scope.privacy = privacy
             if bootstrap or blobs:
                 load_workspace_annotations(
-                    self.db, run, owner, scope, blobs_only=not bootstrap, pending_snapshots=pending_snapshots,
+                    self.db, run, owner, scope, blobs_only=not bootstrap,
+                    pending_snapshots=(pending_snapshots if {doc["id"] for doc in documents} == all_document_ids else None),
+                    viewer=viewer, privacy=privacy, legacy_public=viewer is None and share.get("link_access") is None,
+                    governed=share.get("link_access") is not None,
                 )
             if watermark and not bootstrap:
                 scope.cursor = self.db.read_owner_cursor(run, owner, share["workspace_id"])
         for payload in pending_snapshots:
+            snapshot_id = f"bundle-{owner_digest(share['workspace_id'])}-{payload['cursor']}"
             try:
                 self.db.put_workspace_snapshot(
-                    owner, share["workspace_id"], f"bundle-{payload['cursor']}", int(time.time() * 1000),
+                    owner, share["workspace_id"], snapshot_id, int(time.time() * 1000),
                     payload, kind="bundle", label="", summary=None,
                 )
+            except SnapshotConflict:
+                _LOGGER.warning("Share workspace checkpoint conflicted for workspace %s at cursor %s",
+                                share["workspace_id"], payload["cursor"])
+                self.db._schedule_workspace_bundle_refresh(owner, share["workspace_id"], bundle=payload)
             except Exception:
-                pass  # Persisting a checkpoint must never prevent a share read.
+                _LOGGER.exception("Failed to persist share workspace checkpoint for workspace %s",
+                                  share["workspace_id"])
         return scope
 
     def _read_catch_up(self, share: dict, scope: WorkspaceScope, since: int, until: int | None = None):
-        namespace = None
-        workspace = share["workspace_id"]
-        if self.sync_service and self.db.get_acl_node("workspace", workspace):
-            role = self.sync_service.acl.resolve_effective_role(share["owner"], "workspace", workspace)
-            if role in {"owner", "admin"}:
-                namespace = workspace
+        namespace = share["workspace_id"] if self.db.get_acl_node("workspace", share["workspace_id"]) else None
         operations, has_more = self.db.read_operations(
             share["owner"], since, 1000, until=until, namespace_id=namespace,
         )
@@ -736,10 +816,21 @@ class ShareService:
             scope = self.scope(share)
         valid_ops = []
         with self.db.transaction() as run:
+            privacy = canvas_privacy(self.db, run, share["owner"], share["workspace_id"])
+            scope.privacy = privacy
+            if share.get("link_access") is not None:
+                operations = canvas_authorship(self.db, run, share["owner"], share["workspace_id"], operations)
             for op in operations:
-                if validate_share_operation(self.db, run, share["owner"], scope, op):
-                    valid_ops.append(encode_room_stroke(op))
+                actor = op.get("authorUserId") if share.get("link_access") is not None else None
+                if validate_share_operation(self.db, run, share["owner"], scope, op, actor=actor):
+                    valid_ops.append(op)
         return valid_ops, operations[-1]["cursor"] if operations else since, has_more, scope
+
+    @staticmethod
+    def _room_privacy(room, privacy):
+        room.private_layers = privacy.private_layers
+        room.private_strokes = {entity_id: owner for (collection, entity_id), owner in privacy.private_entities.items()
+                                if collection == "strokes"}
 
     async def _catch_up_room(self, room: _Room, until: int | None = None) -> None:
         while True:
@@ -752,9 +843,13 @@ class ShareService:
                     return
                 raise
             room.scope = scope
+            privacy = scope.privacy if scope is not None else CanvasPrivacy()
+            self._room_privacy(room, privacy)
             for op in operations:
                 for peer in tuple(room.peers.values()):
-                    await peer.send_async({"type": "op", "clientId": "http", "op": op})
+                    rendered = privacy.filter_op(op, peer.user_id)
+                    if rendered is not None:
+                        await peer.send_async({"type": "op", "clientId": "http", "op": encode_room_stroke(rendered)})
             room.cursor = cursor
             if not has_more:
                 return
@@ -762,11 +857,14 @@ class ShareService:
     async def _catch_up_peer(self, room: _Room, peer: _Participant, since: int) -> None:
         target_cursor = room.cursor
         while since < target_cursor and not peer.closing:
-            operations, cursor, has_more, _ = await run_in_threadpool(
+            operations, cursor, has_more, scope = await run_in_threadpool(
                 self._read_catch_up, room.share, room.scope, since, target_cursor,
             )
+            privacy = scope.privacy
             for op in operations:
-                await peer.send_async({"type": "op", "clientId": "http", "op": op})
+                rendered = privacy.filter_op(op, peer.user_id)
+                if rendered is not None:
+                    await peer.send_async({"type": "op", "clientId": "http", "op": encode_room_stroke(rendered)})
             if not has_more or cursor == since:
                 return
             since = cursor
@@ -791,6 +889,52 @@ class ShareService:
             loop.create_task(self.catch_up_http(owner, operations))
         else:
             asyncio.run_coroutine_threadsafe(self.catch_up_http(owner, operations), loop).result()
+
+    async def disconnect_member(self, workspace_id, account):
+        for share_id, room in tuple(getattr(self.hub, "rooms", {}).items()):
+            if room.share["workspace_id"] == workspace_id:
+                async with self._room_changes(share_id):
+                    for peer in room.peers.values():
+                        if peer.user_id == account:
+                            peer.close(4403, {"type": "room-closed", "reason": "member_removed"})
+
+    async def configure_workspace_share(self, share):
+        if not hasattr(self.hub, "rooms"):
+            return
+        current = await run_in_threadpool(self.db.current_workspace_share, share["owner"], share["workspace_id"])
+        if current is None or current["id"] != share["id"]:
+            return
+        share = current
+        await self.close_workspace_rooms(share["owner"], share["workspace_id"], except_share_id=share["id"])
+        async with self._room_changes(share["id"]):
+            room = self.hub.rooms.get(share["id"])
+            if room is None:
+                return
+            current = await run_in_threadpool(self.db.current_workspace_share, share["owner"], share["workspace_id"])
+            if current is None or current["id"] != share["id"]:
+                return
+            share = current
+            old = room.share
+            room.share = share
+            for peer in room.peers.values():
+                role = await run_in_threadpool(self._role, share, peer.user_id)
+                if (not _active(share) and role != "owner") or role is None:
+                    peer.close(4404, {"type": "room-closed", "reason": "link_closed"})
+                elif peer.via_token and role != "owner" and _credentials_changed(old, share):
+                    peer.close(4401)
+                else:
+                    peer.role = role
+                    peer.send({"type": "room-config", **_viewer_config(share, peer.role)})
+
+    async def close_workspace_rooms(self, owner, workspace_id, *, except_share_id=None):
+        for share_id, room in tuple(getattr(self.hub, "rooms", {}).items()):
+            if share_id != except_share_id and room.share["owner"] == owner and room.share["workspace_id"] == workspace_id:
+                async with self._room_changes(share_id):
+                    if except_share_id is not None:
+                        current = await run_in_threadpool(self.db.current_workspace_share, owner, workspace_id)
+                        if current is None or current["id"] != except_share_id:
+                            return
+                    self.hub.close(share_id, "revoked")
 
     def _mcp_changes(self, since):
         with self.db.transaction() as run:
@@ -858,6 +1002,31 @@ class ShareService:
             raise HTTPException(404, "Share not found")
         return share
 
+    def _role(self, share, account, *, run=None):
+        role = share_role(self.db, share, account, run=run)
+        if role and share.get("link_access") is None and role != "owner":
+            return "guest"
+        return role
+
+    def _require_role(self, share, account, *, run=None):
+        if account is None and link_access(share) == "public_view" and not public_anon_share_allowed():
+            raise _public_anon_share_disabled()
+        if role := self._role(share, account, run=run):
+            return role
+        if account is None and share.get("link_access") in {"auth_view", "auth_edit"}:
+            raise HTTPException(
+                401,
+                "Authentication required",
+                headers={"X-InkOS-Error-Code": "LOGIN_REQUIRED"},
+            )
+        if account is None and share.get("link_access") == "invited_only":
+            raise HTTPException(
+                403,
+                "Authentication required",
+                headers={"X-InkOS-Error-Code": "LOGIN_REQUIRED"},
+            )
+        raise HTTPException(403, "This share is unavailable to this account")
+
     def _signature(self, share: dict, until: int) -> str:
         binding = json.dumps([share["id"], share["token_hash"], share["password_hash"], share["expires_at"], until])
         return hmac.digest(self._session_key, binding.encode(), "sha256").hex()
@@ -878,6 +1047,7 @@ class ShareService:
 
     def unlock(self, request: Request, token: str, password: str) -> dict:
         share = self.lookup_token(request, token)
+        self._require_role(share, request.app.state.resolve_explicit_owner(request))
         if not _verify_password(share, password):
             self._failed_auth.check(_client_ip(request), record=True)
             raise HTTPException(401, "Incorrect share password")
@@ -892,27 +1062,53 @@ class ShareService:
         if token is None:
             request.state.share_authenticated = True
             token = request.headers.get(SHARE_TOKEN_HEADER, "")
-        share = self.lookup_token(request, token)
-        account = None
-        if request.url.path.startswith("/api/share/"):
-            account = request.app.state.resolve_explicit_owner(request)
-        if not self.unlocked(share, request.headers.get(SHARE_SESSION_HEADER), account):
-            raise HTTPException(401, "Share password required")
+        account = request.app.state.resolve_explicit_owner(request)
+        share = self.authorize_fork_link(request, token, account)
+        request.state.share_viewer = account
+        request.state.share_policy = share
         return share
 
-    def share_blob_in_scope(self, share: dict, sha256: str) -> bool:
+    def authorize_fork_link(self, request, token, account, *, password=None, session=None):
+        share = self.lookup_token(request, token)
+        if account is None and link_access(share) == "public_view" and not public_anon_share_allowed():
+            raise _public_anon_share_disabled()
+        self._require_role(share, account)
+        session = session or request.headers.get(SHARE_SESSION_HEADER)
+        if not self.unlocked(share, session, account):
+            if password is None:
+                raise HTTPException(401, "Share password required")
+            if not _verify_password(share, password):
+                self._failed_auth.check(_client_ip(request), record=True)
+                raise HTTPException(401, "Incorrect share password")
+        return share
+
+    def share_blob_owner(self, share: dict, sha256: str, *, viewer=None):
         owner = share["owner"]
         with self.db.transaction(consistent_read=True) as run:
-            scope = resolve_workspace_scope(self.db.read_workspace_documents(run, owner), share["workspace_id"])
+            documents = self.db.read_workspace_documents(run, owner, share["workspace_id"], postgres=self.db.postgres)
+            privacy = canvas_privacy(self.db, run, owner, share["workspace_id"], documents=documents)
+            documents = privacy.filter_snapshot({"documents": documents}, viewer)["documents"]
+            scope = resolve_workspace_scope(documents, share["workspace_id"])
             if sha256 not in scope.blob_hashes:
-                load_workspace_annotations(self.db, run, owner, scope, blobs_only=True)
-            return sha256 in scope.blob_hashes
+                load_workspace_annotations(self.db, run, owner, scope, blobs_only=True, viewer=viewer, privacy=privacy,
+                                           governed=share.get("link_access") is not None)
+            if sha256 not in scope.blob_hashes:
+                return None
+            authors = scope.blob_authors.get(sha256)
+            if not authors:
+                return owner
+            candidates, args = self.db._ids({owner, *authors})
+            row = run(f"""SELECT owner FROM blob_owners WHERE sha256 = ? AND owner IN ({candidates})
+                          ORDER BY CASE WHEN owner = ? THEN 0 ELSE 1 END, owner LIMIT 1""",
+                      (sha256, args, owner)).fetchone()
+            return row["owner"] if row else None
 
     def authorize_share_blob(self, request: Request, sha256: str, *, token: str | None = None) -> dict:
         share = self.authorize_share(request, token=token)
-        if not self.share_blob_in_scope(share, sha256):
+        blob_owner = self.share_blob_owner(share, sha256, viewer=request.state.share_viewer)
+        if not blob_owner:
             raise HTTPException(404, "Blob not found")
-        return share
+        return {**share, "blob_owner": blob_owner}
 
     def authorize_share_ocr(self, request: Request) -> dict:
         share = self.authorize_share(request)
@@ -959,20 +1155,30 @@ class ShareService:
         def validate(run, share):
             if not _active(share) or not hmac.compare_digest(share["token_hash"], room.share["token_hash"]):
                 raise HTTPException(404, "Share no longer active")
-            if peer.role == "guest":
-                if _credentials_changed(room.share, share):
-                    raise HTTPException(401, "Share credentials changed")
-                if share["permission"] != "edit":
-                    raise HTTPException(403, "This share is read-only")
+            role = self._require_role(share, peer.user_id, run=run)
+            if role != "owner" and _credentials_changed(room.share, share):
+                raise HTTPException(401, "Share credentials changed")
+            if role not in {"owner", "admin", "editor"} and not (role == "guest" and share["permission"] == "edit"):
+                raise HTTPException(403, "This share is read-only")
+            if peer.user_id is None and (op.get("value") or {}).get("layers"):
+                if any(isinstance(layer, dict) and layer.get("visibility") == "private" for layer in op["value"]["layers"]):
+                    raise HTTPException(403, "Sign in to create private canvas layers")
             owner = share["owner"]
             scope = resolve_workspace_scope(self.db.read_workspace_documents(run, owner), share["workspace_id"])
-            if not validate_share_operation(self.db, run, owner, scope, op):
+            actor = peer.user_id if share.get("link_access") is not None else None
+            if not validate_share_operation(self.db, run, owner, scope, op, actor=actor):
                 raise HTTPException(403, "Operation is outside the shared workspace")
 
-        return self.sync_service.apply_batch(
-            [op], UserIdentity(room.share["owner"], via="room"), validate=validate,
-            share_id=room.share["id"], publish=False,
+        publications = []
+        user = peer.user_id or f"guest:{peer.client_id}"
+        cursor = self.sync_service.apply_batch(
+            [op], UserIdentity(user, via="room", author_name=peer.author_name or peer.nickname), validate=validate,
+            share_id=room.share["id"], room_share=room.share, publish=False, pending_publications=publications,
         )[0]
+        operations, _ = publications[0]
+        stored = next(item for item in operations if item["opId"] == op["opId"])
+        op.update(stored)
+        return cursor
 
     async def _operation(self, room: _Room, peer: _Participant, message: dict, operation_model) -> None:
         raw = message.get("op")
@@ -996,19 +1202,31 @@ class ShareService:
                 # first without replaying this WebSocket operation to its author.
                 if cursor > room.cursor + 1:
                     await self._catch_up_room(room, until=cursor - 1)
-                if op["collection"] == "documents":
+                if op["collection"] == "documents" or "privateOwnerUserId" in op:
                     try:
                         room.scope = await run_in_threadpool(self.scope, room.share)
+                        self._room_privacy(room, room.scope.privacy)
                     except HTTPException as exc:
                         if exc.status_code != 404:
                             raise
                 peer.send({"type": "op-ack", "opId": op["opId"], "cursor": cursor})
                 if cursor > room.cursor:
                     room.cursor = cursor
-                    broadcast["op"]["cursor"] = cursor
-                    room.broadcast(broadcast, except_peer=peer)
+                    privacy = room.scope.privacy if room.scope is not None else CanvasPrivacy()
+                    for target in room.peers.values():
+                        if target is peer:
+                            continue
+                        rendered = privacy.filter_op(op, target.user_id)
+                        if rendered is None:
+                            continue
+                        rendered = encode_room_stroke(rendered)
+                        event = {**broadcast, "op": {**rendered, "cursor": cursor}}
+                        if _fits_frame(event):
+                            target.send(event)
         except ValidationError:
             self._socket_error(peer, "invalid-op", "Invalid sync operation", op_id)
+        except CanvasRuleError as exc:
+            self._socket_error(peer, exc.code, str(exc), op_id)
         except PermissionDeniedError:
             self._socket_error(peer, "forbidden", "Access denied", op_id)
         except HTTPException as exc:
@@ -1044,7 +1262,7 @@ class ShareService:
                 event["viewport"] = peer.viewport
             room.broadcast(event, except_peer=peer)
             return
-        if parsed.type in {"stroke-live", "laser"} and peer.role != "owner" and room.share["permission"] != "edit":
+        if parsed.type in {"stroke-live", "laser"} and _viewer_config(room.share, peer.role)["permission"] != "edit" and peer.role != "owner":
             self._socket_error(peer, "forbidden", "This share is read-only")
             return
         target = parsed.activeTargetId if isinstance(parsed, (Hello, ViewportUpdate)) else parsed.targetId
@@ -1080,7 +1298,15 @@ class ShareService:
                 return
             if isinstance(parsed, ViewportUpdate):
                 peer.viewport = broadcast
-            room.broadcast(broadcast, except_peer=peer)
+            viewer = None
+            if isinstance(parsed, StrokeLive):
+                viewer = room.private_layers.get(parsed.layerId, room.private_strokes.get(parsed.strokeId))
+                if viewer is not None and (not viewer or viewer != peer.user_id):
+                    self._socket_error(peer, "PRIVATE_LAYER_FORBIDDEN", "Private layers belong to their author")
+                    return
+                if viewer is None and parsed.layerId is None and peer.user_id in room.private_layers.values():
+                    viewer = peer.user_id
+            room.broadcast(broadcast, except_peer=peer, viewer=viewer)
 
     async def _p2p(self, room: _Room, peer: _Participant, message: dict) -> None:
         kind = message["type"]
@@ -1210,13 +1436,14 @@ class ShareService:
                 if token is not None:
                     if not hmac.compare_digest(_token_hash(token), share["token_hash"]):
                         raise HTTPException(404, "Share not found")
+                    if account is None and link_access(share) == "public_view" and not public_anon_share_allowed():
+                        raise _public_anon_share_disabled()
+                    role = await run_in_threadpool(self._require_role, share, account)
                     session = websocket.query_params.get("session") or websocket.headers.get(SHARE_SESSION_HEADER)
                     if not self.unlocked(share, session, account):
                         raise HTTPException(401, "Share password required")
-                    if account != share["owner"]:
-                        role = "guest"
-                        if share["password_hash"] is not None:
-                            session_expires_at = int(session.partition(".")[0])
+                    if role != "owner" and share["password_hash"] is not None:
+                        session_expires_at = int(session.partition(".")[0])
                 elif share["owner"] != account:
                     raise HTTPException(404, "Share not found")
                 http_generation = self._http_generation
@@ -1241,11 +1468,23 @@ class ShareService:
                 # The room-change lock excludes all persisted broadcasts during replay.
                 # Advance a new room to the snapshot head, then replay only to this peer.
                 scope.cursor = latest_cursor
+                access = getattr(websocket.state, "account_access", None)
+                author_name = getattr(access, "display_name", None)
+                if account and not author_name and share.get("link_access") is not None:
+                    author_name = await run_in_threadpool(self._member_name, account)
                 room, peer = self.hub.join(
                     websocket, share, scope, role, session_expires_at, latest_cursor=latest_cursor,
-                    catch_up_truncated=truncated,
+                    catch_up_truncated=truncated, account=account, author_name=author_name, via_token=token is not None,
                 )
+                self._room_privacy(room, scope.privacy)
                 writer = asyncio.create_task(self._write_socket(websocket, room, peer))
+                if share.get("link_access") is not None:
+                    initial = await run_in_threadpool(self.scope, share, bootstrap=True, viewer=account)
+                    state = build_workspace_bootstrap(initial, share, room.participants(), role=role)
+                    event = {"type": "room_state", **state}
+                    if not _fits_frame(event):
+                        event = {"type": "room_state", "cursor": initial.cursor, "bootstrapRequired": True}
+                    peer.send(event)
                 if not truncated:
                     await self._catch_up_peer(room, peer, requested_cursor)
                 if existing_room is None and http_generation != self._http_generation:
@@ -1259,7 +1498,7 @@ class ShareService:
             if peer.closing and writer not in done:
                 await writer
         except HTTPException as exc:
-            await websocket.close({401: 4401, 404: 4404, 429: 4429}.get(exc.status_code, 4404))
+            await websocket.close({401: 4401, 403: 4403, 404: 4404, 429: 4429}.get(exc.status_code, 4404))
         except (WebSocketDisconnect, TimeoutError, OSError):
             pass
         finally:
@@ -1270,6 +1509,11 @@ class ShareService:
                 task.cancel()
             with CancelScope(shield=True):
                 await asyncio.gather(*tasks, return_exceptions=True)
+
+    def _member_name(self, account):
+        with self.db.transaction() as run:
+            profile = self.db.collaboration_profile(run, account)
+            return profile["display_name"] if profile else None
 
 
 
@@ -1322,16 +1566,21 @@ def register_share_routes(
 
     @app.post("/api/shares", status_code=201)
     async def create_share(body: CreateShare, account: Annotated[str, Depends(owner)]):
+        if not public_anon_share_allowed():
+            raise _public_anon_share_disabled()
         salt, digest = await run_in_threadpool(_password_fields, body.password)
         token = secrets.token_urlsafe(32)
         now = _now()
         # The DB transaction serializes replacement and returns revoked room IDs.
-        share, replaced = await run_in_threadpool(
-            db.create_share, "share_" + secrets.token_urlsafe(16), account, body.workspaceId, _token_hash(token),
-            permission=body.permission, allow_math_ocr=body.allowMathOcr, password_salt=salt,
-            password_hash=digest, expires_at=_expiry(body.expiresInHours, now), expires_in_hours=body.expiresInHours, now=now,
-            validate=lambda documents: resolve_workspace_scope(documents, body.workspaceId),
-        )
+        try:
+            share, replaced = await run_in_threadpool(
+                db.create_share, "share_" + secrets.token_urlsafe(16), account, body.workspaceId, _token_hash(token),
+                permission=body.permission, allow_math_ocr=body.allowMathOcr, password_salt=salt,
+                password_hash=digest, expires_at=_expiry(body.expiresInHours, now), expires_in_hours=body.expiresInHours, now=now,
+                validate=lambda documents: resolve_workspace_scope(documents, body.workspaceId),
+            )
+        except PermissionError as exc:
+            raise HTTPException(403, str(exc)) from exc
         for share_id in replaced:
             async with service._room_changes(share_id):
                 service.hub.close(share_id, "revoked")
@@ -1360,7 +1609,10 @@ def register_share_routes(
             if "expiresInHours" in fields or body.clearExpiry:
                 hours = None if body.clearExpiry else body.expiresInHours
                 changes.update(expires_in_hours=hours, expires_at=_expiry(hours, now))
-            share = await run_in_threadpool(db.update_share, account, share_id, now=now, **changes)
+            try:
+                share = await run_in_threadpool(db.update_share, account, share_id, now=now, **changes)
+            except PermissionError as exc:
+                raise HTTPException(403, str(exc)) from exc
             if share is None:
                 raise HTTPException(404, "Share not found")
             service.hub.configure(share)
@@ -1370,7 +1622,7 @@ def register_share_routes(
     async def rotate_share(share_id: Id, account: Annotated[str, Depends(owner)]):
         token = secrets.token_urlsafe(32)
         async with service._room_changes(share_id):
-            share = await run_in_threadpool(db.rotate_share_token, account, share_id, _token_hash(token))
+            share = await run_in_threadpool(db.rotate_share_token, account, share_id, _token_hash(token), token=token)
             if share is None:
                 raise HTTPException(404, "Share not found")
             service.hub.close(share_id, "rotated")
@@ -1384,10 +1636,13 @@ def register_share_routes(
             service.hub.close(share_id, "revoked")
             return {"ok": True, "id": share_id}
 
-    @app.get("/api/share/{token}/info")
+    public_access = [Depends(app.state.authorize_explicit_request)]
+
+    @app.get("/api/share/{token}/info", dependencies=public_access)
     async def share_info(token: str, request: Request, background: BackgroundTasks, prepareBundle: bool = False):
         share = await run_in_threadpool(service.lookup_token, request, token)
         account = await run_in_threadpool(app.state.resolve_explicit_owner, request)
+        role = await run_in_threadpool(service._require_role, share, account)
         unlocked = service.unlocked(share, request.headers.get(SHARE_SESSION_HEADER), account)
         needs_blobs = unlocked and any(
             peer["availableBlobs"] for peer in service.hub.participants(share["id"])
@@ -1395,25 +1650,38 @@ def register_share_routes(
         scope = await run_in_threadpool(service.scope, share, blobs=needs_blobs)
         participants = service.hub.participants(share["id"], scope.blob_hashes if unlocked else set())
         if prepareBundle and unlocked:
-            background.add_task(bundles.prewarm, share, participants)
+            background.add_task(bundles.prewarm, share, account)
+        if not unlocked and share.get("link_access") is not None:
+            participants = []
         return {
-            "shareId": share["id"], "workspaceId": share["workspace_id"], **_config(share),
-            "title": scope.workspace.get("title", ""), "requiresPassword": share["password_hash"] is not None,
+            "shareId": share["id"], "workspaceId": share["workspace_id"], **_viewer_config(share, role),
+            "title": scope.workspace.get("title", "") if unlocked or share.get("link_access") is None else "",
+            "requiresPassword": share["password_hash"] is not None,
             "unlocked": unlocked,
             "activeCount": len(participants), "participants": participants,
         }
 
-    @app.post("/api/share/{token}/unlock")
+    @app.post("/api/share/{token}/unlock", dependencies=public_access)
     def unlock_share(token: str, request: Request, body: UnlockShare):
         return service.unlock(request, token, body.password)
 
-    @app.get("/api/share/{token}/bootstrap")
+    @app.get("/api/share/{token}/bootstrap", dependencies=public_access)
     async def share_bootstrap(token: str, request: Request):
         share = await run_in_threadpool(service.authorize_share, request, token=token)
-        scope = await run_in_threadpool(service.scope, share, bootstrap=True)
-        return build_workspace_bootstrap(scope, share, service.hub.participants(share["id"], scope.blob_hashes))
+        scope = await run_in_threadpool(service.scope, share, bootstrap=True, viewer=request.state.share_viewer)
+        role = await run_in_threadpool(service._role, share, request.state.share_viewer)
+        return build_workspace_bootstrap(scope, share, service.hub.participants(share["id"], scope.blob_hashes), role=role)
 
-    @app.get("/api/share/{token}/bundle")
+    @app.get("/api/share/{token}/skeleton", dependencies=public_access)
+    async def share_skeleton(token: str, request: Request):
+        share = await run_in_threadpool(service.authorize_share, request, token=token)
+        viewer = request.state.share_viewer
+        role = await run_in_threadpool(service._role, share, viewer)
+        return await bundles.get_or_build_skeleton(
+            share, lambda blob_hashes: service.hub.participants(share["id"], blob_hashes), role=role, viewer=viewer,
+        )
+
+    @app.get("/api/share/{token}/bundle", dependencies=public_access)
     async def share_bundle(
         token: str, request: Request,
         since: Annotated[int, Query(ge=0, le=9_007_199_254_740_991)] = 0,
@@ -1423,23 +1691,42 @@ def register_share_routes(
         selected = negotiate_share_encoding(",".join(request.headers.getlist("accept-encoding")), encoding)
         return await run_in_threadpool(
             bundles.manifest, share, since, selected, service.hub.participants(share["id"]),
+            request.state.share_viewer,
         )
 
-    @app.head("/api/share/{token}/bundle/chunk/{sha256}")
-    @app.get("/api/share/{token}/bundle/chunk/{sha256}")
+    @app.head("/api/share/{token}/bundle/chunk/{sha256}", dependencies=public_access)
+    @app.get("/api/share/{token}/bundle/chunk/{sha256}", dependencies=public_access)
     def share_bundle_chunk(
         token: str, sha256: str, request: Request, encoding: Literal["identity", "gzip", "zstd"] | None = None,
     ):
         share = service.authorize_share(request, token=token)
-        data = bundles.chunk(share, sha256)
+        viewer = request.state.share_viewer
         selected = negotiate_share_encoding(",".join(request.headers.getlist("accept-encoding")), encoding)
-        return build_share_chunk_response(request, sha256, data, selected)
+        compressed_gzip = selected == "gzip"
+        data = (bundles.chunk_gzip(share, sha256, viewer) if compressed_gzip
+                else bundles.chunk(share, sha256, viewer))
+        private = viewer is not None or share.get("link_access") is not None or share["password_hash"] is not None
+        return build_share_chunk_response(
+            request, sha256, data, selected, private=private, compressed_gzip=compressed_gzip,
+        )
 
-    @app.head("/api/share/{token}/blobs/{sha256}")
-    @app.get("/api/share/{token}/blobs/{sha256}")
-    def share_blob(token: str, sha256: Sha256, request: Request):
+    @app.head("/api/share/{token}/blobs/{sha256}", dependencies=public_access)
+    @app.get("/api/share/{token}/blobs/{sha256}", dependencies=public_access)
+    def share_blob(token: str, sha256: Sha256, request: Request, redirect: bool = False):
         share = service.authorize_share_blob(request, sha256, token=token)
-        return blob_response(sha256, request, share["owner"], head_only=request.method == "HEAD")
+        if redirect and request.method == "GET":
+            transfer = getattr(blob_response, "__self__", None)
+            download = getattr(transfer, "download", None)
+            if download is not None:
+                signed = download(share["blob_owner"], sha256, share_signed_url_ttl_seconds(), "share")
+                if signed.get("direct"):
+                    from fastapi.responses import RedirectResponse
+
+                    return RedirectResponse(
+                        signed["url"], status_code=302,
+                        headers={"ETag": f'"{sha256}"', "Accept-Ranges": "bytes", "Cache-Control": "private, no-store"},
+                    )
+        return blob_response(sha256, request, share["blob_owner"], head_only=request.method == "HEAD")
 
     @app.websocket("/api/share/{token}/ws")
     async def public_ws(websocket: WebSocket, token: str):

@@ -183,7 +183,7 @@ function PopoutContent({ params }: { params: PopoutParams }) {
   const title = tab && (tab.kind === 'companion-notes' ? tabLabels[tab.kind] :
     (config && resourceForDockTab(tab, config)?.label) ?? tab.title ?? tabLabels[tab.kind]);
   useEffect(() => {
-    if (title) document.title = title + ' · InkOS';
+    if (title) document.title = title + ' · 素幅';
   }, [title]);
 
   const editCompanion = (next: DockTab) => {
@@ -202,7 +202,7 @@ function PopoutContent({ params }: { params: PopoutParams }) {
         const TabIcon = tabIcons[tab.kind];
         return <LiquidSurface as="header" tier="control" bucket="lg-refract-pill-lg" className="ink-popout-header">
           <div className="ink-popout-identity">
-            <span className="ink-popout-brand">InkOS</span>
+            <span className="ink-popout-brand">素幅</span>
             {(tab.kind !== 'canvas' || doc.kind === 'board') && <span className="ink-popout-workspace-title" title={doc.title}>{doc.title}</span>}
             <TabIcon className="ink-popout-tab-icon" size={15} strokeWidth={1.5} aria-hidden="true" />
             <span className="ink-popout-tab-title" title={title}>{title}</span>

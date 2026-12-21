@@ -1,19 +1,26 @@
 import Dexie, { type Transaction } from 'dexie';
-import { inkDb } from '../db/inkDb';
+import { inkDb, personalInkDb, type CachedDocument, type CachedFolder } from '../db/inkDb';
+import { accountCacheBlocked, accountSessionGeneration, authenticatedAccountId, filterAccountDocuments, filterAccountFolders, hasForeignAccountCache,
+  isAccountRecordVisible, prepareAccountCache } from '../db/accountSessionGuard';
+import { withIdbQuotaRetry } from '../db/idbQuotaGuard';
 import { scheduleLegacyDiskSweep } from '../db/legacyStrokeCleanup';
 import { readDocumentContent, readWorkspaceContent, readWorkspaceDocuments, readTargetRows, readTargetStrokes, workspaceContentScope } from '../db/workspaceContent';
 import type { InkOSBackup } from '../export/backupFormat';
 import { remapWorkspace, type CopyOptions, type WorkspaceTransfer } from './workspaceTransfer';
 import { multiWindowSync } from '../sync/multiWindowSync';
 import { createSyncOperation, documentIdForTarget } from '../sync/syncClient';
+import { allDocumentBlobHashes, documentBlobHashes, hasLocalCoverSources, type BlobUploadOwner } from '../sync/workspaceBlobReferences';
+import { cancelBlobUploadsForDocuments } from '../sync/smartBlobUpload';
+import { AUTO_CLOUD_MEDIA_MAX_BYTES, MAX_CLOUD_BLOB_BYTES } from '../sync/transferConstants';
 import { compactPendingSyncOps, MAX_PENDING_SYNC_OPS, putCoalescedSyncOps } from '../sync/pendingSyncOps';
 import { clampMarginPx } from '../pdf/margin';
 import { listPdfPages } from '../pdf/pdfPageOrder';
 import { generateThumbnailPacks } from '../pdf/thumbnailPackImport';
+import { encodeCoverThumbnail } from '../services/coverThumbnailSync';
 import { scheduleSessionStatePush } from '../sync/sessionHandoff';
 import { hashImportContent, sha256Bytes } from '../utils/folderDropImport';
 import { randomUuid } from '../utils/randomUuid';
-import type { CanvasTargetId, Folder, InkDocument, InkSelection, PaperConfig,
+import type { CanvasTargetId, ExternalFileOrigin, ExternalFolderMount, Folder, InkDocument, InkSelection, PaperConfig,
   ReadingState, RemoteSessionState, StudyWorkspaceConfig, WorkspaceDockSession, WorkspaceResource,
   WorkspaceResourceGroup } from '../types/ink';
 import { defaultReadingState, type WorkspaceSession } from './libraryState';
@@ -24,12 +31,14 @@ import {
   type DockLayoutPreset, type DockSplitNode, type DockTab,
 } from './dockLayout';
 import { canEditWorkspaceContent, useCollabStore } from './collabStore';
+import { getGuestDockOverride, guestDockStorageKey, setGuestDockOverride } from './guestDockLayout';
 import { docRefLinkId, resourceForDocumentReference } from './spatialLinks';
 import { recordWorkspaceEditForAutoSnapshot, removeWorkspaceSnapshotIds, scheduleWorkspaceDiskSnapshotSync } from './timeMachine';
 import { adaptToolWheelForCanvasOnly, buildToolWheelFromStore, restoreClipTool } from './toolSets';
 import { resolveBoardPaper, resolveScratchpadPaper, useInkStore as store } from './useInkStore';
 import { addResourceToConfig, addWorkspaceGroupToConfig, collectWorkspaceDocIds, createNamedCanvasResource,
-  deleteWorkspaceGroupFromConfig, dockTabForResource, extractShortLabel, getDockResources, isTopLevelWorkspace, legacyCanvasContentCandidates, moveWorkspaceResourceInConfig,
+  deleteWorkspaceGroupFromConfig, dockTabForResource, extractShortLabel, getDockResources, isTopLevelWorkspace, legacyCanvasContentCandidates,
+  moveWorkspaceGroupInConfig, moveWorkspaceResourceInConfig,
   removeResourceFromConfig, renameResourceInConfig, renameWorkspaceGroupInConfig, reorderResourcesInConfig,
   promoteLegacyDocumentScratchpads, resolveCanvasTargetId, resolveStudyWorkspace, resourceForDockTab, retainMissingWorkspaceGroups,
   isDocumentResource, promoteQuickPdf, quickPdfWorkspace, toggleWorkspaceGroupInConfig, withDockLayout, workspaceTargetFilter,
@@ -50,19 +59,26 @@ export function hasPendingLibraryWrites(): boolean {
 
 function enqueue<T>(work: () => Promise<T>): Promise<T> {
   pendingWrites++;
-  const next = writes.then(work).finally(() => { pendingWrites--; });
+  const db = inkDb;
+  const next = writes.then(() => {
+    if (inkDb !== db) throw new DOMException('工作区已切换', 'AbortError');
+    return withIdbQuotaRetry(work);
+  }).finally(() => { pendingWrites--; });
   writes = next.catch((error: unknown) => {
     store.setState({ persistenceError: error instanceof Error ? error.message : String(error) });
   });
   return next;
 }
 
-export function newDocument(kind: InkDocument['kind'], title: string, id: string = randomUuid()): InkDocument {
+export function newDocument(kind: InkDocument['kind'], title: string, id: string = randomUuid()): CachedDocument {
   const now = Date.now();
+  const settings = store.getState().workspaceSettings;
+  const ownerAccountId = inkDb === personalInkDb && settings.defaultSyncMode !== 'local' ? authenticatedAccountId(settings) : undefined;
   return {
     id, kind, title, folderId: null, tags: [], starred: false, pinned: false, trashedAt: null,
     coverDataUrl: null, sourceSha256: null, pageCount: kind === 'board' ? 1 : 0,
-    syncState: 'unsynced', readingState: { ...defaultReadingState },
+    syncState: settings.defaultSyncMode === 'local' ? 'local-only' : 'unsynced', readingState: { ...defaultReadingState },
+    ...(ownerAccountId && { ownerAccountId }),
     lastOpenedAt: 0, createdAt: now, updatedAt: now,
   };
 }
@@ -96,9 +112,19 @@ function announceWorkspaceChange(workspaceId: string, transaction: Transaction |
   workspaceIds.add(workspaceId);
 }
 
-async function putDocument(doc: InkDocument, sync = true): Promise<void> {
+async function putDocument(doc: CachedDocument, sync = true): Promise<void> {
   const parentTransaction = Dexie.currentTransaction;
   await inkDb.transaction('rw', [inkDb.documents, inkDb.syncOps], async () => {
+    const current = await inkDb.documents.get(doc.id);
+    const parent = doc.parentWorkspaceId ? await inkDb.documents.get(doc.parentWorkspaceId) : undefined;
+    if (current?.syncState === 'local-only' || parent?.syncState === 'local-only') {
+      doc = { ...doc, syncState: 'local-only', pinnedOffline: false, onDemandCachedAt: null };
+    }
+    if (inkDb === personalInkDb) {
+      const ownerAccountId = current?.ownerAccountId || parent?.ownerAccountId ||
+        (doc.syncState !== 'local-only' ? doc.ownerAccountId || authenticatedAccountId(store.getState().workspaceSettings) : undefined);
+      if (ownerAccountId) doc = { ...doc, ownerAccountId };
+    }
     await inkDb.documents.put(doc);
     if (sync) await putCoalescedSyncOps([createSyncOperation('documents', doc.id, doc.id, doc, doc.updatedAt)]);
   });
@@ -140,9 +166,12 @@ export function readingPatchChanged(previous: ReadingState, patch: Partial<Readi
 /** Read documents and run the lossless legacy canvas promotion used by normal and guest workspaces. */
 export async function loadWorkspaceDocuments(workspaceId?: string): Promise<InkDocument[]> {
   const db = inkDb;
+  if (db === personalInkDb && accountCacheBlocked()) return [];
   const collections = [db.strokes, db.notes, db.clips, db.images, db.docRefs, db.pageFrames];
   while (true) {
-    const documents = await db.documents.toArray();
+    const stored = await db.documents.toArray();
+    const session = store.getState().workspaceSettings;
+    const documents = db === personalInkDb ? filterAccountDocuments(stored, session) : stored;
     const roots = documents.filter((doc) => (!workspaceId || doc.id === workspaceId) && doc.trashedAt === null && isTopLevelWorkspace(doc));
     if (!roots.length) return documents;
 
@@ -198,26 +227,42 @@ export async function loadWorkspaceDocuments(workspaceId?: string): Promise<InkD
       upgraded.has(id) || (parentWorkspaceId && upgraded.has(parentWorkspaceId)));
     const expected = JSON.stringify(migrationDocuments(documents));
     const saved = await db.transaction('rw', db.documents, async () => {
-      if (JSON.stringify(migrationDocuments(await db.documents.toArray())) !== expected) return false;
+      const current = await db.documents.toArray();
+      if (db === personalInkDb && (accountCacheBlocked() ||
+          authenticatedAccountId(session) !== authenticatedAccountId(store.getState().workspaceSettings))) return false;
+      const visible = db === personalInkDb ? filterAccountDocuments(current, session) : current;
+      if (JSON.stringify(migrationDocuments(visible)) !== expected) return false;
       await db.documents.bulkPut([...upgraded.values()]);
       return true;
     });
     if (saved) return documents.map((doc) => upgraded.get(doc.id) ?? doc);
+    if (db !== inkDb || (db === personalInkDb && accountCacheBlocked())) return [];
   }
 }
 
 async function reloadLibrary(upgradeWheel: boolean, canApply: () => boolean): Promise<boolean> {
   let documents: InkDocument[];
   let folders: Folder[];
+  const db = inkDb;
+  const session = store.getState().workspaceSettings;
+  const generation = accountSessionGeneration();
+  const isCurrent = () => db === inkDb && canApply() && (db !== personalInkDb ||
+    (!accountCacheBlocked() && generation === accountSessionGeneration() &&
+      authenticatedAccountId(session) === authenticatedAccountId(store.getState().workspaceSettings)));
   do {
     await flushLibrary();
-    if (!canApply()) return false;
+    if (!isCurrent()) return false;
     const savedWrites = writes;
-    [documents, folders] = await Promise.all([loadWorkspaceDocuments(), inkDb.folders.toArray()]);
+    [documents, folders] = await Promise.all([loadWorkspaceDocuments(), db.folders.toArray()]);
+    if (db === personalInkDb) folders = filterAccountFolders(folders as CachedFolder[], session);
     if (savedWrites === writes) break;
-  } while (canApply());
-  if (!canApply()) return false;
+  } while (isCurrent());
+  if (!isCurrent()) return false;
   const previous = store.getState();
+  const currentIds = new Set(documents.map(({ id }) => id));
+  const unavailableIds = documents.filter((doc) => doc.trashedAt !== null).map(({ id }) => id);
+  for (const { id } of previous.documents) if (!currentIds.has(id)) unavailableIds.push(id);
+  if (unavailableIds.length) cancelBlobUploadsForDocuments(new Set(unavailableIds));
   store.setState((state) => {
     const active = new Set(documents.filter((doc) => doc.trashedAt === null && isTopLevelWorkspace(doc)).map((doc) => doc.id));
     const openTabIds = state.openTabIds.filter((id) => active.has(id));
@@ -263,21 +308,30 @@ export function refreshLibraryFromMultiWindow(canApply: () => boolean): Promise<
 export function initializeLibrary(): Promise<void> {
   if (store.getState().libraryReady) return Promise.resolve();
   return initialize ??= (async () => {
+    const db = inkDb;
+    const generation = accountSessionGeneration();
+    await store.getState().hydrateFromDb();
+    const accountSession = store.getState().workspaceSettings;
+    if (db === personalInkDb) {
+      if (accountCacheBlocked()) return;
+      await prepareAccountCache(accountSession, db);
+    }
     const [documents, folders, sessionRow, pendingSyncCount] = await Promise.all([
       loadWorkspaceDocuments(),
-      inkDb.folders.toArray(),
-      inkDb.kv.get(sessionKey),
-      inkDb.syncOps.count(),
-      store.getState().hydrateFromDb(),
+      db.folders.toArray(),
+      db.kv.get(sessionKey),
+      db.syncOps.count(),
     ]);
-    if (pendingSyncCount > MAX_PENDING_SYNC_OPS) await compactPendingSyncOps();
+    if (db !== inkDb || generation !== accountSessionGeneration() || (db === personalInkDb &&
+        (accountCacheBlocked() || authenticatedAccountId(accountSession) !== authenticatedAccountId(store.getState().workspaceSettings)))) return;
+    if (pendingSyncCount > MAX_PENDING_SYNC_OPS && !hasForeignAccountCache()) await compactPendingSyncOps();
     const session = sessionRow?.value as WorkspaceSession | undefined;
     const available = new Set(documents.filter((doc) => doc.trashedAt === null && isTopLevelWorkspace(doc)).map((doc) => doc.id));
     const openTabIds = (session?.openTabIds ?? []).filter((id) => available.has(id));
     const activeTabId = session?.activeTabId === null ? null :
       openTabIds.find((id) => id === session?.activeTabId) ?? openTabIds.at(-1) ?? null;
     store.setState({
-      documents, folders, openTabIds, activeTabId,
+      documents, folders: db === personalInkDb ? filterAccountFolders(folders, accountSession) : folders, openTabIds, activeTabId,
       recentIds: (session?.recentIds ?? []).filter((id) => available.has(id)), libraryReady: true,
     });
     if (activeTabId) {
@@ -355,6 +409,11 @@ export function openTab(id: string): void {
     recentIds: [id, ...recentIds.filter((entry) => entry !== id)],
   }, true);
   void updateDocument(id, { lastOpenedAt: Date.now() }, false);
+  void import('../sync/onDemandCache').then(async ({ touchWorkspaceOnDemandCache, evictOnDemandCacheLru }) => {
+    await touchWorkspaceOnDemandCache(id);
+    const settings = store.getState().workspaceSettings;
+    await evictOnDemandCacheLru({ maxBytes: settings.onDemandCacheMaxBytes, ttlDays: settings.onDemandCacheTtlDays, activeWorkspaceId: id });
+  }).catch(() => undefined);
 }
 
 export function showLibrary(): void { updateSession({ activeTabId: null }, true); }
@@ -500,17 +559,50 @@ export async function flushLibrary(): Promise<void> {
   await writes;
 }
 
+function saveDocumentCover(id: string, coverDataUrl: string | null): Promise<void> {
+  return enqueue(async () => {
+    const db = inkDb;
+    const original = await db.documents.get(id);
+    if (!original || (original.coverDataUrl === coverDataUrl && Boolean(coverDataUrl) === Boolean(original.coverBlobSha256))) return;
+    const guest = useCollabStore.getState().mode === 'guest';
+    const thumbnail = coverDataUrl && !guest ? await encodeCoverThumbnail(coverDataUrl) : undefined;
+    if (inkDb !== db) return;
+    const saved = await db.transaction('rw', [db.documents, db.blobs, db.syncOps], async () => {
+      const current = await db.documents.get(id);
+      if (!current || current.trashedAt != null) return;
+      const coverBlobSha256 = guest ? current.coverBlobSha256 : thumbnail?.sha256 ?? null;
+      const fields = { coverDataUrl, coverBlobSha256 };
+      if (thumbnail && !(await db.blobs.get(thumbnail.sha256))) await db.blobs.add(thumbnail);
+      if (coverBlobSha256 === (current.coverBlobSha256 ?? null) || guest || hasLocalCoverSources(current) ||
+          current.syncState === 'local-only' || !canEditWorkspaceContent()) {
+        await db.documents.update(id, fields);
+        return fields;
+      }
+      const updatedAt = Math.max(Date.now(), current.updatedAt + 1);
+      await putDocument({ ...current, ...fields, updatedAt });
+      return { ...fields, updatedAt };
+    });
+    if (saved && inkDb === db) store.setState(({ documents }) => ({ documents: documents.map((doc) => doc.id === id
+      ? { ...doc, ...saved, updatedAt: 'updatedAt' in saved ? Math.max(doc.updatedAt, saved.updatedAt) : doc.updatedAt } : doc) }));
+  });
+}
+
 export function updateDocument(id: string, patch: Partial<Omit<InkDocument, 'id' | 'readingState'>>, sync = true,
   stage?: { current: InkDocument; update: (next: InkDocument) => void }): Promise<void> {
   if (sync && !canEditWorkspaceContent()) return Promise.resolve();
+  if (!stage && patch.coverDataUrl !== undefined && Object.keys(patch).length === 1) {
+    return saveDocumentCover(id, patch.coverDataUrl);
+  }
   const initial = stage?.current ?? store.getState().documents.find((doc) => doc.id === id);
   if (!initial || Object.entries(patch).every(([key, value]) => Object.is(value, initial[key as keyof InkDocument]))) return Promise.resolve();
   const updatedAt = Math.max(Date.now(), initial.updatedAt + 1);
-  const fields = sync ? { ...patch, updatedAt, syncState: 'unsynced' as const, syncError: undefined } : patch;
+  const fields = sync ? { ...patch, updatedAt, syncState: initial.syncState === 'local-only' ? 'local-only' as const : 'unsynced' as const, syncError: undefined } : patch;
   const next = { ...initial, ...fields };
   if (stage) stage.update(next);
   else store.setState(({ documents }) => ({ documents: documents.map((doc) => doc.id === id ? next : doc) }));
   if (patch.trashedAt != null) {
+    cancelBlobUploadsForDocuments(new Set(isTopLevelWorkspace(initial)
+      ? collectWorkspaceDocIds(id, store.getState().documents) : [id]));
     closeTab(id);
     removeRecent(id);
   }
@@ -620,7 +712,7 @@ export function updateWorkspaceConfig(workspaceId: string,
     const after = workspaceStructureSnapshot(workspace);
     if (!sameValue(before, after)) store.getState().recordWorkspaceStructureEdit(workspaceId, before, after);
   }
-  recordWorkspaceEditForAutoSnapshot(workspaceId);
+  if (!layoutOnly) recordWorkspaceEditForAutoSnapshot(workspaceId);
   return saved;
 }
 
@@ -663,9 +755,10 @@ export function applyWorkspaceStructureSnapshot(workspaceId: string, snapshot: W
   const child = documents.find(({ id, parentWorkspaceId }) => id === childTrash.docId && parentWorkspaceId === workspaceId);
   if (!child) return Promise.resolve();
   const updatedAt = Math.max(Date.now(), root.updatedAt + 1, child.updatedAt + 1);
-  const fields = { updatedAt, syncState: 'unsynced' as const, syncError: undefined };
+  const fields = { updatedAt, syncState: root.syncState === 'local-only' ? 'local-only' as const : 'unsynced' as const, syncError: undefined };
   store.setState((state) => ({ documents: state.documents.map((doc) => doc.id === workspaceId ? { ...doc, ...fields, workspace }
     : doc.id === child.id ? { ...doc, ...fields, trashedAt: childTrash.trashedAt } : doc) }));
+  if (childTrash.trashedAt !== null) cancelBlobUploadsForDocuments(new Set([child.id]));
   const saved = enqueue(() => inkDb.transaction('rw', [inkDb.documents, inkDb.syncOps], async () => {
     const [current, currentChild] = await inkDb.documents.bulkGet([workspaceId, child.id]);
     if (!current || !currentChild || current.trashedAt !== null || currentChild.parentWorkspaceId !== workspaceId) return;
@@ -681,6 +774,25 @@ export function applyWorkspaceStructureSnapshot(workspaceId: string, snapshot: W
 
 function saveDockLayout(workspaceId: string,
   update: (config: ResolvedStudyWorkspaceConfig) => StudyWorkspaceConfig): Promise<void> {
+  const room = useCollabStore.getState();
+  if (room.mode === 'guest' && room.workspaceId === workspaceId) {
+    const { documents } = store.getState();
+    const workspace = documents.find(({ id }) => id === workspaceId);
+    if (!workspace) return Promise.resolve();
+    const ownerConfig = resolveStudyWorkspace(workspace, documents);
+    const key = guestDockStorageKey(workspaceId, room.shareToken);
+    const override = getGuestDockOverride(key);
+    const current = override ? { ...ownerConfig, ...override } : ownerConfig;
+    const next = update(current);
+    if (next !== current) {
+      setGuestDockOverride(key, {
+        dockRoot: next.dockRoot ?? current.dockRoot,
+        dockPreset: next.dockPreset,
+        activeGroupId: next.activeGroupId ?? current.activeGroupId,
+      });
+    }
+    return Promise.resolve();
+  }
   const before = store.getState().documents.find(({ id }) => id === workspaceId)?.workspace;
   const saved = updateWorkspaceConfig(workspaceId, update, { sessionLayout: true });
   const state = store.getState();
@@ -869,7 +981,7 @@ export function setDockCompanionPin(workspaceId: string, groupId: string, tabId:
     changed = true;
     return { ...tab, scope: 'page', followMode, pinnedPage: pinnedPage ?? undefined, pinnedPageNumber };
   }).then(() => {
-    if (changed && canEditWorkspaceContent()) {
+    if (changed && useCollabStore.getState().mode !== 'guest' && canEditWorkspaceContent()) {
       multiWindowSync.publish({ type: 'companion-pin-sync', workspaceId, tabId, followMode, pinnedPage });
     }
   });
@@ -932,6 +1044,10 @@ export async function openDockTarget(workspaceId: string, targetId: CanvasTarget
   };
   if (options?.transient) {
     if (options.isCurrent && !options.isCurrent()) return;
+    if (useCollabStore.getState().mode === 'guest' && useCollabStore.getState().workspaceId === workspaceId) {
+      await saveDockLayout(workspaceId, open);
+      return openedGroupId;
+    }
     const { documents } = store.getState();
     const workspace = documents.find(({ id }) => id === workspaceId);
     if (!workspace) return;
@@ -969,6 +1085,7 @@ interface WorkspaceSourceImport {
   sourceType?: 'pdf' | 'pptx' | 'docx';
   originalSourceSha256?: string;
   groupId?: string | null;
+  externalOrigin?: ExternalFileOrigin;
 }
 
 interface WorkspaceSourceDigests {
@@ -981,6 +1098,8 @@ export function getWorkspaceSourceDigests(root: InkDocument, documents: readonly
   const docIds = new Set([root.id]);
   const trashedIds = new Set(documents.filter(({ trashedAt }) => trashedAt !== null).map(({ id }) => id));
   for (const resource of root.workspace?.resources ?? []) {
+    if (resource.externalSource) continue;
+    if (resource.blobId) digests.add(resource.blobId.toLowerCase());
     if (resource.kind !== 'pdf' && resource.kind !== 'docx') continue;
     const docId = resource.docId ?? resource.id;
     if (trashedIds.has(docId)) continue;
@@ -1006,7 +1125,7 @@ function queueImportedThumbnails(doc: InkDocument, source: Blob) {
         const current = await inkDb.documents.get(doc.id);
         if (!current || current.sourceSha256 !== pdfSha256 || current.trashedAt !== null) return;
         await inkDb.blobs.bulkPut(packs);
-        const next = { ...current, thumbnailPacks, updatedAt: Math.max(Date.now(), current.updatedAt + 1), syncState: 'unsynced' as const };
+        const next = { ...current, thumbnailPacks, updatedAt: Math.max(Date.now(), current.updatedAt + 1), syncState: current.syncState === 'local-only' ? 'local-only' as const : 'unsynced' as const };
         await putDocument(next);
         return next;
       });
@@ -1023,6 +1142,7 @@ export function addResourceToWorkspace(workspaceId: string, input: WorkspaceSour
   dedupe: WorkspaceSourceDigests): Promise<WorkspaceResource | undefined>;
 export async function addResourceToWorkspace(workspaceId: string, input: WorkspaceResource | WorkspaceSourceImport,
   dedupe?: WorkspaceSourceDigests): Promise<WorkspaceResource | undefined> {
+  const generation = accountSessionGeneration();
   const { documents } = store.getState();
   if (!documents.some((doc) => doc.id === workspaceId && isTopLevelWorkspace(doc) && doc.trashedAt === null)) {
     throw new Error('工作区不存在');
@@ -1039,16 +1159,24 @@ export async function addResourceToWorkspace(workspaceId: string, input: Workspa
   }
 
   const sourceSha256 = dedupe?.sourceSha256 ?? await hashImportContent(input.blob);
+  if (inkDb === personalInkDb && (accountCacheBlocked() || generation !== accountSessionGeneration())) {
+    throw new DOMException('账号会话已切换', 'AbortError');
+  }
   const originalSourceSha256 = dedupe?.originalSourceSha256 ?? input.originalSourceSha256;
+  const sourceBytes = input.blob.size;
+  const sourceLocalOnly = sourceBytes > MAX_CLOUD_BLOB_BYTES || input.kind === 'video' && sourceBytes >= AUTO_CLOUD_MEDIA_MAX_BYTES;
+  const cloudPolicy = { sourceBytes, sourceLocalOnly: sourceLocalOnly || undefined };
   let child: InkDocument | undefined;
   let resource: WorkspaceResource;
   if (input.kind === 'image' || input.kind === 'video') {
     resource = { id: randomUuid(), kind: input.kind, blobId: sourceSha256, mimeType: input.blob.type,
-      label: input.title, createdAt: Date.now() };
+      label: input.title, createdAt: Date.now(), ...cloudPolicy, ...(input.externalOrigin && { externalOrigin: input.externalOrigin }) };
   } else {
-    child = { ...newDocument(input.kind, input.title), parentWorkspaceId: workspaceId, sourceSha256 };
+    child = { ...newDocument(input.kind, input.title), parentWorkspaceId: workspaceId, sourceSha256,
+      sourceLocalOnly: cloudPolicy.sourceLocalOnly, ...(input.externalOrigin && { externalOrigin: input.externalOrigin }) };
     resource = { id: child.id, kind: input.kind, docId: child.id, label: extractShortLabel(child.title) || child.title,
-      sourceType: input.sourceType ?? input.kind, createdAt: child.createdAt,
+      sourceType: input.sourceType ?? input.kind, createdAt: child.createdAt, ...cloudPolicy,
+      ...(input.externalOrigin && { externalOrigin: input.externalOrigin }),
       ...(originalSourceSha256 && originalSourceSha256 !== sourceSha256 ? { originalSourceSha256 } : {}) };
   }
   const added = await enqueue(async () => {
@@ -1061,11 +1189,15 @@ export async function addResourceToWorkspace(workspaceId: string, input: Workspa
         if (digests.has(sourceSha256) || digests.has(dedupe.originalSourceSha256)) return undefined;
       }
       const previous = resolveStudyWorkspace(current, currentDocuments);
+      if (input.groupId != null && !previous.groups?.some(({ id }) => id === input.groupId)) {
+        throw new Error('文件夹不存在');
+      }
       const config = addResourceToConfig(promoteQuickPdf(previous, workspaceId), resource);
       const workspace = input.groupId ? moveWorkspaceResourceInConfig(config, resource.id, input.groupId) : config;
       const firstDocument = child && !previous.resources.some(isDocumentResource);
       const toolWheel = firstDocument && current.toolWheel ? restoreClipTool(current.toolWheel) : current.toolWheel;
-      const next = { ...current, workspace, toolWheel, updatedAt: Math.max(Date.now(), current.updatedAt + 1), syncState: 'unsynced' as const };
+      const next = { ...current, workspace, toolWheel, updatedAt: Math.max(Date.now(), current.updatedAt + 1), syncState: current.syncState === 'local-only' ? 'local-only' as const : 'unsynced' as const };
+      if (child) child.syncState = current.syncState === 'local-only' ? 'local-only' : 'unsynced';
       if (!(await inkDb.blobs.where('sha256').equals(sourceSha256).count())) {
         await inkDb.blobs.put({ sha256: sourceSha256, blob: input.blob });
       }
@@ -1088,6 +1220,53 @@ export async function addResourceToWorkspace(workspaceId: string, input: Workspa
   return store.getState().documents.find(({ id }) => id === workspaceId)?.workspace?.resources.find(({ id }) => id === resource.id) ?? resource;
 }
 
+export async function setWorkspaceResourceLocalSource(workspaceId: string, resourceId: string, localOnly: boolean): Promise<void> {
+  if (!canEditWorkspaceContent()) return;
+  const sourceLocalOnly = localOnly || undefined;
+  const setPolicy = (resources: WorkspaceResource[]) => resources.map((resource) => resource.id === resourceId
+    ? { ...resource, sourceLocalOnly } : resource);
+  await enqueue(async () => {
+    const updated = await inkDb.transaction('rw', [inkDb.documents, inkDb.blobs, inkDb.syncOps], async () => {
+      const root = await inkDb.documents.get(workspaceId);
+      if (!root?.workspace || root.trashedAt !== null) return;
+      const resource = root.workspace.resources.find(({ id }) => id === resourceId);
+      if (!resource || resource.externalSource || !!resource.sourceLocalOnly === localOnly) return;
+      const child = resource.docId ? await inkDb.documents.get(resource.docId) : undefined;
+      if (!localOnly) {
+        const hash = resource.blobId ?? child?.sourceSha256;
+        const bytes = resource.sourceBytes ?? (hash ? (await inkDb.blobs.get(hash))?.blob.size : undefined);
+        if (bytes !== undefined && bytes > MAX_CLOUD_BLOB_BYTES) throw new Error('超过单文件 500 MB 云端上限，已仅保留在本机');
+      }
+      const fields = { updatedAt: Math.max(Date.now(), root.updatedAt + 1, (child?.updatedAt ?? 0) + 1),
+        syncState: root.syncState === 'local-only' ? 'local-only' as const : 'unsynced' as const, syncError: undefined };
+      const childFields = child && { ...fields, sourceLocalOnly };
+      if (child && child.id !== root.id) await putDocument({ ...child, ...childFields });
+      await putDocument({ ...root, ...fields, ...(child?.id === root.id ? childFields : undefined),
+        workspace: { ...root.workspace, resources: setPolicy(root.workspace.resources) } });
+      return { fields, childId: child?.id, childFields };
+    });
+    if (!updated) return;
+    store.setState((state) => ({ documents: state.documents.map((doc) => doc.id === workspaceId && doc.workspace
+      ? { ...doc, ...updated.fields, ...(updated.childId === workspaceId ? updated.childFields : undefined),
+        workspace: { ...doc.workspace, resources: setPolicy(doc.workspace.resources) } }
+      : doc.id === updated.childId ? { ...doc, ...updated.childFields } : doc) }));
+    recordWorkspaceEditForAutoSnapshot(workspaceId);
+  });
+}
+
+export async function keepWorkspaceBlobLocal({ workspaceId, documentId, resourceId, sha256 }: BlobUploadOwner & { sha256: string }): Promise<void> {
+  const doc = documentId ? await inkDb.documents.get(documentId) : undefined;
+  const rootId = workspaceId ?? doc?.parentWorkspaceId ?? documentId;
+  const root = rootId ? await inkDb.documents.get(rootId) : undefined;
+  const resource = root?.workspace?.resources.find((entry) => resourceId ? entry.id === resourceId
+    : entry.blobId === sha256 || !!documentId && entry.docId === documentId);
+  if (root && resource) await setWorkspaceResourceLocalSource(root.id, resource.id, true);
+  else if (doc && documentBlobHashes(doc).includes(sha256)) {
+    if (!store.getState().documents.some(({ id }) => id === doc.id)) await refreshLibrary();
+    await updateDocument(doc.id, { sourceLocalOnly: true });
+  }
+}
+
 export async function addNamedCanvasToWorkspace(workspaceId: string, label: string): Promise<WorkspaceResource> {
   const { documents } = store.getState();
   if (!documents.some((doc) => doc.id === workspaceId && isTopLevelWorkspace(doc) && doc.trashedAt === null)) {
@@ -1107,20 +1286,66 @@ export function reorderWorkspaceResources(workspaceId: string, orderedResourceId
 }
 
 export async function createWorkspaceGroup(workspaceId: string, name: string,
-  { reuseExisting = false } = {}): Promise<WorkspaceResourceGroup | undefined> {
+  parentOrOptions: string | null | { parentId?: string | null; reuseExisting?: boolean } = null): Promise<WorkspaceResourceGroup | undefined> {
+  const trimmed = name.trim();
+  if (!trimmed) return undefined;
+  const { parentId = null, reuseExisting = false } = typeof parentOrOptions === 'string' || parentOrOptions === null
+    ? { parentId: parentOrOptions } : parentOrOptions;
+  let result: WorkspaceResourceGroup | undefined;
+  await updateWorkspaceConfig(workspaceId, (config) => {
+    if (parentId !== null && !config.groups?.some(({ id }) => id === parentId)) return config;
+    if (reuseExisting) {
+      result = config.groups?.find((group) => (group.parentId ?? null) === parentId && group.name.trim() === trimmed);
+      if (result) return config;
+    }
+    const order = Math.max(-1, ...(config.groups ?? []).map((group) => group.order)) + 1;
+    result = { id: randomUuid(), name: trimmed, order, ...(parentId === null ? {} : { parentId }) };
+    return addWorkspaceGroupToConfig(config, result);
+  }, { recordHistory: true });
+  return result;
+}
+
+function normalizedExternalPath(path: string): string {
+  const normalized = `/${path.split('/').filter(Boolean).join('/')}`;
+  return normalized === '/' ? normalized : normalized.replace(/\/$/, '');
+}
+
+export async function mountExternalWorkspaceFolder(workspaceId: string, mount: ExternalFolderMount,
+  name: string, parentId: string | null = null): Promise<WorkspaceResourceGroup | undefined> {
   const trimmed = name.trim();
   if (!trimmed) return undefined;
   let result: WorkspaceResourceGroup | undefined;
   await updateWorkspaceConfig(workspaceId, (config) => {
-    if (reuseExisting) {
-      result = config.groups?.find((group) => group.name.trim() === trimmed);
-      if (result) return config;
+    const existing = config.groups?.find((group) => group.externalMount?.provider === mount.provider
+      && (group.externalMount.connectionId ?? '') === (mount.connectionId ?? '')
+      && normalizedExternalPath(group.externalMount.remotePath) === normalizedExternalPath(mount.remotePath));
+    if (existing) {
+      result = existing;
+      return config;
     }
-    const order = Math.max(-1, ...(config.groups ?? []).map((group) => group.order)) + 1;
-    result = { id: randomUuid(), name: trimmed, order };
-    return addWorkspaceGroupToConfig(config, result);
+    if (parentId !== null && !config.groups?.some(({ id }) => id === parentId)) return config;
+    const group: WorkspaceResourceGroup = {
+      id: randomUuid(), name: trimmed, collapsed: true, order: Math.max(-1, ...(config.groups ?? []).map(({ order }) => order)) + 1,
+      ...(parentId === null ? {} : { parentId }), externalMount: { ...mount, remotePath: normalizedExternalPath(mount.remotePath),
+        label: mount.label ?? trimmed, mountedAt: mount.mountedAt ?? Date.now() },
+    };
+    result = group;
+    return addWorkspaceGroupToConfig(config, group);
   }, { recordHistory: true });
   return result;
+}
+
+export function unmountExternalWorkspaceFolder(workspaceId: string, groupId: string): Promise<void> {
+  return updateWorkspaceConfig(workspaceId, (config) => {
+    let changed = false;
+    const groups = (config.groups ?? []).map((group) => {
+      if (group.id !== groupId || !group.externalMount) return group;
+      changed = true;
+      const { externalMount: _externalMount, ...ordinaryGroup } = group;
+      return ordinaryGroup;
+    });
+    return changed ? { ...config, groups } : config;
+  }, { recordHistory: true });
 }
 
 export function renameWorkspaceGroup(workspaceId: string, groupId: string, name: string): Promise<void> {
@@ -1133,6 +1358,10 @@ export function toggleWorkspaceGroupCollapsed(workspaceId: string, groupId: stri
 
 export function deleteWorkspaceGroup(workspaceId: string, groupId: string): Promise<void> {
   return updateWorkspaceConfig(workspaceId, (config) => deleteWorkspaceGroupFromConfig(config, groupId), { recordHistory: true });
+}
+
+export function moveWorkspaceGroupToParent(workspaceId: string, groupId: string, parentId: string | null): Promise<void> {
+  return updateWorkspaceConfig(workspaceId, (config) => moveWorkspaceGroupInConfig(config, groupId, parentId), { recordHistory: true });
 }
 
 export function moveWorkspaceResourceToGroup(workspaceId: string, resourceId: string, groupId: string | null,
@@ -1176,13 +1405,20 @@ export async function hashSource(bytes: ArrayBuffer): Promise<string> {
 export async function addSource(kind: 'pdf' | 'docx', title: string, source: Blob, legacyId?: string,
   sourceType: 'pdf' | 'docx' | 'pptx' = kind, originalSourceSha256?: string,
   options: { mode?: StudyWorkspaceConfig['mode']; folderId?: string } = {}): Promise<InkDocument> {
+  const generation = accountSessionGeneration();
   await flushLibrary();
   const hash = await hashImportContent(source);
+  if (inkDb === personalInkDb && (accountCacheBlocked() || generation !== accountSessionGeneration())) {
+    throw new DOMException('账号会话已切换', 'AbortError');
+  }
   const created = await enqueue(() => inkDb.transaction('rw', [inkDb.documents, inkDb.blobs, inkDb.syncOps], async () => {
     if (!(await inkDb.blobs.get(hash))) await inkDb.blobs.put({ sha256: hash, blob: source });
     // The sample document has a stable public ID referenced by bundled clips.
     if (legacyId) {
       const existing = await inkDb.documents.get(legacyId);
+      if (existing && inkDb === personalInkDb && !isAccountRecordVisible(existing, store.getState().workspaceSettings)) {
+        throw new Error('工作区不存在');
+      }
       const root = existing ?? { ...newDocument(kind, title, legacyId), sourceSha256: hash };
       const doc = { ...root, trashedAt: null, workspace: root.workspace ?? resolveStudyWorkspace(root, []) };
       if (!existing || existing.trashedAt !== null) await putDocument(doc);
@@ -1210,8 +1446,21 @@ export async function addSource(kind: 'pdf' | 'docx', title: string, source: Blo
   return root;
 }
 
+async function assertDocumentReadable(id?: string) {
+  const db = inkDb;
+  if (db !== personalInkDb) return;
+  if (accountCacheBlocked()) throw new Error('工作区不存在');
+  const document = id ? await db.documents.get(id) : undefined;
+  const parent = document?.parentWorkspaceId ? await db.documents.get(document.parentWorkspaceId) : undefined;
+  const session = store.getState().workspaceSettings;
+  if (db !== inkDb || accountCacheBlocked() || [document, parent].some((row) => row && !isAccountRecordVisible(row, session))) {
+    throw new Error('工作区不存在');
+  }
+}
+
 export async function documentContent(id: string): Promise<InkSelection> {
   await store.getState().flushPersistence();
+  await assertDocumentReadable(id);
   const { workspaceSettings, documents } = store.getState();
   const { syncEnabled, serverUrl, authToken, accountId } = workspaceSettings;
   if (syncEnabled && serverUrl.trim()) {
@@ -1223,6 +1472,7 @@ export async function documentContent(id: string): Promise<InkSelection> {
   return { strokes, notes, clips, images, docRefs, pageFrames };
 }
 export async function documentSourceForExport(doc: InkDocument, onPdfDownload?: (active: boolean) => void) {
+  await assertDocumentReadable(doc.id);
   const hash = doc.sourceSha256;
   if (!hash) return;
   const db = inkDb;
@@ -1252,7 +1502,8 @@ export async function documentSourceForExport(doc: InkDocument, onPdfDownload?: 
     const length = await cachedPdfLength(db, hash);
     if (!length) return;
     const blob = await assemblePdf(db, hash, length, async () => { throw new Error('请联网下载完整的 PDF'); });
-    await db.blobs.put({ sha256: hash, blob });
+    await assertDocumentReadable(doc.id);
+    await withIdbQuotaRetry(() => db.blobs.put({ sha256: hash, blob }));
     return blob;
   }
 }
@@ -1262,6 +1513,7 @@ export async function workspaceTransfer(workspaceId: string, onPdfDownload?: (ac
   Promise<WorkspaceTransfer & { sources: Map<string, Blob> }> {
   await store.getState().flushPersistence();
   await flushLibrary();
+  await assertDocumentReadable(workspaceId);
   const { syncEnabled, serverUrl, authToken, accountId } = store.getState().workspaceSettings;
   const sync = syncEnabled && serverUrl.trim() ? { serverUrl, authToken, accountId } : null;
   if (sync) {
@@ -1292,8 +1544,8 @@ export async function workspaceTransfer(workspaceId: string, onPdfDownload?: (ac
     if (!blob) throw new Error(`《${doc.title}》缺少原始文档文件`);
     sources.set(hash, blob);
   }
-  for (const { kind, blobId, label } of transfer.document.workspace?.resources ?? []) {
-    if ((kind !== 'video' && kind !== 'image') || !blobId || sources.has(blobId)) continue;
+  for (const { kind, blobId, label, externalSource } of transfer.document.workspace?.resources ?? []) {
+    if (externalSource || (kind !== 'video' && kind !== 'image') || !blobId || sources.has(blobId)) continue;
     let blob = (await inkDb.blobs.get(blobId))?.blob;
     if (!blob && sync) {
       const { downloadDocumentBlob } = await import('../sync/workspaceSync');
@@ -1345,12 +1597,20 @@ export async function copyDocument(source: InkDocument, content: InkSelection, o
 
 async function saveWorkspaceCopy(source: WorkspaceTransfer, options: CopyOptions, sources: ReadonlyMap<string, Blob>) {
   const { document, childDocs, content, spatialLinks } = remapWorkspace(source, options);
-  const documents = [document, ...childDocs];
+  const settings = store.getState().workspaceSettings;
+  const local = settings.defaultSyncMode === 'local';
+  const ownerAccountId = !local && inkDb === personalInkDb ? authenticatedAccountId(settings) : undefined;
+  const documents = [document, ...childDocs].map((doc) => ({
+    ...doc, syncState: local ? 'local-only' as const : doc.syncState, ownerAccountId,
+  }));
+  const [copy] = documents;
   const tables = [inkDb.documents, inkDb.blobs, inkDb.strokes, inkDb.notes, inkDb.clips, inkDb.images, inkDb.docRefs,
     inkDb.pageFrames, inkDb.spatialLinks, inkDb.syncOps];
   await enqueue(() => inkDb.transaction('rw', tables, async () => {
     const hashes = new Set(documents.map((doc) => doc.sourceSha256).filter((hash): hash is string => !!hash));
-    for (const { blobId } of document.workspace?.resources ?? []) if (blobId) hashes.add(blobId);
+    for (const { blobId, externalSource } of document.workspace?.resources ?? []) {
+      if (blobId && !externalSource) hashes.add(blobId);
+    }
     for (const hash of hashes) {
       if (await inkDb.blobs.get(hash)) continue;
       const blob = sources.get(hash);
@@ -1372,21 +1632,37 @@ async function saveWorkspaceCopy(source: WorkspaceTransfer, options: CopyOptions
   }));
   store.setState((state) => ({ documents: [...state.documents, ...documents] }));
   await store.getState().refreshContent();
-  return document;
+  return copy;
 }
 
-export async function deleteForever(ids: string[]): Promise<void> {
+export function cancelTrashWorkspaceTransfers(ids: string[]): void {
+  const { documents } = store.getState();
+  cancelBlobUploadsForDocuments(new Set(ids.flatMap((id) => collectWorkspaceDocIds(id, documents))));
+}
+
+export async function deleteForever(ids: string[], remotePurged = false): Promise<void> {
+  cancelTrashWorkspaceTransfers(ids);
   await store.getState().flushPersistence();
   await flushLibrary();
   const documentsBeforeDelete = store.getState().documents;
-  const tables = [inkDb.documents, inkDb.blobs, inkDb.strokes, inkDb.notes, inkDb.clips, inkDb.images, inkDb.docRefs, inkDb.pageFrames, inkDb.syncOps,
+  const tables = [inkDb.documents, inkDb.blobs, inkDb.blob_chunks, inkDb.strokes, inkDb.notes, inkDb.clips, inkDb.images, inkDb.docRefs, inkDb.pageFrames, inkDb.syncOps,
     inkDb.ftsEntries, inkDb.kv, inkDb.spatialLinks, inkDb.workspaceSnapshots];
   const deletedWorkspaces: string[] = [];
   await enqueue(() => inkDb.transaction('rw', tables, async () => {
     const docs = await inkDb.documents.toArray();
     const requested = new Set(ids);
-    const selected = docs.filter((doc) => requested.has(doc.id) && doc.trashedAt !== null);
-    const docIds = new Set(selected.flatMap((doc) => isTopLevelWorkspace(doc) ? collectWorkspaceDocIds(doc.id, docs) : [doc.id]));
+    const visible = inkDb === personalInkDb ? filterAccountDocuments(docs, store.getState().workspaceSettings) : docs;
+    const selected = visible.filter((doc) => requested.has(doc.id) && doc.trashedAt !== null);
+    const docIds = new Set(selected.flatMap((doc) => isTopLevelWorkspace(doc) ? collectWorkspaceDocIds(doc.id, visible) : [doc.id]));
+    cancelBlobUploadsForDocuments(docIds);
+    const localOnlyIds = new Set(selected.filter((doc) => doc.syncState === 'local-only')
+      .flatMap((doc) => isTopLevelWorkspace(doc) ? collectWorkspaceDocIds(doc.id, docs) : [doc.id]));
+    const owners = new Map(visible.map(({ id, ownerAccountId }) => [id, ownerAccountId]));
+    const enqueueDeletes = (documentId: string, operations: ReturnType<typeof createSyncOperation>[]) =>
+      remotePurged || localOnlyIds.has(documentId) ? Promise.resolve() : putCoalescedSyncOps(operations.map((operation) => ({
+        ...operation, ownerAccountId: owners.get(documentId),
+      })));
+    if (docIds.size) await inkDb.syncOps.where('documentId').anyOf([...docIds]).delete();
     for (const root of selected.filter(isTopLevelWorkspace)) {
       const [links, snapshots] = await Promise.all([
         inkDb.spatialLinks.where('workspaceId').equals(root.id).toArray(),
@@ -1395,7 +1671,7 @@ export async function deleteForever(ids: string[]): Promise<void> {
       await inkDb.spatialLinks.bulkDelete(links.map(({ id }) => id));
       await removeWorkspaceSnapshotIds(snapshots as string[]);
       deletedWorkspaces.push(root.id);
-      await putCoalescedSyncOps(links.map(({ id }) => createSyncOperation('spatialLinks', root.id, id)));
+      await enqueueDeletes(root.id, links.map(({ id }) => createSyncOperation('spatialLinks', root.id, id)));
     }
     for (const doc of docs.filter(({ id }) => docIds.has(id))) {
       const scope = workspaceContentScope(doc.id, []);
@@ -1408,22 +1684,22 @@ export async function deleteForever(ids: string[]): Promise<void> {
       for (const collection of ['strokes', 'notes', 'clips', 'images', 'docRefs', 'pageFrames'] as const) {
         const entities = content[collection];
         await inkDb[collection].bulkDelete(entities.map(({ id }) => id));
-        await putCoalescedSyncOps(entities.map(({ id }) => createSyncOperation(collection, doc.id, id)));
+        await enqueueDeletes(doc.id, entities.map(({ id }) => createSyncOperation(collection, doc.id, id)));
       }
       const docRefLinks = (await inkDb.spatialLinks.bulkGet(docRefs.map(({ id }) => docRefLinkId(id))))
         .filter((link) => link !== undefined);
       await inkDb.spatialLinks.bulkDelete(docRefLinks.map(({ id }) => id));
-      await putCoalescedSyncOps(docRefLinks.map((link) => createSyncOperation('spatialLinks', link.workspaceId, link.id)));
+      await enqueueDeletes(doc.id, docRefLinks.map((link) => createSyncOperation('spatialLinks', link.workspaceId, link.id)));
       await inkDb.documents.delete(doc.id);
       await inkDb.ftsEntries.where('docId').equals(doc.id).delete();
       await inkDb.kv.delete(`pdf-fts:${doc.id}`);
-      await putCoalescedSyncOps([createSyncOperation('documents', doc.id, doc.id)]);
-      const hashes = [doc.sourceSha256, doc.workspace?.detachedSourceSha256,
-        ...(doc.workspace?.resources.map(({ blobId }) => blobId) ?? [])];
+      await enqueueDeletes(doc.id, [createSyncOperation('documents', doc.id, doc.id)]);
+      const hashes = allDocumentBlobHashes(doc);
+      await inkDb.kv.delete('pdf-chunk-cache-bytes');
       for (const hash of hashes) {
-        if (hash && !docs.some((other) => !docIds.has(other.id) && (other.sourceSha256 === hash
-          || other.workspace?.detachedSourceSha256 === hash || other.workspace?.resources.some((item) => item.blobId === hash)))) {
+        if (hash && !docs.some((other) => !docIds.has(other.id) && allDocumentBlobHashes(other).includes(hash))) {
           await inkDb.blobs.delete(hash);
+          await inkDb.blob_chunks.where('[sha256+chunkIndex]').between([hash, 0], [hash, Infinity]).delete();
         }
       }
     }
@@ -1442,8 +1718,16 @@ export async function deleteForever(ids: string[]): Promise<void> {
 export function saveFolder(name: string, parentId: string | null, id?: string): Promise<void> {
   return enqueue(() => inkDb.transaction('rw', [inkDb.folders, inkDb.syncOps], async () => {
     const previous = id ? await inkDb.folders.get(id) : undefined;
+    const settings = store.getState().workspaceSettings;
+    const parent = parentId ? await inkDb.folders.get(parentId) : undefined;
+    if (inkDb === personalInkDb && [previous, parent].some((row) => row && !isAccountRecordVisible(row, settings))) {
+      throw new Error('文件夹不存在');
+    }
     const now = Date.now();
-    const folder: Folder = { id: previous?.id ?? crypto.randomUUID(), name, parentId, createdAt: previous?.createdAt ?? now, updatedAt: now };
+    const ownerAccountId = previous?.ownerAccountId || parent?.ownerAccountId ||
+      (settings.defaultSyncMode !== 'local' && inkDb === personalInkDb ? authenticatedAccountId(settings) : undefined);
+    const folder: CachedFolder = { id: previous?.id ?? crypto.randomUUID(), name, parentId,
+      createdAt: previous?.createdAt ?? now, updatedAt: now, ...(ownerAccountId && { ownerAccountId }) };
     await inkDb.folders.put(folder);
     await putCoalescedSyncOps([createSyncOperation('folders', folder.id, folder.id, folder, now)]);
   })).then(refreshLibrary);
@@ -1452,17 +1736,20 @@ export function saveFolder(name: string, parentId: string | null, id?: string): 
 export function deleteFolder(id: string): Promise<void> {
   return enqueue(() => inkDb.transaction('rw', [inkDb.folders, inkDb.documents, inkDb.syncOps], async () => {
     const folder = await inkDb.folders.get(id);
-    if (!folder) return;
+    if (!folder || (inkDb === personalInkDb && !isAccountRecordVisible(folder, store.getState().workspaceSettings))) return;
     const now = Date.now();
     for (const child of await inkDb.folders.where('parentId').equals(id).toArray()) {
+      if (inkDb === personalInkDb && !isAccountRecordVisible(child, store.getState().workspaceSettings)) continue;
       const moved = { ...child, parentId: folder.parentId, updatedAt: now };
       await inkDb.folders.put(moved);
       await putCoalescedSyncOps([createSyncOperation('folders', child.id, child.id, moved, now)]);
     }
     for (const doc of await inkDb.documents.where('folderId').equals(id).toArray()) {
-      await putDocument({ ...doc, folderId: folder.parentId, updatedAt: now, syncState: 'unsynced' });
+      if (inkDb === personalInkDb && !isAccountRecordVisible(doc, store.getState().workspaceSettings)) continue;
+      await putDocument({ ...doc, folderId: folder.parentId, updatedAt: now, syncState: doc.syncState === 'local-only' ? 'local-only' : 'unsynced' });
     }
     await inkDb.folders.delete(id);
-    await putCoalescedSyncOps([createSyncOperation('folders', id, id)]);
+    const deletion = { ...createSyncOperation('folders', id, id), ownerAccountId: folder.ownerAccountId };
+    await putCoalescedSyncOps([deletion]);
   })).then(refreshLibrary);
 }

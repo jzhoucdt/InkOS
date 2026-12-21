@@ -14,23 +14,30 @@ describe('orbital inks', () => {
     expect(PRISM_ANGLE_MIN).toBe(5);
     expect(PRISM_ANGLE_MAX).toBe(85);
     expect(PRISM_STOPS).toHaveLength(8);
+    expect(PRISM_STOPS[0]).toEqual({ angle: PRISM_ANGLE_MIN, hex: '#E11D48' });
+    expect(PRISM_STOPS.at(-1)).toEqual({ angle: PRISM_ANGLE_MAX, hex: '#7C3AED' });
     for (const { angle, hex } of PRISM_STOPS) {
       expect(prismColorAtAngle(angle)).toBe(hex);
       expect(prismAngleForColor(hex)).toBeCloseTo(angle);
     }
-    expect(prismColorAtAngle(-100)).toBe('#885780');
-    expect(prismColorAtAngle(100)).toBe('#535990');
-    expect(prismColorAtAngle(10.5)).toBe('#A56886');
-    expect(prismAngleForColor('#2563eb')).toBe(73.5);
+    expect(prismColorAtAngle(-100)).toBe('#E11D48');
+    expect(prismColorAtAngle(100)).toBe('#7C3AED');
+    expect(prismColorAtAngle(10)).toBe('#E32135');
+    expect(prismColorAtAngle(73)).toBe('#2563EB');
+    expect(prismAngleForColor('#2563eb')).toBe(73);
+    expect(PRISM_STOPS.map(({ hex }) => hex)).toEqual([
+      '#E11D48', '#E52521', '#F97316', '#EAB308', '#16A34A', '#0EA5E9', '#2563EB', '#7C3AED',
+    ]);
+    for (const hex of ['#E52521', '#16A34A', '#7C3AED']) expect(hexToHsl(hex).s).toBeGreaterThan(70);
     for (let angle = PRISM_ANGLE_MIN; angle <= PRISM_ANGLE_MAX; angle += .25) {
       expect(Math.abs(prismAngleForColor(prismColorAtAngle(angle)) - angle)).toBeLessThan(.2);
     }
   });
 
   it('returns three distinct normalized quick inks from the newest valid entries', () => {
-    expect(DEFAULT_QUICK_INKS).toEqual(['#1E2430', '#B83B3B', '#2563EB']);
+    expect(DEFAULT_QUICK_INKS).toEqual(['#1E2430', '#DC2626', '#2563EB']);
     expect(resolveQuickInks([])).toEqual(DEFAULT_QUICK_INKS);
-    expect(resolveQuickInks(['bad value', '#abc', 'AABBCC', '#1e2430'])).toEqual(['#AABBCC', '#1E2430', '#B83B3B']);
+    expect(resolveQuickInks(['bad value', '#abc', 'AABBCC', '#1e2430'])).toEqual(['#AABBCC', '#1E2430', '#DC2626']);
     expect(resolveQuickInks(['#123', '#456', '#789', '#abc'])).toEqual(['#112233', '#445566', '#778899']);
   });
 
@@ -47,7 +54,7 @@ describe('orbital inks', () => {
       expect(ramp).toHaveLength(6);
       expect(new Set(ramp).size).toBe(6);
       expect(ramp.every((tone) => hexToHsl(tone).s === 0)).toBe(true);
-      expect(prismAngleForColor(hex)).toBe(73.5);
+      expect(prismAngleForColor(hex)).toBe(73);
     }
     expect(buildInkLensGradient('#2563eb', 5)).toHaveLength(5);
     expect(buildInkLensGradient('#abc', 1)).toEqual(['#AABBCC']);
@@ -65,6 +72,23 @@ describe('orbital inks', () => {
       const levels = ramp.map((color) => hexToHsl(color).l);
       expect(levels).toEqual([...levels].sort((first, second) => second - first));
     }
+  });
+
+  it('builds a distinct cherry-to-wine red lens ramp around true red', () => {
+    const ramp = buildInkLensGradient('#E52521');
+    expect(ramp).toEqual([
+      '#FBDCDB', '#F49F9D', '#EC625F', '#E52521', '#C3211E', '#9E211E', '#7B1E1D', '#5A1A19',
+    ]);
+    expect(ramp).toHaveLength(8);
+    expect(new Set(ramp).size).toBe(8);
+    expect(ramp[3]).toBe('#E52521');
+    expect(hexToHsl(ramp[0]).h).toBeLessThan(5);
+    expect(hexToHsl(ramp[0]).l).toBeGreaterThan(85);
+    expect(ramp[4]).toBe('#C3211E');
+    expect(hexToHsl(ramp[7]).l).toBeLessThan(25);
+    expect(hexToHsl(ramp[7]).s).toBeGreaterThan(50);
+    const lightness = ramp.map((color) => hexToHsl(color).l);
+    expect(lightness).toEqual([...lightness].sort((first, second) => second - first));
   });
 });
 

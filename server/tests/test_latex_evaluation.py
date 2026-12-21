@@ -5,6 +5,7 @@ import pytest
 
 from sidecar.ocr_worker import (
     _evaluate_latex_in_worker,
+    _expression_side,
     clean_latex,
     evaluate_latex,
     evaluate_latex_detailed,
@@ -23,6 +24,14 @@ INTEGRATION_ERROR = "数值积分超时或发散，暂无法求值"
     ("source", "expected"),
     [
         ("1 + 1 = 2", {"exact": "2", "numeric": "2"}),
+        (r"\lambda = \frac{3\lambda}{\frac{15000}{3}} = \frac{6 \times 10^{-6} \times 0.3}{3}",
+         {"exact": "3/5000000", "numeric": "0.000001"}),
+        (r"\lambda = \frac{d \sin\theta_3}{3} = \frac{6 \times 10^{-6} \times 0.3}{3} =",
+         {"exact": "3/5000000", "numeric": "0.000001"}),
+        (r"\lambda = \frac{6 \times 10^{-6} \times 0.3}{3}",
+         {"exact": "3/5000000", "numeric": "0.000001"}),
+        (r"v_0 = 2 + 3 \times 4", {"exact": "14", "numeric": "14"}),
+        (r"\lambda = 1 + 1 = 2", {"exact": "2", "numeric": "2"}),
         ("0.1 + 0.2", {"exact": "3/10", "numeric": "0.3"}),
         (r"\int_{1}^{5} x^{2} d x =", {"exact": "124/3", "numeric": "41.333333"}),
         (r"$\displaystyle\int x^2\,\mathrm{d}x$", POWER_ANTIDERIVATIVE),
@@ -35,6 +44,12 @@ INTEGRATION_ERROR = "数值积分超时或发散，暂无法求值"
 )
 def test_evaluate_latex(source, expected):
     assert evaluate_latex(source) == expected
+
+
+def test_expression_side_keeps_only_the_computed_rightmost_derivation_segment():
+    assert _expression_side(r"\lambda = \frac{d \sin\theta_3}{3} = \frac{6 \times 10^{-6} \times 0.3}{3}") == (
+        r"\frac{6 \times 10^{-6} \times 0.3}{3}"
+    )
 
 
 @pytest.mark.parametrize("suffix", ["", " ="])

@@ -6,6 +6,7 @@ from fastapi.testclient import TestClient
 import pytest
 
 from mcp.ink_store import make_operation, millis
+from mcp.tools.common import frame_untrusted_text
 from mcp.tools.containers import manage_document, manage_folder, manage_share, manage_workspace
 from mcp.tools.elements import query_elements
 from mcp.tools.history import manage_snapshots, query_permissions, workspace_overview
@@ -115,7 +116,7 @@ def test_share_and_scope_boundaries(workspace):
 def test_snapshot_restores_data_and_removes_new_entities(workspace):
     db, _ = workspace
     snapshot = manage_snapshots("create", "lab", label="First")
-    assert manage_snapshots("list", "lab")["snapshots"][0]["label"] == "First"
+    assert manage_snapshots("list", "lab")["snapshots"][0]["label"] == frame_untrusted_text("First")
     manage_workspace("update", "lab", title="After")
     manage_document("create", "lab", "new", title="New")
     result = manage_snapshots("restore", "lab", snapshot["snapshotId"])
@@ -138,7 +139,9 @@ def test_snapshot_cannot_overwrite_a_human_layer_and_rolls_back(workspace):
     with pytest.raises(PermissionDeniedError):
         manage_snapshots("restore", "lab", snapshot["snapshotId"])
     assert manage_workspace("get", "lab")["workspace"]["title"] == "Later title"
-    assert query_elements("board:lab")["elements"][0]["value"] == note
+    returned = query_elements("board:lab")["elements"][0]["value"]
+    assert returned["id"] == note["id"]
+    assert "Human edit" in returned["content"]
     issue(scope="read,write,write_any_layer", workspaceId="lab")
     manage_snapshots("restore", "lab", snapshot["snapshotId"])
     assert not query_elements("board:lab")["elements"]

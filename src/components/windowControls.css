@@ -1,0 +1,85 @@
+.folven-window-drag-region {
+  position: absolute;
+  z-index: 0;
+  inset: 0;
+  pointer-events: auto;
+  user-select: none;
+}
+
+/* Cover the gaps between header controls with a direct Tauri drag target. */
+header:has(> .folven-window-drag-region) {
+  isolation: isolate;
+}
+
+header:has(> .folven-window-drag-region) > :not(.folven-window-drag-region) {
+  position: relative;
+  z-index: 1;
+}
+
+.folven-window-controls {
+  --folven-window-button-width: 32px;
+  display: flex;
+  flex: none;
+  align-items: center;
+  min-height: 40px;
+  padding: 2px;
+  border-radius: 999px;
+  color: var(--fv-ink-primary);
+  pointer-events: auto;
+}
+
+.folven-window-controls:not(.workspace-glass) {
+  border: 1px solid var(--fv-border-hair);
+  background: var(--fv-bg-raised);
+}
+
+.folven-window-controls > button {
+  display: grid;
+  place-items: center;
+  width: var(--folven-window-button-width);
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+.folven-window-controls > button:hover { background: var(--fv-accent-soft); }
+.folven-window-controls > button:focus-visible { outline: 2px solid var(--fv-focus-ring); outline-offset: -2px; }
+.folven-window-controls > .folven-window-close:hover { background: #c42b1c; color: #fff; }
+
+header.ink-top-bar:has(> .ws-window-controls) {
+  --folven-native-controls-space: 110px;
+  padding-right: var(--folven-native-controls-space);
+}
+
+.ink-top-bar > .ws-window-controls {
+  position: absolute;
+  right: 0;
+}
+
+@media (min-width: 480px) {
+  .ink-top-bar[data-workspace-stage="true"]:has(> .ws-window-controls) .ws-capsule-center {
+    left: calc((100% - var(--folven-native-controls-space)) / 2);
+  }
+}
+
+@media (768px <= width < 1200px) {
+  .lib-floating-topbar:has(> .folven-window-controls) {
+    grid-template-columns: minmax(0, 1fr) auto auto;
+  }
+
+  .lib-floating-topbar > .folven-window-controls {
+    grid-area: 1 / 3;
+    min-height: 32px;
+  }
+
+  .lib-floating-topbar > .folven-window-controls > button { height: 26px; }
+}
+
+@media (max-width: 767px) {
+  .folven-window-controls { --folven-window-button-width: 26px; }
+  header.ink-top-bar:has(> .ws-window-controls) { --folven-native-controls-space: 90px; }
+}

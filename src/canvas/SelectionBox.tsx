@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { Copy, Crop, FileOutput, FileText, Files, Link2, LockKeyhole, LockKeyholeOpen, Palette, Pencil, Plus, RotateCw, Scissors, SlidersHorizontal, Trash2, X } from 'lucide-react';
-import { isSolidPen } from '../types/ink';
 import type { PointerEvent } from 'react';
+import { brushLabels, penKinds } from '../components/penBoxShared';
 import { useInkStore } from '../store/useInkStore';
 import { DOC_REF_SIZES, docRefPreviewHeight } from '../store/docRefCards';
 import type { TargetSpatialLink } from '../store/spatialLinks';
@@ -13,9 +13,7 @@ import { applyMatrix, boxCorners, center, screen } from './geometry';
 import type { Camera, Matrix, Point } from './geometry';
 import { isMixedSelection, spatialAnchorSelectionId } from './selection';
 
-const brushKinds = [
-  ['gel', '签字笔'], ['fountain', '钢笔'], ['ballpoint', '圆珠笔'],
-] as const;
+const brushKinds = penKinds.map((value) => ({ value, label: brushLabels[value] }));
 export const handles = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'] as const;
 export type Handle = typeof handles[number] | 'move' | 'rotate';
 
@@ -404,14 +402,14 @@ export function SelectionBox({ box, targetId, camera, preview, selection, anchor
         </div>
         {open === 'colors' ? <Swatches colors={colors} selected={color} onChange={changeColor}
           onRemove={(removed) => setColors(colors.filter((entry) => entry !== removed))} /> : <>
-        {brushStrokes.every(({ brush }) => isSolidPen(brush.kind)) && <div className="ink-selection-brush-kind">
+        <div className="ink-selection-brush-kind">
           <span>笔型</span>
           <LiquidSelect size="sm" fullWidth ariaLabel="笔型" placeholder="选择笔型"
             menuClassName="ink-selection-brush-kind-menu"
-            value={mixed('kind') ? '' : brushKinds.find(([kind]) => kind === preset.kind)?.[0] ?? ''}
-            options={brushKinds.map(([value, label]) => ({ value, label }))}
+            value={mixed('kind') ? '' : brushKinds.find(({ value }) => value === preset.kind)?.value ?? ''}
+            options={brushKinds}
             onChange={(kind) => { if (kind) onBrushChange({ kind }); }} />
-        </div>}
+        </div>
         {range('size', '粗细')}
         {range('opacity', '不透明度')}
         {range('smoothing', '平滑度')}

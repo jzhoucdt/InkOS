@@ -52,7 +52,7 @@ function UpdaterPanel({ updater }: { updater: DesktopUpdaterController }) {
         onChange={(autoCheck) => savePrefs({ ...prefs, autoCheck })} />
     </div>
     <div className="ink-update-endpoint apple-row">
-      <label className="apple-row-title" htmlFor={endpointId}>自定义更新源 URL（可选覆盖）</label>
+      <label className="apple-row-title" htmlFor={endpointId}>自定义签名更新源 URL（可选覆盖）</label>
       <input id={endpointId} className="ink-glass-input" type="url" value={endpoint} placeholder="https://example.com/releases/latest.json"
         autoCapitalize="none" spellCheck={false} disabled={!available || busy} aria-invalid={invalidEndpoint}
         aria-describedby={invalidEndpoint ? `${endpointId}-error` : undefined}

@@ -1,5 +1,5 @@
 import 'fake-indexeddb/auto'
-import { getStroke } from 'perfect-freehand'
+import { getStrokeOutlinePoints } from 'perfect-freehand'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { emptySelection, strokeBounds, transformSelection, translate } from '../../canvas/geometry'
 import { strokeStyle, tracePencilGrain } from '../../canvas/strokeRenderer'
@@ -351,16 +351,17 @@ describe('fountain dot and taper geometry', () => {
     expect(lifted).toEqual(buildStrokeOutline(samples, fountain, 1, pen))
   })
 
-  it('ramps live taper distances continuously at two and six brush widths', () => {
+  it('keeps the live entry taper present while ramping the exit at two and six brush widths', () => {
     const tapers = (length: number) => {
       buildStrokeOutline([point(0, 0, .08), point(length / 2, 0, .08), point(length, 0, .08)],
         fountain, 1, { ...pen, isFinal: false })
-      const options = vi.mocked(getStroke).mock.lastCall?.[1]
-      return [options?.start?.taper, options?.end?.taper]
+      const options = vi.mocked(getStrokeOutlinePoints).mock.lastCall![1]!
+      const scale = options.size! / (fountain.size * 1.45)
+      return [Number(options.start?.taper) / scale, Number(options.end?.taper) / scale]
     }
-    expect(tapers(4)).toEqual([0, 0])
-    for (const taper of tapers(4.001)) expect(taper).toBeCloseTo(0, 3)
-    expect(tapers(8)).toEqual([1, 1])
+    expect(tapers(4)).toEqual([2.25, 0])
+    expect(tapers(4.001)[1]).toBeCloseTo(0, 3)
+    expect(tapers(8)).toEqual([2.25, 1])
     for (const taper of tapers(11.9999)) expect(taper).toBeCloseTo(3, 3)
     expect(tapers(12)).toEqual([3, 3])
   })

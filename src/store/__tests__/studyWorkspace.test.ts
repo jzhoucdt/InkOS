@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { CanvasTargetId, InkDocument, MultiPaneRatios } from '../../types/ink';
+import type { CanvasTargetId, InkDocument, MultiPaneRatios, StudyWorkspaceConfig, WorkspaceResourceGroup } from '../../types/ink';
 import { listAllTabs } from '../dockLayout';
 import { defaultReadingState } from '../libraryState';
 import {
@@ -19,6 +19,34 @@ function doc(id: string, kind: InkDocument['kind'], patch: Partial<InkDocument> 
 }
 
 describe('Study Workspace model', () => {
+  it('preserves valid cloud mount and file-origin metadata and drops malformed optional values', () => {
+    const root = doc('cloud', 'board');
+    const base = resolveStudyWorkspace(root, [root]);
+    const externalOrigin = { provider: 'webdav', connectionId: 'nas', remotePath: '/Courses/Notes.pdf',
+      fileName: 'Notes.pdf', size: 17 } as const;
+    const groups: WorkspaceResourceGroup[] = [{ id: 'mount', name: 'Courses', order: 0, externalMount: {
+      provider: 'webdav', connectionId: 'nas', remotePath: '/Courses', label: 'NAS', mountedAt: 22,
+    } }, { id: 'legacy', name: 'Old folder', order: 1 }];
+    const stored: InkDocument = { ...root, workspace: { ...base,
+      groups,
+      resources: [...base.resources, { id: 'notes', kind: 'pdf' as const, label: 'Notes', createdAt: 1, externalOrigin }],
+    } };
+    const normalized = resolveStudyWorkspace(stored, [stored]);
+    expect(normalized.groups).toEqual([
+      { id: 'mount', name: 'Courses', order: 0, externalMount: {
+        provider: 'webdav', connectionId: 'nas', remotePath: '/Courses', label: 'NAS', mountedAt: 22,
+      } },
+      { id: 'legacy', name: 'Old folder', order: 1 },
+    ]);
+    expect(normalized.resources.find(({ id }) => id === 'notes')?.externalOrigin).toEqual(externalOrigin);
+    expect(JSON.parse(JSON.stringify(normalized.groups))).toEqual(normalized.groups);
+
+    const malformed = { ...stored, workspace: { ...stored.workspace,
+      groups: [{ id: 'bad-mount', name: 'Bad', order: 0, externalMount: { provider: 'drive', remotePath: 12 } }],
+    } as unknown as StudyWorkspaceConfig };
+    expect(resolveStudyWorkspace(malformed, [malformed]).groups?.[0]).not.toHaveProperty('externalMount');
+  });
+
   it('resolves a legacy whiteboard as one canvas and keeps children off the shelf', () => {
     const board = doc('board', 'board', { title: '  Notes.INKOS ' });
     const deck = doc('deck', 'pdf', { parentWorkspaceId: board.id, title: ' Lesson.pptx ' });

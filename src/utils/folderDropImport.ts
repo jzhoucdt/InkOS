@@ -1,6 +1,9 @@
+import { mediaFileKind } from './mediaFiles';
+
 export interface FolderImportItem {
   file: File;
   groupName: string | null;
+  groupPath: string[];
 }
 
 export interface FolderDropExtraction {
@@ -15,13 +18,15 @@ export interface CapturedFolderDrop {
   hasFolders: boolean;
 }
 
-const isLiterature = (name: string) => /\.(pdf|docx|pptx)$/i.test(name);
-const isLooseImport = (file: File) =>
-  isLiterature(file.name) || /\.(ppt|inkos)$/i.test(file.name) || file.type === 'application/pdf';
+const isWorkspaceImport = (file: File) =>
+  /\.(pdf|docx|pptx?)$/i.test(file.name) || file.type === 'application/pdf' || Boolean(mediaFileKind(file));
+
+function parseFolderPath(path: string): string[] {
+  return path.split('/').slice(0, -1).filter(Boolean);
+}
 
 export function parseWebkitRelativePath(path: string): string | null {
-  const slash = path.indexOf('/');
-  return slash > 0 ? path.slice(0, slash) : null;
+  return parseFolderPath(path)[0] ?? null;
 }
 
 /** FileSystemEntry and File handles must be taken while the drop event is still active. */
@@ -45,16 +50,17 @@ export function captureFolderDrop(dataTransfer: DataTransfer): CapturedFolderDro
   };
 }
 
-function collectFile(result: FolderDropExtraction, folders: Set<string>, file: File, folder: string | null): void {
-  if (folder !== null) folders.add(folder);
-  if (folder !== null ? isLiterature(file.name) : isLooseImport(file)) result.items.push({ file, groupName: folder });
+function collectFile(result: FolderDropExtraction, folders: Set<string>, file: File, groupPath: string[]): void {
+  const groupName = groupPath[0] ?? null;
+  if (groupName !== null) folders.add(groupName);
+  if (isWorkspaceImport(file) || (groupName === null && /\.inkos$/i.test(file.name))) result.items.push({ file, groupName, groupPath });
   else result.skippedNonDocuments++;
 }
 
 export function extractFolderFiles(files: Iterable<File>): FolderDropExtraction {
   const result: FolderDropExtraction = { items: [], skippedNonDocuments: 0, folderNames: [], hasFolders: false };
   const folders = new Set<string>();
-  for (const file of files) collectFile(result, folders, file, parseWebkitRelativePath(file.webkitRelativePath ?? ''));
+  for (const file of files) collectFile(result, folders, file, parseFolderPath(file.webkitRelativePath ?? ''));
   return { ...result, folderNames: [...folders], hasFolders: folders.size > 0 };
 }
 
@@ -62,29 +68,25 @@ export async function extractFolderDrop(captured: CapturedFolderDrop): Promise<F
   const result: FolderDropExtraction = { items: [], skippedNonDocuments: 0, folderNames: [], hasFolders: captured.hasFolders };
   const folders = new Set<string>();
 
-  async function visit(entry: FileSystemEntry, folder: string | null): Promise<void> {
+  async function visit(entry: FileSystemEntry, groupPath: string[]): Promise<void> {
     if (entry.isDirectory) {
-      const groupName = folder ?? entry.name;
-      folders.add(groupName);
+      const childPath = [...groupPath, entry.name];
+      folders.add(childPath[0]);
       const reader = (entry as FileSystemDirectoryEntry).createReader();
       let page: FileSystemEntry[];
       do {
         page = await new Promise((resolve, reject) => reader.readEntries(resolve, reject));
-        for (const child of page) await visit(child, groupName);
+        for (const child of page) await visit(child, childPath);
       } while (page.length);
     } else if (entry.isFile) {
-      if (folder !== null && !isLiterature(entry.name)) {
-        result.skippedNonDocuments++;
-        return;
-      }
       const file = await new Promise<File>((resolve, reject) => (entry as FileSystemFileEntry).file(resolve, reject));
-      collectFile(result, folders, file, folder ?? parseWebkitRelativePath(file.webkitRelativePath ?? ''));
+      collectFile(result, folders, file, groupPath.length ? groupPath : parseFolderPath(file.webkitRelativePath ?? ''));
     }
   }
 
   for (const entry of captured.entries) {
-    if ('isDirectory' in entry) await visit(entry, null);
-    else collectFile(result, folders, entry, parseWebkitRelativePath(entry.webkitRelativePath ?? ''));
+    if ('isDirectory' in entry) await visit(entry, []);
+    else collectFile(result, folders, entry, parseFolderPath(entry.webkitRelativePath ?? ''));
   }
   return { ...result, folderNames: [...folders], hasFolders: captured.hasFolders || folders.size > 0 };
 }

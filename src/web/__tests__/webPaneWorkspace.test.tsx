@@ -61,7 +61,7 @@ describe('web learning pane', () => {
     expect(container.querySelector('video, source')).toBeNull();
     expect(screen.queryByRole('button', { name: '后退' })).toBeNull();
     expect(screen.queryByRole('button', { name: '在系统浏览器中打开' })).toBeNull();
-    expect(screen.getByText(/InkOS 桌面版/)).toBeTruthy();
+    expect(screen.getByText(/素幅 桌面版/)).toBeTruthy();
     expect(invoke).not.toHaveBeenCalled();
   });
 

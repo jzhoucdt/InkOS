@@ -8,6 +8,7 @@ import { pageOffsetRatio, pauseFollowingViewport, publishRoomViewport, useDocume
 import { useScrollPan } from '../canvas/useScrollPan';
 import { computeWheelZoomScale, normalizeWheelDelta, ROUTED_WHEEL_EVENT, type WheelInput } from '../canvas/wheelRouter';
 import { CompanionScratchpad, ScratchpadExpandTab } from '../components/CompanionScratchpad';
+import { computePdfBarDodgeOffset, getPenWheelObstacle, rectsOverlap, subscribePenWheelObstacle, type PenWheelObstacle } from '../components/penWheelGeometryBus';
 import { createScratchpadCameraMemory } from '../components/scratchpadCamera';
 import { useSpatialLinkContext } from '../components/spatialLinkContext';
 import { indexPdfPageAnchors, resolveAnchorJump, scratchpadPageIdOf, scratchpadTargetId, type ScratchpadAnchor } from '../components/scratchpadAnchors';
@@ -377,6 +378,8 @@ function PdfDocumentViewport({ source, loaded, zoom, setZoom, registerFit, onCli
   const clipTarget = useRef(resolveClipTarget);
   clipTarget.current = resolveClipTarget;
   const workspaceRef = useRef<HTMLDivElement>(null);
+  const scrollStageRef = useRef<HTMLDivElement>(null);
+  const quickJumpRef = useRef<HTMLElement>(null);
   const pane = useRef<HTMLDivElement>(null);
   const isPanning = useRef(false);
   const organizerButton = useRef<HTMLButtonElement>(null);
@@ -1046,6 +1049,62 @@ function PdfDocumentViewport({ source, loaded, zoom, setZoom, registerFit, onCli
     useInkStore.getState().setScratchpadOpen(true);
     onReadingStateChange?.({ scratchpadOpen: true });
   };
+  const showQuickJump = !organizerOpen && pages.length > 0;
+  useEffect(() => {
+    const stage = scrollStageRef.current;
+    const bar = quickJumpRef.current;
+    if (!showQuickJump || !stage || !bar) return;
+
+    const updateDodge = (obstacle: PenWheelObstacle | null) => {
+      let dodgeX = 0;
+      let skipTransition = false;
+      if (obstacle) {
+        const containerRect = stage.getBoundingClientRect();
+        // The horizontal transform leaves the measured bottom unchanged.
+        const barRect = bar.getBoundingClientRect();
+        const halfWidth = Math.max(bar.offsetWidth, barRect.width) / 2;
+        const height = Math.max(bar.offsetHeight, barRect.height);
+        const middle = (containerRect.left + containerRect.right) / 2;
+        if (halfWidth && height) {
+          const centeredBar = { left: middle - halfWidth, right: middle + halfWidth,
+            top: barRect.bottom - height, bottom: barRect.bottom };
+          dodgeX = computePdfBarDodgeOffset(centeredBar, containerRect, obstacle);
+
+          const targetBar = { ...centeredBar, left: centeredBar.left + dodgeX, right: centeredBar.right + dodgeX };
+          const sweep = { ...targetBar, left: Math.min(barRect.left, targetBar.left),
+            right: Math.max(barRect.right, targetBar.right) };
+          // Skip the transition when its path would carry the bar through the wheel.
+          skipTransition = rectsOverlap(targetBar, obstacle.union)
+            ? obstacle.rects.some((rect) => rectsOverlap(sweep, rect))
+            : rectsOverlap(sweep, obstacle.union);
+        }
+      }
+      if (skipTransition && bar.dataset.dodgeImmediate !== 'true') bar.dataset.dodgeImmediate = 'true';
+      if (!skipTransition && bar.dataset.dodgeImmediate) delete bar.dataset.dodgeImmediate;
+      const offset = `${dodgeX}px`;
+      if (bar.style.getPropertyValue('--pdf-jump-dodge-x') !== offset) {
+        bar.style.setProperty('--pdf-jump-dodge-x', offset);
+      }
+      const roundedOffset = String(Math.round(dodgeX));
+      if (bar.dataset.dodgeX !== roundedOffset) bar.dataset.dodgeX = roundedOffset;
+      if (obstacle?.dragging && bar.dataset.dodgingLive !== 'true') bar.dataset.dodgingLive = 'true';
+      if (!obstacle?.dragging && bar.dataset.dodgingLive) delete bar.dataset.dodgingLive;
+    };
+
+    const measure = () => updateDodge(getPenWheelObstacle());
+    const unsubscribe = subscribePenWheelObstacle(updateDodge);
+    const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(measure);
+    observer?.observe(stage);
+    observer?.observe(bar);
+    window.addEventListener('resize', measure);
+    measure();
+    return () => {
+      unsubscribe();
+      observer?.disconnect();
+      window.removeEventListener('resize', measure);
+    };
+  }, [showQuickJump]);
+
   return <div className="pdf-workspace" ref={workspaceRef} data-scratchpad-open={scratchpadOpen || undefined}
     data-organizer-open={organizerOpen || undefined} onPointerDownCapture={onFocusPane}
     onFocusCapture={!isFocusedPane ? onFocusPane : undefined} onWheelCapture={!isFocusedPane ? onFocusPane : undefined}>
@@ -1054,7 +1113,7 @@ function PdfDocumentViewport({ source, loaded, zoom, setZoom, registerFit, onCli
       <Grid2X2 size={15} strokeWidth={1.5} aria-hidden="true" /> 页面管理
     </button>}
     {!organizerOpen && clipMode && <ClipModeBanner />}
-    <div className="pdf-scroll-stage" inert={organizerOpen}>
+    <div className="pdf-scroll-stage" ref={scrollStageRef} inert={organizerOpen}>
       <div className="pdf-scroll pdf-viewport" ref={pane} onScroll={() => { checkManualScroll(); handleScroll(); }} {...scrollPan} aria-label="PDF 阅读区" tabIndex={0}
         onKeyDown={(event) => {
           if (event.target === event.currentTarget && ['ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight', 'PageDown', 'PageUp', 'Home', 'End', ' '].includes(event.key)) {
@@ -1088,14 +1147,14 @@ function PdfDocumentViewport({ source, loaded, zoom, setZoom, registerFit, onCli
         <span>{toast.message}</span>
         {toast.canUndo && <button type="button" onClick={undoPages}>撤销</button>}
       </LiquidSurface>}
-      {!organizerOpen && pages.length > 0 && <>
+      {showQuickJump && <>
         <div className="pdf-center-cursor" data-scrolling={isScrolling || undefined} aria-hidden={openPageNotes ? undefined : true}>
           {openPageNotes ? <button type="button" className="lg-control pdf-center-cursor-pill" title="打开随页笔记"
             aria-label={`打开第 ${currentPage} 页随页笔记`} onClick={openPageNotes}>↔ P.{currentPage}</button>
             : <LiquidSurface tier="control" bucket="lg-refract-pill-sm" className="pdf-center-cursor-pill">↔ P.{currentPage}</LiquidSurface>}
           <span className="pdf-center-cursor-tick" />
         </div>
-        <LiquidSurface tier="control" bucket="lg-refract-pill-sm" className="pdf-quick-jump">
+        <LiquidSurface tier="control" bucket="lg-refract-pill-sm" className="pdf-quick-jump" ref={quickJumpRef}>
           <form onSubmit={(event) => {
             event.preventDefault();
             const match = /^(\d+)(?:\s*\/\s*(\d+))?$/.exec((jumpInput ?? String(currentPage)).trim());

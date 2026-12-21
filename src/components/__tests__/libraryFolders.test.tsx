@@ -26,6 +26,7 @@ describe('LibraryView folder navigation and context actions', () => {
 
   beforeEach(() => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    localStorage.clear();
     useInkStore.setState(useInkStore.getInitialState(), true);
     parent = { id: 'folder-parent', name: '家教', parentId: null, createdAt: 1, updatedAt: 1 };
     child = { id: 'folder-child', name: '燕燕', parentId: parent.id, createdAt: 1, updatedAt: 1 };
@@ -47,6 +48,7 @@ describe('LibraryView folder navigation and context actions', () => {
     if (root) await act(() => root.unmount());
     style?.remove();
     mount?.remove();
+    vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
 
@@ -67,6 +69,109 @@ describe('LibraryView folder navigation and context actions', () => {
     expect(match, `button ${label}`).toBeDefined();
     return match!;
   }
+
+  it('gives only parent folders a sibling chevron and reserves an equal spacer for leaves', async () => {
+    await render();
+    const sidebar = mount.querySelector('#library-sidebar')!;
+    expect(sidebar.querySelectorAll('.lib-folder-chevron')).toHaveLength(2);
+    expect(sidebar.querySelectorAll('.lib-folder-chevron-spacer')).toHaveLength(2);
+    expect(button('收起 家教').getAttribute('aria-expanded')).toBe('true');
+    expect(button('收起 燕燕').querySelector('svg')?.getAttribute('width')).toBe('12');
+    expect(sidebar.querySelector('button button')).toBeNull();
+    const leafRow = [...sidebar.querySelectorAll('.lib-nav-row')].find((row) => row.textContent?.includes(empty.name));
+    expect(leafRow?.querySelector('.lib-folder-chevron-spacer')).toBeTruthy();
+  });
+
+  it('collapses and expands descendants without selecting another folder and persists the choice', async () => {
+    await render();
+    await act(() => button('收起 家教').click());
+    expect(onFilter).not.toHaveBeenCalled();
+    expect(button('展开 家教').getAttribute('aria-expanded')).toBe('false');
+    expect(mount.querySelector('#library-sidebar')?.textContent).not.toContain(child.name);
+    expect(JSON.parse(localStorage.getItem('inkos.library.collapsedFolders.v1')!)).toEqual([parent.id]);
+    await act(() => button('展开 家教').click());
+    expect(mount.querySelector('#library-sidebar')?.textContent).toContain(nested.name);
+    expect(onFilter).not.toHaveBeenCalled();
+    expect(localStorage.getItem('inkos.library.collapsedFolders.v1')).toBe('[]');
+  });
+
+  it('loads collapsed IDs and reveals every ancestor when navigating to a nested folder', async () => {
+    localStorage.setItem('inkos.library.collapsedFolders.v1', JSON.stringify([parent.id, child.id]));
+    filter = { kind: 'all' };
+    await render();
+    expect(mount.querySelector('#library-sidebar')?.textContent).not.toContain(nested.name);
+    filter = { kind: 'folder', value: nested.id };
+    await render();
+    expect(mount.querySelector('#library-sidebar')?.textContent).toContain(nested.name);
+    expect(button('收起 家教').getAttribute('aria-expanded')).toBe('true');
+    expect(button('收起 燕燕').getAttribute('aria-expanded')).toBe('true');
+    expect(localStorage.getItem('inkos.library.collapsedFolders.v1')).toBe('[]');
+  });
+
+  it.each(['invalid JSON', '{}', '[1, null]'])('recovers safely from malformed collapsed-folder storage %s', async (value) => {
+    localStorage.setItem('inkos.library.collapsedFolders.v1', value);
+    await render();
+    expect(mount.querySelector('#library-sidebar')?.textContent).toContain(nested.name);
+    expect(button('收起 家教')).toBeTruthy();
+  });
+
+  it('auto-expands persisted ancestors on the first render of a nested folder', async () => {
+    localStorage.setItem('inkos.library.collapsedFolders.v1', JSON.stringify([parent.id, child.id]));
+    filter = { kind: 'folder', value: nested.id };
+    await render();
+    expect(mount.querySelector('#library-sidebar')?.textContent).toContain(nested.name);
+    expect(localStorage.getItem('inkos.library.collapsedFolders.v1')).toBe('[]');
+  });
+
+  it('keeps the active nested folder visible when its ancestor chevron is clicked', async () => {
+    filter = { kind: 'folder', value: nested.id };
+    await render();
+    await act(() => button('收起 家教').click());
+    expect(mount.querySelector('#library-sidebar')?.textContent).toContain(nested.name);
+    expect(button('收起 家教').getAttribute('aria-expanded')).toBe('true');
+    expect(localStorage.getItem('inkos.library.collapsedFolders.v1')).toBe('[]');
+    expect(onFilter).not.toHaveBeenCalled();
+  });
+
+  it('keeps folder disclosure usable when browser storage is unavailable', async () => {
+    vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw new Error('Storage unavailable'); });
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('Storage unavailable'); });
+    await render();
+    await act(() => button('收起 家教').click());
+    expect(button('展开 家教').getAttribute('aria-expanded')).toBe('false');
+    await act(() => button('展开 家教').click());
+    expect(mount.querySelector('#library-sidebar')?.textContent).toContain(child.name);
+  });
+
+  it('shows a folder filter-no-match notice even beside child folders and restores documents in one click', async () => {
+    useInkStore.setState({ documents: [{ ...document, folderId: parent.id }] });
+    await render();
+    const pdfFilter = mount.querySelector<HTMLButtonElement>('.ink-library-workspace-filter [role="radio"][data-option-index="3"]')!;
+    await act(() => pdfFilter.click());
+    expect(mount.textContent).toContain('当前筛选「PDF」下没有匹配文档');
+    expect(mount.textContent).toContain('该文件夹内共有 1 份文档');
+    expect(mount.textContent).not.toContain('暂无文档');
+    await act(() => button('查看全部文档').click());
+    expect(mount.querySelector('[data-testid="library-filter-no-match"]')).toBeNull();
+    expect(mount.querySelector('.ink-library-workspace-filter [data-option-index="0"]')?.getAttribute('aria-checked')).toBe('true');
+    expect(mount.textContent).toContain(document.title);
+    expect(button('打开文件夹 燕燕')).toBeTruthy();
+  });
+
+  it('clears the search query together with the type filter', async () => {
+    useInkStore.setState({ documents: [{ ...document, folderId: parent.id }] });
+    await render();
+    const search = mount.querySelector<HTMLInputElement>('input[type="search"]')!;
+    await act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search, 'missing');
+      search.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(mount.textContent).toContain('当前筛选条件下没有匹配文档');
+    await act(() => button('查看全部文档').click());
+    expect(search.value).toBe('');
+    expect(mount.querySelector('[data-testid="library-filter-no-match"]')).toBeNull();
+    expect(mount.textContent).toContain(document.title);
+  });
 
   it('shows child folders when the parent has no directly assigned documents', async () => {
     await render();

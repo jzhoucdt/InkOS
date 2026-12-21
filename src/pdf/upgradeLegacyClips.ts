@@ -3,6 +3,7 @@ import { inkDb } from '../db/inkDb';
 import { useInkStore } from '../store/useInkStore';
 import { type PdfClipCard } from '../types/ink';
 import { capturePdfRegionToDataUrl, computeClipCaptureScale } from './pdfClipCapture';
+import { extractInlineImageToBlob } from '../sync/clipBlobStorage';
 
 const checkedLegacyClips = new Set<string>();
 let upgradeQueue: Promise<unknown> = Promise.resolve();
@@ -103,8 +104,9 @@ export async function upgradeLegacyClips(pdf: PDFDocumentProxy, docId: string, s
             if (nowLoaded && matchesClipCapture(nowLoaded, clip)) {
               latest.updateClipCard(clip.targetId, clip.id, { imageDataUrl: hiResUrl }, { silentImageUpgrade: true });
             } else if (!nowLoaded) {
+              const metadata = await extractInlineImageToBlob(hiResUrl);
               await inkDb.clips.where(':id').equals(clip.id).modify((row) => {
-                if (!signal.aborted && matchesClipCapture(row, clip)) row.imageDataUrl = hiResUrl;
+                if (!signal.aborted && matchesClipCapture(row, clip)) Object.assign(row, metadata, { imageDataUrl: '' });
               });
             }
           }

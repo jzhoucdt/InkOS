@@ -13,8 +13,9 @@ import { layoutAnchorBadges, type ScratchpadAnchor } from '../components/scratch
 import { Popover } from '../components/Popover';
 import { PaperPickerBody } from '../components/PaperSettingsPopover';
 import { useSpatialLinkContext } from '../components/spatialLinkContext';
-import type { BBox, CanvasTargetId, PaperConfig, ReadingState } from '../types/ink';
+import type { BBox, CanvasTargetId, PaperConfig, PdfClipCard, ReadingState } from '../types/ink';
 import { LiquidSurface } from '../ui/glass/LiquidSurface';
+import { useEntityImageUrl } from '../sync/clipBlobStorage';
 import { clampMarginPx, MAX_PDF_MARGIN_PX } from './margin';
 import type { OrderedPdfPage } from './pdfPageOrder';
 import { capturePdfRegionToDataUrl, releaseCanvas } from './pdfClipCapture';
@@ -25,6 +26,11 @@ import { previewBitmapCache } from './previewBitmapCache';
 export interface PageSize {
   width: number;
   height: number;
+}
+
+function ClipAnchorPreview({ clip }: { clip: PdfClipCard }) {
+  const imageUrl = useEntityImageUrl(clip);
+  return <img src={imageUrl || undefined} alt="" className="h-9 max-w-[72px] rounded-[4px] border border-[var(--ink-border)] bg-white object-contain" />;
 }
 
 export interface PageFrame extends PageSize {
@@ -131,6 +137,7 @@ export const PdfPageFrame = memo(function PdfPageFrame({ pdf, docId, sourceSha, 
   const page = loadedPage?.pdf === pdf && loadedPage.id === pageId ? loadedPage.page : null;
   const [ready, setReady] = useState(false);
   const [error, setError] = useState('');
+  const [rasterEvicted, setRasterEvicted] = useState(false);
   const [clipError, setClipError] = useState(false);
   const [selection, setSelection] = useState<BBox | null>(null);
   const resizingMargin = marginPreview !== null;
@@ -180,7 +187,11 @@ export const PdfPageFrame = memo(function PdfPageFrame({ pdf, docId, sourceSha, 
 
   useLayoutEffect(() => {
     pdfRasterPool.setPriority(surface, rasterPriority);
-  }, [rasterPriority, surface]);
+    if (rasterEvicted && rasterPriority > PdfRasterPriority.Overscan) {
+      setRasterEvicted(false);
+      retryRaster((revision) => revision + 1);
+    }
+  }, [rasterEvicted, rasterPriority, surface]);
 
   const showRaster = Boolean(resolvedPaper) || baseVisible;
   const paperWidth = resolvedPaper ? frame.contentWidth : 0;
@@ -194,6 +205,7 @@ export const PdfPageFrame = memo(function PdfPageFrame({ pdf, docId, sourceSha, 
       setReady(false);
       return;
     }
+    if (rasterEvicted) return;
     if (!host || (!page && !resolvedPaper)) return;
     const controller = new AbortController();
     const viewport = page?.getViewport({ scale: zoom });
@@ -252,7 +264,7 @@ export const PdfPageFrame = memo(function PdfPageFrame({ pdf, docId, sourceSha, 
             releasePage?.();
             if (evicted) {
               setReady(false);
-              retryRaster((revision) => revision + 1);
+              setRasterEvicted(true);
             }
           });
           retained = true;
@@ -275,7 +287,7 @@ export const PdfPageFrame = memo(function PdfPageFrame({ pdf, docId, sourceSha, 
       }
     });
     return () => controller.abort();
-  }, [pdf, docId, sourceSha, pageId, page, zoom, showRaster, resolvedPaper, paper, paperConfig, paperMargin, paperWidth, paperHeight, surface, rasterRevision]);
+  }, [pdf, docId, sourceSha, pageId, page, zoom, showRaster, rasterEvicted, resolvedPaper, paper, paperConfig, paperMargin, paperWidth, paperHeight, surface, rasterRevision]);
 
   useEffect(() => {
     drag.current = null;
@@ -531,11 +543,15 @@ export const PdfPageFrame = memo(function PdfPageFrame({ pdf, docId, sourceSha, 
         <div className="pdf-page-margin-rule" aria-hidden="true"
           style={{ left: margin + frame.contentWidth, height: frame.contentHeight }} />
       </>}
-      {!paper && baseVisible && !ready && <div role="status" className="pdf-page-status" style={contentStyle}>
-        <LiquidSurface tier="control" bucket="lg-refract-pill-sm" className="pdf-page-status-pill">
-          {error || <><LoaderCircle className="pdf-spinner" size={15} strokeWidth={1.5} aria-hidden="true" />载入页面</>}
-        </LiquidSurface>
+      {!paper && baseVisible && !ready && error && <div role="status" className="pdf-page-status" style={contentStyle}>
+        <LiquidSurface tier="control" className="pdf-page-status-pill">{error}</LiquidSurface>
       </div>}
+      {!paper && baseVisible && !ready && !error && !rasterEvicted && rasterPriority > PdfRasterPriority.Overscan &&
+        <div role="status" className="pdf-page-status" style={contentStyle}>
+          <LiquidSurface tier="control" className="pdf-page-status-pill">
+            <LoaderCircle className="pdf-spinner" size={15} strokeWidth={1.5} aria-hidden="true" />载入页面
+          </LiquidSurface>
+        </div>}
       {showInk ? <InkCanvas targetId={targetId} paper={resolvedPaper ?? undefined} darkPaper={resolvedPaper ? isDarkPaper(resolvedPaper) : false} zoom={zoom} finite finiteOrigin={finiteOrigin} onPan={onPan} onZoomChange={onZoomChange} onClipSource={onClipSource} readOnly={readOnly} collabPage={pageNumber} />
         : <div className="pdf-ink-lazy-placeholder" data-lazy-ink-placeholder="true"
           onPointerEnter={() => setInkMounted(true)} onPointerDown={startInk} />}
@@ -609,7 +625,7 @@ export const PdfPageFrame = memo(function PdfPageFrame({ pdf, docId, sourceSha, 
               <Link2 className="h-3 w-3 shrink-0" strokeWidth={1.5} aria-hidden="true" />
               <span role="tooltip" className={`pdf-anchor-tip ink-glass pointer-events-none absolute top-full mt-1.5 flex items-center gap-2 rounded-[8px] border border-[var(--ink-border)] p-1.5 text-[11px] whitespace-nowrap text-[var(--ink-text-primary)] opacity-0 transition-opacity group-hover/anchor:opacity-100 group-focus-visible/anchor:opacity-100 ${badge.side === 'right' ? 'left-0' : 'right-0'}`}
                 style={{ boxShadow: 'var(--ink-shadow-md)' }}>
-                <img src={clip.imageDataUrl} alt="" className="h-9 max-w-[72px] rounded-[4px] border border-[var(--ink-border)] bg-white object-contain" />
+                <ClipAnchorPreview clip={clip} />
                 <span className="grid gap-0.5 text-left">
                   <span className="font-medium">{destination}</span>
                 </span>

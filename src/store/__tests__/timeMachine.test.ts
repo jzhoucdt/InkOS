@@ -1,10 +1,12 @@
 import 'fake-indexeddb/auto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { inkDb } from '../../db/inkDb';
+import { collectSnapshotMediaGarbage, encodeStoredWorkspaceSnapshot } from '../snapshotMedia';
+import * as snapshotMedia from '../snapshotMedia';
 import { enterWritingFreeze, exitWritingFreeze, resetWritingFreezeForTest } from '../../runtime/writingFreeze';
 import { createSyncOperation } from '../../sync/syncClient';
 import type { CanvasImage, CanvasPageFrame, CanvasTargetId, DocRefCard, MarkdownNote, PdfClipCard, SpatialLink, Stroke } from '../../types/ink';
-import { flushLibrary, newDocument, refreshLibrary } from '../library';
+import { flushLibrary, newDocument, refreshLibrary, updateWorkspaceConfig } from '../library';
 import {
   AUTO_SNAPSHOT_MAX_COUNT, AUTO_SNAPSHOT_MIN_EDITS, AUTO_SNAPSHOT_MIN_INTERVAL_MS, captureWorkspaceSnapshot, computeTargetStrokeDiff,
   deleteWorkspaceSnapshot, formatSnapshotSummary, listWorkspaceSnapshots, MAX_AUTO_SNAPSHOTS, planEntityRestore, previewWorkspaceSnapshot,
@@ -287,6 +289,7 @@ describe('workspace Time Machine', () => {
         workspaceId: foreign.id, kind: 'auto' as const, createdAt: tenDaysAgo })),
       { ...manual, id: 'old-manual', createdAt: 0 },
     ]);
+    await inkDb.documents.update(root.id, { title: 'Changed after manual snapshot' });
     const auto = await captureWorkspaceSnapshot(root.id, 'auto');
     const safety = await captureWorkspaceSnapshot(root.id, 'safety');
     const snapshots = await listWorkspaceSnapshots(root.id);
@@ -337,6 +340,66 @@ describe('workspace Time Machine', () => {
     expect(await inkDb.kv.get(key)).toEqual({ key, value: pixels });
     for (const snapshot of await listWorkspaceSnapshots(root.id)) await deleteWorkspaceSnapshot(snapshot.id);
     expect(await inkDb.kv.get(key)).toBeUndefined();
+  });
+
+  it('collects snapshot media from cached metadata and lazily backfills legacy rows once', async () => {
+    const pixels = 'data:image/png;base64,AAEC';
+    await inkDb.images.put({ ...image('gc-media', canvas), imageDataUrl: pixels });
+    const snapshot = await captureWorkspaceSnapshot(root.id, 'manual');
+    const referenced = snapshot.payload.imagesByTarget[canvas][0].imageBlobHash!;
+    const orphan = 'orphan-hash';
+    await inkDb.kv.put({ key: `snapshot-media:${orphan}`, value: pixels });
+
+    const getSpy = vi.spyOn(inkDb.workspaceSnapshots, 'get');
+    await collectSnapshotMediaGarbage();
+    expect(getSpy).not.toHaveBeenCalled();
+    expect(await inkDb.kv.get(`snapshot-media:${referenced}`)).toBeDefined();
+    expect(await inkDb.kv.get(`snapshot-media:${orphan}`)).toBeUndefined();
+
+    const legacy = { ...snapshot, id: 'legacy-media-metadata', createdAt: snapshot.createdAt + 1 };
+    await inkDb.workspaceSnapshots.put(legacy);
+    await inkDb.kv.delete(`workspace-snapshot-meta:v1:${legacy.id}`);
+    getSpy.mockClear();
+    await collectSnapshotMediaGarbage();
+    expect(getSpy).toHaveBeenCalledTimes(1);
+    getSpy.mockClear();
+    await collectSnapshotMediaGarbage();
+    expect(getSpy).not.toHaveBeenCalled();
+  });
+
+  it('skips duplicate automatic snapshots and transparently reads compressed and legacy payloads', async () => {
+    const first = await captureWorkspaceSnapshot(root.id, 'auto');
+    const duplicate = await captureWorkspaceSnapshot(root.id, 'auto');
+    expect(duplicate.id).toBe(first.id);
+    expect(await inkDb.workspaceSnapshots.where('workspaceId').equals(root.id).count()).toBe(1);
+
+    const large = { ...first, payload: { ...first.payload, rootDoc: { ...first.payload.rootDoc, title: 'x'.repeat(100_000) } } };
+    await inkDb.workspaceSnapshots.put(await encodeStoredWorkspaceSnapshot(large, JSON.stringify(large.payload)));
+    const stored = await inkDb.workspaceSnapshots.get(large.id);
+    if (typeof CompressionStream === 'function' && typeof DecompressionStream === 'function') {
+      expect(stored).toHaveProperty('payloadGzip');
+      expect((await previewWorkspaceSnapshot(large)).payload.rootDoc.title).toBe('x'.repeat(100_000));
+    }
+    const legacyId = 'legacy-uncompressed-snapshot';
+    await inkDb.workspaceSnapshots.put({ ...first, id: legacyId, payload: first.payload });
+    await expect(previewWorkspaceSnapshot({ ...first, id: legacyId })).resolves.toMatchObject({ payload: first.payload });
+  });
+
+  it('does not count session layout changes as automatic snapshot edits', async () => {
+    useInkStore.setState({ documents: [root] });
+    await inkDb.documents.put(root);
+    for (let edit = 0; edit < AUTO_SNAPSHOT_MIN_EDITS; edit++) {
+      await updateWorkspaceConfig(root.id, (config) => ({ ...config,
+        focusedDocId: config.focusedDocId === root.id ? null : root.id }), { sessionLayout: true });
+    }
+    await new Promise<void>((resolve) => setTimeout(resolve, 20));
+    expect(await inkDb.workspaceSnapshots.count()).toBe(0);
+  });
+
+  it('schedules media collection after snapshot writes instead of running it in the write transaction', async () => {
+    const collect = vi.spyOn(snapshotMedia, 'collectSnapshotMediaGarbage');
+    await captureWorkspaceSnapshot(root.id, 'manual');
+    expect(collect).not.toHaveBeenCalled();
   });
 
   it('uses the same SHA-256 key without Web Crypto support and collects media when listing prunes', async () => {
@@ -403,6 +466,7 @@ describe('workspace Time Machine', () => {
     const workspace = newDocument('board', 'Automatic', 'automatic');
     await inkDb.documents.put(workspace);
     await captureWorkspaceSnapshot(workspace.id, 'manual');
+    await inkDb.documents.update(workspace.id, { title: 'Changed after manual snapshot' });
     for (let edit = 0; edit < AUTO_SNAPSHOT_MIN_EDITS; edit++) recordWorkspaceEditForAutoSnapshot(workspace.id);
     await new Promise<void>((resolve) => setTimeout(resolve, 10));
     expect(await listWorkspaceSnapshots(workspace.id)).toHaveLength(1);

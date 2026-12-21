@@ -1,5 +1,5 @@
 import { requestShareApi } from './collabClient';
-import type { SyncConfig } from './syncClient';
+import type { SharedWorkspaceItem, SyncConfig } from './syncClient';
 
 type AclConfig = Pick<SyncConfig, 'serverUrl' | 'authToken'>;
 
@@ -44,6 +44,96 @@ export interface AccessibleWorkspaceNodes {
   allowedResourceIds?: string[] | null;
   allowedDocumentIds?: string[] | null;
   nodes?: { resKind: AclResourceKind; resId: string }[];
+}
+
+export type WorkspaceLinkAccess = 'off' | 'invited_only' | 'auth_view' | 'auth_edit' | 'public_view';
+export type WorkspaceMemberRole = 'viewer' | 'editor' | 'admin' | 'owner';
+
+export interface WorkspaceCollaborator {
+  user_id: string;
+  role: WorkspaceMemberRole;
+  display_name?: string | null;
+  avatar_url?: string | null;
+  masked_contact?: string | null;
+  granted_at?: number;
+  expires_at?: number | null;
+}
+
+export interface WorkspaceSharePolicy {
+  workspace_id: string;
+  link_access: WorkspaceLinkAccess;
+  allow_fork_export: boolean;
+  protect_owner_layer: boolean;
+  has_password: boolean;
+  expires_at: number | null;
+  share_token: string | null;
+  share_url: string | null;
+  share_id: string | null;
+  members: WorkspaceCollaborator[];
+}
+
+export interface DetachedPrivateDraft {
+  id: string;
+  workspace_id: string;
+  workspace_title: string;
+  detached_reason: string;
+  created_at: number;
+  expires_at: number;
+  layer_count: number;
+  stroke_count: number;
+}
+
+function workspacePath(workspaceId: string) {
+  return `/api/workspaces/${encodeURIComponent(workspaceId)}`;
+}
+
+export function getWorkspaceSharePolicy(config: AclConfig, workspaceId: string, signal?: AbortSignal) {
+  return requestShareApi<WorkspaceSharePolicy>(config, `${workspacePath(workspaceId)}/share-policy`, { method: 'GET', signal });
+}
+
+export function updateWorkspaceSharePolicy(config: AclConfig, workspaceId: string, input: {
+  link_access: WorkspaceLinkAccess;
+  allow_fork_export: boolean;
+  protect_owner_layer: boolean;
+  password?: string | null;
+  expires_at?: number | null;
+}) {
+  return requestShareApi<WorkspaceSharePolicy>(config, `${workspacePath(workspaceId)}/share-policy`, { method: 'PUT' }, input);
+}
+
+export async function inviteWorkspaceMember(config: AclConfig, workspaceId: string, input: {
+  contact: string;
+  role: 'viewer' | 'editor';
+}) {
+  const result = await requestShareApi<{ member: WorkspaceCollaborator }>(
+    config, `${workspacePath(workspaceId)}/members/invite`, { method: 'POST' }, input,
+  );
+  return result.member;
+}
+
+export function removeWorkspaceMember(config: AclConfig, workspaceId: string, userId: string, strokePolicy: 'keep' | 'remove') {
+  const query = new URLSearchParams({ stroke_policy: strokePolicy });
+  return requestShareApi<{ removed: boolean; user_id: string; stroke_policy: 'keep' | 'remove'; detached_private_draft_id?: string | null; detached_expires_at?: number | null }>(
+    config, `${workspacePath(workspaceId)}/members/${encodeURIComponent(userId)}?${query}`, { method: 'DELETE' },
+  );
+}
+
+export function fetchDetachedPrivateDrafts(config: AclConfig, signal?: AbortSignal) {
+  return requestShareApi<{ drafts: DetachedPrivateDraft[] }>(config, '/api/private-drafts/detached', { method: 'GET', signal });
+}
+
+export async function fetchSharedWithMeWorkspaces(config: AclConfig, signal?: AbortSignal) {
+  const result = await requestShareApi<SharedWorkspaceItem[] | { workspaces: SharedWorkspaceItem[] }>(
+    config, '/api/workspaces/shared-with-me', { method: 'GET', signal },
+  );
+  const workspaces = Array.isArray(result) ? result : result.workspaces ?? [];
+  return workspaces.map((item) => ({ ...item, token: item.token ?? item.share_token ?? undefined }));
+}
+
+export function exportDetachedPrivateDraft(config: AclConfig, draftId: string) {
+  return requestShareApi<Record<string, unknown>>(
+    config, `/api/private-drafts/detached/${encodeURIComponent(draftId)}/export`, { method: 'POST' }, { format: 'json' },
+  );
 }
 
 function nodePath(resKind: AclResourceKind, resId: string) {

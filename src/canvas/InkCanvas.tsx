@@ -14,7 +14,7 @@ import { maximumStrokeRadius, rulerSmoothingThreshold } from '../engine/pressure
 import { pointInShapeFill, rotateShapePoint, shapeDragPreview, shapeMaskBadge, shapeStrokePoints } from '../engine/shapeStroke';
 import { computePointsBBox } from '../engine/spatialIndex';
 import { adjustSnappedShape, recognizeShapeWithGuide, snapRecognizedShape } from '../engine/shapeSnap';
-import { authorFilterHelper, getIncrementalStrokeChanges, selectDocumentLayers, strokesWithErasePreview, useInkStore } from '../store/useInkStore';
+import { AI_AUTHOR_KEY, authorFilterHelper, getIncrementalStrokeChanges, selectDocumentLayers, strokesWithErasePreview, useInkStore } from '../store/useInkStore';
 import { getCollabRoomClient, useCollabStore } from '../store/collabStore';
 import { resolveMathAutoMode } from '../store/libraryState';
 import { autoLayerIdForBrush, isWritableLayer, resolveImageLayerId, resolveManualLayer, resolveNoteLayerId, resolveStrokeLayerId } from '../store/layers';
@@ -56,8 +56,8 @@ import type { MathAnswer, MathAnswerContext } from './mathAnswerBubble';
 import { handwrittenMathOptions, MathAnswerEditor } from './MathAnswerEditor';
 import { notePlacementOnPaper } from './notePaper';
 import { TouchNavigation } from './palmRejection';
-import { createPaperSnapResolver, getArtboardBounds, isDarkPaper, renderArtboard, renderPaper } from './paperRenderer';
-import { areaSelectionIds, areaSpatialAnchorIds, backgroundCardsInPaintOrder, foregroundSelectionIds, getSpatialSelectionBounds, selectedElementIds,
+import { createPaperSnapResolver, getArtboardBounds, isDarkPaper, renderArtboard, renderPaper, resolvePaperForTheme } from './paperRenderer';
+import { applyModifierSelection, areaSelectionIds, areaSpatialAnchorIds, backgroundCardsInPaintOrder, foregroundSelectionIds, getSpatialSelectionBounds, selectedElementIds,
   spatialAnchorSelectionId, transformSpatialSelection } from './selection';
 import { BlockQuoteLayer, embedCanvasSelection } from '../blocknote/blockWorkspace';
 import { handlePoint, SelectionBox } from './SelectionBox';
@@ -121,7 +121,7 @@ interface WheelTransform {
 }
 type Crop = NonNullable<CanvasImage['crop']>;
 type StylusOverride = ReturnType<typeof resolveStylusButtonAction>;
-type SelectionOptions = Parameters<ReturnType<typeof useInkStore.getState>['setTargetSelection']>[2];
+type SelectionOptions = NonNullable<Parameters<ReturnType<typeof useInkStore.getState>['setTargetSelection']>[2]> & { additive?: boolean };
 const identity = translate(0, 0);
 const initialTransform: SelectionTransform = { matrix: identity, angle: null, scale: null };
 const selectionWheelExclusions = 'textarea, [contenteditable], .ink-note-content, .ink-selection-actions, .ink-math-answer, [data-wheel-zone]';
@@ -230,7 +230,7 @@ export function clampFiniteStrokeBBox(bbox: BBox, pageBounds: BBox, pad: number)
   };
 }
 
-function InkCanvasTarget({ targetId, paper, artboard, initialOrigin, onOriginChange, onCameraChange, onUserInteract, zoom: zoomProp, onZoomChange, finite = false, finiteOrigin, onPan,
+function InkCanvasTarget({ targetId, paper: configuredPaper, artboard, initialOrigin, onOriginChange, onCameraChange, onUserInteract, zoom: zoomProp, onZoomChange, finite = false, finiteOrigin, onPan,
   disabled = false, offscreen: offscreenProp = false, readOnly: readOnlyProp = false, paneId, collabFocused, collabPage, darkPaper: darkPaperOverride, onClipSource, onSpatialAnchorPreview }: Props) {
   const paneOffscreen = useContext(CanvasPaneOffscreenContext);
   const sync = useContext(WorkspaceSyncContext);
@@ -244,10 +244,11 @@ function InkCanvasTarget({ targetId, paper, artboard, initialOrigin, onOriginCha
       ? preview : null;
   });
   const previewing = Boolean(timeMachinePreview);
-  const readOnly = readOnlyProp || previewing || Boolean(sync && sync.state.phase !== 'EDITING');
+  const readOnly = readOnlyProp || previewing;
   const selectedTool = useInkStore((s) => s.activeTool);
   const tool = readOnly ? 'pan' : selectedTool;
   const darkTheme = useInkStore((s) => s.themeSettings.mode === 'dark');
+  const paper = useMemo(() => configuredPaper && resolvePaperForTheme(configuredPaper, darkTheme), [configuredPaper, darkTheme]);
   const darkPaper = darkPaperOverride ?? (paper ? isDarkPaper(paper) : !finite && darkTheme);
   const wheelZoomSensitivity = useInkStore((s) => s.workspaceSettings.wheelZoomSensitivity);
   const includePaperBackground = useInkStore((s) => s.workspaceSettings.copyWithPaperBackground !== false);
@@ -301,6 +302,7 @@ function InkCanvasTarget({ targetId, paper, artboard, initialOrigin, onOriginCha
     ];
   }, [snapshotErasePreview, storedStrokes, targetId, timeMachinePreview, sync]);
   const hiddenAuthorIds = useInkStore((state) => state.hiddenAuthorIds);
+  const highlightedAuthorId = useInkStore((state) => state.highlightedAuthorId);
   const authorVisible = useMemo(() => authorFilterHelper(hiddenAuthorIds, layers), [hiddenAuthorIds, layers]);
   // Feed the same source to the tile renderer and the spatial hit-test index.
   const strokes = useMemo(() => hiddenAuthorIds.length ? sourceStrokes.filter(authorVisible) : sourceStrokes,
@@ -470,6 +472,11 @@ function InkCanvasTarget({ targetId, paper, artboard, initialOrigin, onOriginCha
   const layerById = useMemo(() => new Map(layers.map((layer) => [layer.id, layer])), [layers]);
   const layerOrder = useMemo(() => new Map(layers.map((layer, index) => [layer.id, index])), [layers]);
   const layerOpacity = useMemo(() => new Map(layers.map((layer) => [layer.id, layer.opacity])), [layers]);
+  const authorOpacity = useCallback((stroke: Stroke) => {
+    if (!highlightedAuthorId) return 1;
+    const authorId = stroke.authorUserId ?? (stroke.via === 'mcp' || stroke.layerId.startsWith('ai-') ? AI_AUTHOR_KEY : null);
+    return authorId === highlightedAuthorId ? 1 : .14;
+  }, [highlightedAuthorId]);
   const resolveLayer = useCallback((stroke: Stroke) => resolveStrokeLayerId(stroke, layers), [layers]);
   const imageLayer = useCallback((image: { layerId?: LayerId }) => resolveImageLayerId(image, layers), [layers]);
   const noteLayer = useCallback((note: InkSelection['notes'][number]) => resolveNoteLayerId(note, layers), [layers]);
@@ -601,7 +608,7 @@ function InkCanvasTarget({ targetId, paper, artboard, initialOrigin, onOriginCha
     ? { ...externalBrushDraft, ...brushDraft } : null, [externalBrushDraft, brushDraft]);
   const selectedPreview = useMemo(() => {
     const draft = effectiveBrushDraft ? { ...selection, strokes: selection.strokes.map((stroke) =>
-      stroke.shape ? stroke : applyStrokeBrushPatch(stroke, effectiveBrushDraft, magneticSnapEnabled)) } : selection;
+      applyStrokeBrushPatch(stroke, effectiveBrushDraft, magneticSnapEnabled)) } : selection;
     return transform ? transformSelection(draft, transform.matrix, {
       scaleStrokeWidth: !selectionLockStrokeWidth && transform.scale !== null && transform.scale !== 1,
     }) : draft;
@@ -712,7 +719,7 @@ function InkCanvasTarget({ targetId, paper, artboard, initialOrigin, onOriginCha
     if (bounds.length) return { ids: newStrokeIds, bounds, startedAt };
   }, [previewing, strokes, sync]);
   const tileContent = useMemo(() => ({ strokes, index, order, hidden: noHiddenStrokes, darkPaper, layerOrder,
-    layerOpacity, resolveLayer, fade }), [strokes, index, order, darkPaper, layerOrder, layerOpacity, resolveLayer, fade]);
+    layerOpacity, strokeOpacity: authorOpacity, resolveLayer, fade }), [strokes, index, order, darkPaper, layerOrder, layerOpacity, authorOpacity, resolveLayer, fade]);
   const paintWithMaskPeeks = useCallback((ids: ReadonlySet<LayerId>, paint: (peeking: boolean) => void) => {
     const active: ShapeStrokeData[] = [];
     // Scope transient opacity to this pane's main-thread paint, even when panes share stroke objects.
@@ -743,11 +750,11 @@ function InkCanvasTarget({ targetId, paper, artboard, initialOrigin, onOriginCha
       const occluded = higherInk && index.queryViewport(strokeBounds(tail.length ? { ...stroke, points: stroke.points.concat(tail) } : stroke))
         .some((other) => isAbove(resolveLayer(other)));
       if (!occluded && liveLayer.paint(canvas, stroke, tail, committedCamera.current, viewport.dpr, darkPaper,
-        layerOpacity.get(layer) ?? 1, final)) return noStrokes;
+        (layerOpacity.get(layer) ?? 1) * authorOpacity(stroke), final)) return noStrokes;
     }
     liveLayer.clear(canvas);
     return live;
-  }, [darkPaper, index, layerOpacity, layerOrder, layers, liveLayer, resolveLayer, viewport.dpr, visibleLayers]);
+  }, [authorOpacity, darkPaper, index, layerOpacity, layerOrder, layers, liveLayer, resolveLayer, viewport.dpr, visibleLayers]);
 
   const paintStatic = useCallback((live: readonly Stroke[], maskOnly = false) => {
     if (offscreenRef.current) return;
@@ -810,12 +817,12 @@ function InkCanvasTarget({ targetId, paper, artboard, initialOrigin, onOriginCha
       if (shape && peek) setMaskShapePeek(shape, peek.opacity);
       try {
         const alpha = fade?.ids.has(stroke.id) ? strokeFadeOpacity(fade.startedAt, performance.now()) : 1;
-        drawStroke(ctx, stroke, darkPaper, true, geometry, alpha * (layerOpacity.get(resolveLayer(stroke)) ?? 1));
+        drawStroke(ctx, stroke, darkPaper, true, geometry, alpha * (layerOpacity.get(resolveLayer(stroke)) ?? 1) * authorOpacity(stroke));
       } finally {
         if (shape && peek) clearMaskShapePeek(shape);
       }
     }
-  }, [camera.x, camera.y, zoom, viewport, selectedGeometry, darkPaper, layerOpacity, offscreen, resolveLayer, fade]);
+  }, [camera.x, camera.y, zoom, viewport, selectedGeometry, darkPaper, layerOpacity, authorOpacity, offscreen, resolveLayer, fade]);
   useLayoutEffect(paintSelection, [paintSelection]);
   useLayoutEffect(() => {
     if (!fade || offscreen) return;
@@ -879,10 +886,10 @@ function InkCanvasTarget({ targetId, paper, artboard, initialOrigin, onOriginCha
     ctx.setTransform(dpr * z, 0, 0, dpr * z, dpr * x, dpr * y);
     for (const stroke of answerPreview) {
       if (!authorVisible(stroke)) continue;
-      drawStroke(ctx, stroke, darkPaper, true, undefined, .45 * (layerOpacity.get(resolveLayer(stroke)) ?? 1));
+      drawStroke(ctx, stroke, darkPaper, true, undefined, .45 * (layerOpacity.get(resolveLayer(stroke)) ?? 1) * authorOpacity(stroke));
     }
     if (showShape) {
-      drawStroke(ctx, current.stroke, darkPaper, false, undefined, layerOpacity.get(resolveLayer(current.stroke)) ?? 1);
+      drawStroke(ctx, current.stroke, darkPaper, false, undefined, (layerOpacity.get(resolveLayer(current.stroke)) ?? 1) * authorOpacity(current.stroke));
     }
     if (feedback) {
       const { start, end, paperAligned } = feedback.guide;
@@ -921,11 +928,11 @@ function InkCanvasTarget({ targetId, paper, artboard, initialOrigin, onOriginCha
       ctx.setLineDash([4 / z, 3 / z]);
       ctx.strokeStyle = style.getPropertyValue('--accent');
       ctx.fillStyle = style.getPropertyValue('--accent-soft');
-      ctx.fill();
+      ctx.fill('evenodd');
       ctx.stroke();
       ctx.setLineDash([]);
     }
-  }, [authorVisible, darkPaper, editingMath, layerOpacity, magneticSnapEnabled, resolveLayer, tool, viewport.dpr, viewport.width]);
+  }, [authorVisible, authorOpacity, darkPaper, editingMath, layerOpacity, magneticSnapEnabled, resolveLayer, tool, viewport.dpr, viewport.width]);
 
   const liveStrokes = useCallback((): Stroke[] => {
     const current = gesture.current;
@@ -1135,7 +1142,7 @@ function InkCanvasTarget({ targetId, paper, artboard, initialOrigin, onOriginCha
     targetId, tileContent, tilesReady, viewport.dpr]);
 
   useEffect(() => { setBrushDraft(null); }, [targetId, active, selectionIds, disabled]);
-  const reportedStrokes = useMemo(() => hasSelection ? selection.strokes.filter(({ shape }) => !shape) : noStrokes, [hasSelection, selection.strokes]);
+  const reportedStrokes = useMemo(() => hasSelection ? selection.strokes : noStrokes, [hasSelection, selection.strokes]);
   useEffect(() => { reportSelection(targetId, reportedStrokes); }, [reportSelection, targetId, reportedStrokes]);
   useEffect(() => () => reportSelection(targetId, []), [reportSelection, targetId]);
   useEffect(() => {
@@ -1592,7 +1599,8 @@ function InkCanvasTarget({ targetId, paper, artboard, initialOrigin, onOriginCha
       topObject(editableObjects.images, end, imageLayer);
     const background = frame && (!card || layerRank(imageLayer(frame)) > layerRank(imageLayer(card))) ? frame : card;
     const id = foreground?.id ?? background?.id;
-    setSelectionIds(id ? [id] : [], options);
+    const currentIds = options?.previousIds ?? useInkStore.getState().selectionByTarget[targetId] ?? noSelectionIds;
+    setSelectionIds(applyModifierSelection(currentIds, id, options?.additive ?? false), options);
   }
 
   function selectWith(g: Extract<Gesture, {kind: 'select'}>, end: Point, options?: SelectionOptions): void {
@@ -1716,7 +1724,8 @@ function InkCanvasTarget({ targetId, paper, artboard, initialOrigin, onOriginCha
     }
     if (current?.kind === 'select') stopSelectionTracking();
     cancel ||= editsBlockedRef.current;
-    const toggledMask = !cancel && end && event && tryToggleMask(end, event);
+    const additive = Boolean(event && (event.shiftKey || event.ctrlKey || event.metaKey));
+    const toggledMask = !cancel && !additive && end && event && tryToggleMask(end, event);
     if (current?.kind === 'draw' || current?.kind === 'shape') {
       const discard = cancel || toggledMask || (current.kind === 'shape' && (!strokeComplete || current.distance < 3));
       sendLiveInk(current.stroke, discard ? 'cancel' : 'end');
@@ -1742,6 +1751,7 @@ function InkCanvasTarget({ targetId, paper, artboard, initialOrigin, onOriginCha
         }
         const stroke = { ...current.stroke, bbox };
         if (state.addStroke(stroke, stroke.layerId) !== false) {
+          sync?.machine.recordLocalStroke(stroke.id);
           pendingStrokes.current.push(stroke);
           onUserInteract?.(liveCamera.current);
           if (strokeComplete) queueMathAnswer(stroke);
@@ -1750,6 +1760,7 @@ function InkCanvasTarget({ targetId, paper, artboard, initialOrigin, onOriginCha
     } else if (current.kind === 'shape') {
       setWriting(false);
       if (strokeComplete && current.distance >= 3 && state.addStroke(current.stroke, current.stroke.layerId) !== false) {
+        sync?.machine.recordLocalStroke(current.stroke.id);
         pendingStrokes.current.push(current.stroke);
         onUserInteract?.(liveCamera.current);
       }
@@ -1757,9 +1768,12 @@ function InkCanvasTarget({ targetId, paper, artboard, initialOrigin, onOriginCha
       if (cancel) state.cancelEraseSession(targetId);
       else state.commitEraseSession(targetId);
     } else if (current.kind === 'select' && end && !cancel) {
-      selectWith(current, end, { previousIds });
+      selectWith(current, end, { previousIds, additive });
     } else if (current.kind === 'transform' || current.kind === 'selection-outside') {
-      if (current.moved && !cancel) commitTransform(selectionIds, current.preview);
+      if (!cancel && end && additive && !lastCanvasPointer.current?.moved &&
+        (current.kind === 'selection-outside' || current.handle === 'move')) {
+        selectAt(end, { additive: true });
+      } else if (current.moved && !cancel) commitTransform(selectionIds, current.preview);
       else if (!cancel && current.kind === 'selection-outside') setSelectionIds([]);
       setTransform(null);
     }
@@ -1794,7 +1808,10 @@ function InkCanvasTarget({ targetId, paper, artboard, initialOrigin, onOriginCha
       if (!layerId) return;
       const config = { ...state.shapeConfig };
       const now = Date.now();
+      const authorUserId = state.workspaceSettings.accountId;
+      const authorName = state.workspaceSettings.accountProfile?.name || state.workspaceSettings.accountProfile?.username;
       const stroke: Stroke = { id: crypto.randomUUID(), targetId, layerId, points: [],
+        ...(authorUserId ? { authorUserId } : {}), ...(authorName ? { authorName } : {}),
         brush: { id: 'shape', name: 'Shape', kind: 'gel', color: config.color, size: config.strokeWidth, opacity: config.opacity, smoothing: 0 },
         bbox: computePointsBBox([at]), cluster_id: null, dirty: true, createdAt: now, updatedAt: now };
       gesture.current = { kind: 'shape', stroke, config, start: at, distance: 0, lastPublishedAt: -Infinity };
@@ -1824,7 +1841,10 @@ function InkCanvasTarget({ targetId, paper, artboard, initialOrigin, onOriginCha
 
       const now = Date.now(), point = sample(event, offset);
       const pointerType = e.pointerType === 'pen' || e.pointerType === 'touch' || e.pointerType === 'mouse' ? e.pointerType : undefined;
+      const authorUserId = state.workspaceSettings.accountId;
+      const authorName = state.workspaceSettings.accountProfile?.name || state.workspaceSettings.accountProfile?.username;
       const stroke: Stroke = { id: crypto.randomUUID(), targetId, layerId, points: [point],
+        ...(authorUserId ? { authorUserId } : {}), ...(authorName ? { authorName } : {}),
         brush: { ...selectedBrush }, pointerType,
         pressureGamma: selectedBrush.pressureGamma ?? state.stylusSettings.pressureGamma, bbox: computePointsBBox([at]), cluster_id: null,
         dirty: true, createdAt: now, updatedAt: now };
@@ -2000,7 +2020,9 @@ function InkCanvasTarget({ targetId, paper, artboard, initialOrigin, onOriginCha
     setActiveTarget(targetId);
     pointerId.current = e.pointerId;
     capturePointer(e.pointerId);
-    if (hasSelection && !isSelect(tool) && tool !== 'shape' && tool !== 'laser' && e.button !== 1 && !spaceHeld.current && action === null) {
+    const modifierClick = e.shiftKey || e.ctrlKey || e.metaKey;
+    if (hasSelection && !isSelect(tool) && (modifierClick || (tool !== 'shape' && tool !== 'laser')) &&
+      e.button !== 1 && !spaceHeld.current && action === null) {
       const startWorld = world(p, liveCamera.current);
       const currentBox = getSpatialSelectionBounds(readSelection(targetId, selectionIds), readSelectedAnchors(targetId, selectionIds));
       if (currentBox && pointInPolygon(startWorld, boxCorners(currentBox))) {
@@ -2216,7 +2238,8 @@ function InkCanvasTarget({ targetId, paper, artboard, initialOrigin, onOriginCha
     if (wasPanningTouch && !editsBlocked && !cancel && !isOtherLassoActive(lassoOwner) && pointer?.id === e.pointerId && !pointer.moved &&
       isValidCoalescedPoint(e.nativeEvent)) {
       const at = world(local(e), liveCamera.current);
-      if (!tryToggleMask(at, e.nativeEvent) && isSelect(tool)) selectAt(at);
+      const additive = e.shiftKey || e.ctrlKey || e.metaKey;
+      if ((additive || !tryToggleMask(at, e.nativeEvent)) && isSelect(tool)) selectAt(at, { additive });
     }
     if (pointerId.current !== null && pointerId.current !== e.pointerId) return;
     if (e.type === 'lostpointercapture' && pointerId.current !== e.pointerId) return;

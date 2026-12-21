@@ -181,7 +181,11 @@ html.is-kbd-nav .transfer-pill-anchor > button[data-transfer-pill].dynamic-statu
   min-width: 0;
   max-width: calc(100vw - 24px);
   max-height: calc(100dvh - max(76px, var(--ink-topbar-h) + 20px));
-  overflow: auto;
+  box-sizing: border-box;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  white-space: normal;
   overscroll-behavior: contain;
   scrollbar-width: thin;
   padding: 14px;
@@ -209,10 +213,38 @@ html.is-kbd-nav .transfer-pill-anchor > button[data-transfer-pill].dynamic-statu
 .transfer-queue-row-heading,
 .transfer-queue-channel,
 .transfer-queue-telemetry,
-.transfer-queue-error {
+.transfer-queue-error,
+.transfer-queue-error-actions {
   display: flex;
   align-items: center;
   gap: 6px;
+}
+
+.transfer-queue-header,
+.transfer-queue-actions,
+.transfer-queue-details,
+.transfer-queue-list,
+.transfer-queue-row,
+.transfer-queue-row-heading,
+.transfer-queue-channel,
+.transfer-queue-summary,
+.transfer-queue-telemetry,
+.transfer-queue-error,
+.transfer-queue-error-actions,
+.transfer-queue-action {
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+.transfer-queue-header,
+.transfer-queue-actions,
+.transfer-queue-details,
+.transfer-queue-row-heading,
+.transfer-queue-telemetry,
+.transfer-queue-error,
+.transfer-queue-error-actions {
+  flex-wrap: wrap;
 }
 
 .transfer-queue-header,
@@ -235,7 +267,7 @@ html.is-kbd-nav .transfer-pill-anchor > button[data-transfer-pill].dynamic-statu
 
 .transfer-queue-summary,
 .transfer-queue-channel {
-  flex: none;
+  flex-shrink: 0;
   padding: 2px 6px;
   border: 0.5px solid var(--lg-outer-border);
   border-radius: 999px;
@@ -243,7 +275,6 @@ html.is-kbd-nav .transfer-pill-anchor > button[data-transfer-pill].dynamic-statu
   color: var(--ink-text-secondary);
   font-size: 10px;
   font-weight: 500;
-  white-space: nowrap;
 }
 
 .transfer-queue-summary {
@@ -256,7 +287,6 @@ html.is-kbd-nav .transfer-pill-anchor > button[data-transfer-pill].dynamic-statu
 }
 
 .transfer-queue-actions {
-  flex-wrap: wrap;
   justify-content: flex-end;
   margin: 9px 0 7px;
 }
@@ -267,16 +297,10 @@ html.is-kbd-nav .transfer-pill-anchor > button[data-transfer-pill].dynamic-statu
 }
 
 .transfer-queue-details {
-  flex-wrap: wrap;
   padding: 7px 0;
   border-top: 0.5px solid var(--ink-hairline);
   color: var(--ink-text-secondary);
   font-size: 11px;
-}
-
-.transfer-queue-sync-progress,
-.transfer-queue-details[aria-label="同步诊断详情"] {
-  overflow-wrap: anywhere;
 }
 
 .transfer-queue-panel > .transfer-queue-sync-progress,
@@ -286,11 +310,13 @@ html.is-kbd-nav .transfer-pill-anchor > button[data-transfer-pill].dynamic-statu
 
 .transfer-queue-list {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   grid-auto-rows: max-content;
   flex: none;
   max-height: min(250px, 40dvh);
   margin: 0;
   padding: 0;
+  overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-width: thin;
@@ -314,22 +340,22 @@ html.is-kbd-nav .transfer-pill-anchor > button[data-transfer-pill].dynamic-statu
   color: var(--ink-text-secondary);
 }
 
-.transfer-queue-filename,
-.transfer-queue-error > span {
+.transfer-queue-filename {
+  flex: 1 1 0;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.transfer-queue-filename {
-  flex: 1;
-  min-width: 0;
   font-size: 12px;
   font-weight: 500;
 }
 
 .transfer-queue-channel {
   gap: 3px;
+}
+
+.transfer-queue-channel > span {
+  min-width: 0;
 }
 
 .transfer-queue-track {
@@ -361,13 +387,20 @@ html.is-kbd-nav .transfer-pill-anchor > button[data-transfer-pill].dynamic-statu
   font-size: 10px;
 }
 
-.transfer-queue-telemetry > span:first-child {
-  flex: none;
+.transfer-queue-error {
+  margin-top: 4px;
+  color: var(--transfer-amber);
+  font-size: 11px;
 }
 
-.transfer-queue-error {
+.transfer-queue-error-message {
+  flex: 1 1 auto;
   min-width: 0;
-  color: var(--transfer-amber);
+}
+
+.transfer-queue-error-actions {
+  justify-content: flex-end;
+  margin-inline-start: auto;
 }
 
 .transfer-queue-empty {
@@ -418,8 +451,11 @@ html.is-kbd-nav .transfer-pill-anchor > button[data-transfer-pill].dynamic-statu
   --sync-local-bg: rgba(255, 255, 255, 0.22);
 
   display: flex;
+  flex: none;
   flex-direction: column;
   gap: 10px;
+  overflow-wrap: anywhere;
+  white-space: normal;
   margin-top: 10px;
   padding-top: 11px;
   border-top: 0.5px solid var(--ink-hairline);
@@ -436,6 +472,7 @@ html.is-kbd-nav .transfer-pill-anchor > button[data-transfer-pill].dynamic-statu
 .sync-panel-header {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   justify-content: space-between;
   gap: 8px;
 }
@@ -454,6 +491,7 @@ html.is-kbd-nav .transfer-pill-anchor > button[data-transfer-pill].dynamic-statu
 
 .sync-panel-list {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   grid-auto-rows: max-content;
   margin: 0;
   padding: 0;
@@ -463,8 +501,8 @@ html.is-kbd-nav .transfer-pill-anchor > button[data-transfer-pill].dynamic-statu
 
 .sync-panel-row {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 5px;
-  min-width: 0;
   padding: 9px 0;
 }
 
@@ -474,10 +512,10 @@ html.is-kbd-nav .transfer-pill-anchor > button[data-transfer-pill].dynamic-statu
 
 .sync-panel-row-heading,
 .sync-panel-device,
-.sync-panel-meta,
-.sync-panel-reason {
+.sync-panel-meta {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 6px;
 }
 
@@ -486,7 +524,6 @@ html.is-kbd-nav .transfer-pill-anchor > button[data-transfer-pill].dynamic-statu
 }
 
 .sync-panel-device {
-  min-width: 0;
   font-size: 11.5px;
   font-weight: 500;
 }
@@ -523,7 +560,6 @@ html.is-kbd-nav .transfer-pill-anchor > button[data-transfer-pill].dynamic-statu
   color: var(--ink-text-secondary);
   font-size: 10px;
   font-weight: 500;
-  white-space: nowrap;
 }
 
 .sync-panel-status svg {
@@ -559,7 +595,6 @@ html.is-kbd-nav .transfer-pill-anchor > button[data-transfer-pill].dynamic-statu
 }
 
 .sync-panel-meta {
-  flex-wrap: wrap;
   color: var(--ink-text-secondary);
   font-size: 10px;
 }
@@ -567,7 +602,6 @@ html.is-kbd-nav .transfer-pill-anchor > button[data-transfer-pill].dynamic-statu
 .sync-panel-reason {
   color: var(--sync-error);
   font-size: 10.5px;
-  overflow-wrap: anywhere;
 }
 
 .sync-panel-actions {
@@ -575,6 +609,27 @@ html.is-kbd-nav .transfer-pill-anchor > button[data-transfer-pill].dynamic-statu
   flex-wrap: wrap;
   justify-content: flex-end;
   gap: 5px;
+}
+.sync-panel-account-link { display: inline-flex; min-height: 29px; align-items: center; justify-content: center; padding: 0 8px; color: var(--ink-text-muted); font-size: 10px; text-decoration: none; }
+.sync-panel-account-link:hover { color: var(--accent); }
+
+.sync-panel,
+.sync-panel-header,
+.sync-panel-list,
+.sync-panel-row,
+.sync-panel-row-heading,
+.sync-panel-device,
+.sync-panel-status,
+.sync-panel-meta,
+.sync-panel-actions,
+.sync-panel-actions > * {
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+.sync-panel-status > span {
+  min-width: 0;
 }
 
 @media (prefers-reduced-motion: reduce) {

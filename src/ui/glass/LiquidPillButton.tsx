@@ -28,7 +28,7 @@ export function LiquidPillButton({
     position: 'relative', isolation: 'isolate', overflow: 'hidden', borderRadius: 9999,
     border: variant === 'ghost' ? '1px solid transparent' : '0.5px solid var(--lg-outer-border)',
     background: variant === 'prominent' ? 'var(--lg-prominent-bg)' : variant === 'subtle' ? 'var(--lg-control-bg)' : 'transparent',
-    color: variant === 'prominent' ? '#fff' : variant === 'danger' ? 'var(--danger)' : 'var(--ink-text-primary)',
+    color: variant === 'prominent' ? 'var(--lg-prominent-fg, var(--fv-accent-text-on, #fff))' : variant === 'danger' ? 'var(--danger)' : 'var(--ink-text-primary)',
     boxShadow: variant === 'prominent' ? 'inset 0 0.5px 0 rgba(255,255,255,0.36), 0 1px 3px rgba(0,0,0,0.12)' : 'none',
     cursor: props.disabled ? 'not-allowed' : 'pointer', font: 'inherit', fontSize: dimensions.fontSize,
     opacity: props.disabled ? 0.55 : 1, whiteSpace: 'nowrap',

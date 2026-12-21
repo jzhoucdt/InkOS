@@ -1,4 +1,4 @@
-import type { Table } from 'dexie';
+import Dexie, { type Table } from 'dexie';
 import { inkDb, type InkOSDB } from '../db/inkDb';
 import { deferDuringWritingFreeze } from '../runtime/writingFreeze';
 import { useCollabStore } from './collabStore';
@@ -10,8 +10,14 @@ import type {
 import { flushLibrary, refreshLibrary } from './library';
 import { useInkStore } from './useInkStore';
 import { resolveCanvasTargetId, targetBelongsToWorkspace } from './workspaceModel';
-import { collectSnapshotMediaGarbage, dehydrateSnapshotPayload, rehydrateSnapshotPayload, rehydrateWorkspaceSnapshot } from './snapshotMedia';
+import {
+  cacheSnapshotMetadata, collectSnapshotMediaGarbage, decodeStoredWorkspaceSnapshot, dehydrateSnapshotPayload,
+  encodeStoredWorkspaceSnapshot, extractSnapshotMediaHashes, readSnapshotMetadata, rehydrateSnapshotPayload,
+  rehydrateWorkspaceSnapshot, scheduleSnapshotMediaGarbageCollection, snapshotContentHash, snapshotMetadata, snapshotMetaKey,
+  type SnapshotMetadataRow,
+} from './snapshotMedia';
 import { putCoalescedSyncOps } from '../sync/pendingSyncOps';
+import { cloudDocumentSources, isLocalOnlyDocument, isTrashedDocument } from '../sync/workspaceBlobReferences';
 import { hasLegacyTranscriptionStrokeIds, stripLegacyTranscriptionStrokeIds } from '../engine/transcriptionFingerprint';
 import { readTargetRows, readTargetStrokes, workspaceContentScope } from '../db/workspaceContent';
 
@@ -25,7 +31,6 @@ const historyTables = () => [inkDb.workspaceSnapshots, inkDb.kv];
 const snapshotTables = () => [inkDb.documents, inkDb.strokes, inkDb.notes, inkDb.clips, inkDb.images, inkDb.docRefs, inkDb.pageFrames,
   inkDb.spatialLinks, ...historyTables()];
 const deletionPrefix = 'snapshot-delete:';
-const snapshotMetaPrefix = 'workspace-snapshot-meta:v1:';
 const labels: Record<SnapshotKind, string> = { auto: '自动快照', manual: '手动快照', safety: '恢复前自动备份' };
 
 function rootSnapshotFields(doc: Partial<InkDocument>) {
@@ -105,54 +110,6 @@ function newestFirst(a: { createdAt: number; id: string }, b: { createdAt: numbe
   return b.createdAt - a.createdAt || b.id.localeCompare(a.id);
 }
 
-type SnapshotMetadataRow = Pick<WorkspaceSnapshotEntry, 'id' | 'workspaceId' | 'kind' | 'label' | 'createdAt' | 'summary' | 'storageSource' | 'byteSize' | 'storageBacked'> & {
-  cloudOnly?: boolean;
-};
-
-function snapshotMetaKey(id: string): string { return snapshotMetaPrefix + id; }
-
-function snapshotMetadata(snapshot: Partial<WorkspaceSnapshotEntry> & Pick<WorkspaceSnapshotEntry, 'id' | 'workspaceId' | 'kind' | 'label' | 'createdAt'>): SnapshotMetadataRow {
-  const { id, workspaceId, kind, label, createdAt, summary, storageSource, byteSize, storageBacked, cloudOnly } = snapshot;
-  return { id, workspaceId, kind, label, createdAt, summary, storageSource, byteSize, storageBacked, cloudOnly };
-}
-
-async function cacheSnapshotMetadata(rows: readonly SnapshotMetadataRow[]): Promise<void> {
-  if (!rows.length) return;
-  await inkDb.kv.bulkPut(rows.map((row) => ({ key: snapshotMetaKey(row.id), value: row })));
-}
-
-async function readSnapshotMetadata(ids: readonly string[]): Promise<SnapshotMetadataRow[]> {
-  if (!ids.length) return [];
-  const cached = await inkDb.kv.bulkGet(ids.map(snapshotMetaKey));
-  const byId = new Map<string, SnapshotMetadataRow>();
-  const missing: string[] = [];
-  ids.forEach((id, index) => {
-    const value = cached[index]?.value;
-    if (value && typeof value === 'object' && (value as SnapshotMetadataRow).id === id) {
-      byId.set(id, value as SnapshotMetadataRow);
-    } else missing.push(id);
-  });
-  // This is deliberately one row at a time. A legacy database has no metadata
-  // cache yet, and a full-table read here would deserialize every payload.
-  for (const id of missing) {
-    const row = await inkDb.workspaceSnapshots.get(id);
-    if (!row) continue;
-    if (!row.cloudOnly && 'payload' in row) {
-      const stripped = stripSnapshotPayload(row.payload);
-      if (stripped !== row.payload) {
-        await inkDb.workspaceSnapshots.put({ ...row, payload: stripped });
-      }
-    }
-    const metadata = snapshotMetadata(row);
-    byId.set(id, metadata);
-    await inkDb.kv.put({ key: snapshotMetaKey(id), value: metadata });
-  }
-  return ids.flatMap((id) => {
-    const row = byId.get(id);
-    return row ? [row] : [];
-  });
-}
-
 function stripSnapshotPayload(payload: WorkspaceSnapshotPayload): WorkspaceSnapshotPayload {
   let changed = false;
   const stripGroups = (groups: Record<string, Stroke[]>) => Object.fromEntries(Object.entries(groups).map(([targetId, rows]) => {
@@ -187,17 +144,19 @@ async function pruneSnapshotIds(ids: string[]): Promise<void> {
     .map(({ id, workspaceId }) => ({ key: deletionPrefix + id, value: workspaceId }));
   if (tombstones.length) await inkDb.kv.bulkPut(tombstones);
   await inkDb.kv.bulkDelete(ids.map(snapshotMetaKey));
-  await collectSnapshotMediaGarbage();
 }
 
-export function pruneWorkspaceSnapshots(workspaceId: string): Promise<void> {
-  return inkDb.transaction('rw', historyTables(), async () => {
-    await pruneSnapshotIds(excessSnapshotIds(await readWorkspaceSnapshots(workspaceId)));
+export async function pruneWorkspaceSnapshots(workspaceId: string): Promise<void> {
+  const pruned = await inkDb.transaction('rw', historyTables(), async () => {
+    const ids = excessSnapshotIds(await readWorkspaceSnapshots(workspaceId));
+    await pruneSnapshotIds(ids);
+    return ids.length > 0;
   });
+  if (pruned) await collectSnapshotMediaGarbage();
 }
 
-export function pruneAllWorkspaceSnapshots(): Promise<void> {
-  return inkDb.transaction('rw', historyTables(), async () => {
+export async function pruneAllWorkspaceSnapshots(): Promise<void> {
+  const pruned = await inkDb.transaction('rw', historyTables(), async () => {
     // Use plain-key-range index counts (IDBObjectStore.count / IDBIndex.count)
     // instead of `.notEqual('manual').count()`, which Dexie executes via a full
     // value cursor that would deserialize gigabytes of snapshot payloads.
@@ -206,7 +165,7 @@ export function pruneAllWorkspaceSnapshots(): Promise<void> {
       inkDb.workspaceSnapshots.where('kind').equals('manual').count(),
     ]);
     const nonManualCount = totalCount - manualCount;
-    if (nonManualCount <= AUTO_SNAPSHOT_MAX_COUNT) return;
+    if (nonManualCount <= AUTO_SNAPSHOT_MAX_COUNT) return false;
     const ids = await inkDb.workspaceSnapshots.toCollection().primaryKeys();
     const all = await readSnapshotMetadata(ids as string[]);
     const grouped = new Map<string, SnapshotMetadataRow[]>();
@@ -216,28 +175,50 @@ export function pruneAllWorkspaceSnapshots(): Promise<void> {
       if (group) group.push(metadata);
       else grouped.set(metadata.workspaceId, [metadata]);
     }
-    await pruneSnapshotIds([...grouped.values()].flatMap(excessSnapshotIds));
+    const idsToPrune = [...grouped.values()].flatMap(excessSnapshotIds);
+    await pruneSnapshotIds(idsToPrune);
+    return idsToPrune.length > 0;
   });
+  if (pruned) await collectSnapshotMediaGarbage();
 }
 
-export function listWorkspaceSnapshots(workspaceId: string): Promise<WorkspaceSnapshotEntry[]> {
-  return inkDb.transaction('rw', historyTables(), async () => {
+export async function listWorkspaceSnapshots(workspaceId: string): Promise<WorkspaceSnapshotEntry[]> {
+  const result = await inkDb.transaction('rw', historyTables(), async () => {
     const snapshots = await readWorkspaceSnapshots(workspaceId);
     const pruned = new Set(excessSnapshotIds(snapshots));
     await pruneSnapshotIds([...pruned]);
-    return snapshots.filter(({ id }) => !pruned.has(id));
+    return { snapshots: snapshots.filter(({ id }) => !pruned.has(id)), pruned: pruned.size > 0 };
   });
+  if (result.pruned) await collectSnapshotMediaGarbage();
+  return result.snapshots;
 }
 
 async function saveSnapshot(workspaceId: string, kind: SnapshotKind, payload: WorkspaceSnapshotPayload, label = labels[kind]): Promise<WorkspaceSnapshot> {
   const existing = await readWorkspaceSnapshots(workspaceId);
+  const dehydratedPayload = await dehydrateSnapshotPayload(stripSnapshotPayload(payload));
+  const serializedPayload = JSON.stringify(dehydratedPayload);
+  const contentHash = kind === 'auto' ? await snapshotContentHash(serializedPayload) : undefined;
+  if (kind === 'auto' && existing[0]) {
+    const latestMetadata = await readSnapshotMetadata([existing[0].id]);
+    let latestHash = latestMetadata[0]?.contentHash;
+    if (!latestHash) {
+      const latest = await inkDb.workspaceSnapshots.get(existing[0].id);
+      if (latest && !latest.cloudOnly) {
+        const decoded = await decodeStoredWorkspaceSnapshot(latest);
+        latestHash = await snapshotContentHash(JSON.stringify(decoded.payload));
+        await cacheSnapshotMetadata({ ...snapshotMetadata(latest), mediaHashes: extractSnapshotMediaHashes(decoded.payload), contentHash: latestHash });
+      }
+    }
+    if (contentHash && latestHash === contentHash) return await loadWorkspaceSnapshot(existing[0]);
+  }
   const snapshot: WorkspaceSnapshot = {
     id: crypto.randomUUID(), workspaceId, kind, label,
     createdAt: Math.max(Date.now(), (existing[0]?.createdAt ?? -1) + 1),
-    summary: summarize(payload, existing[0]?.summary), payload: await dehydrateSnapshotPayload(stripSnapshotPayload(payload)),
+    summary: summarize(payload, existing[0]?.summary), payload: dehydratedPayload,
   };
-  await inkDb.workspaceSnapshots.add(snapshot);
-  await cacheSnapshotMetadata([snapshotMetadata(snapshot)]);
+  const stored = await encodeStoredWorkspaceSnapshot(snapshot, serializedPayload);
+  await inkDb.workspaceSnapshots.add(stored);
+  await cacheSnapshotMetadata({ ...snapshotMetadata(stored), mediaHashes: extractSnapshotMediaHashes(dehydratedPayload), contentHash });
   await pruneSnapshotIds(excessSnapshotIds([snapshot, ...existing]));
   return snapshot;
 }
@@ -252,6 +233,7 @@ export async function captureWorkspaceSnapshot(workspaceId: string, kind: Snapsh
   await flushWorkspaceWrites();
   const snapshot = await inkDb.transaction('rw', snapshotTables(), async () =>
     saveSnapshot(workspaceId, kind, await workspacePayload(await getRoot(workspaceId)), label));
+  scheduleSnapshotMediaGarbageCollection();
   if (kind !== 'auto') scheduleWorkspaceDiskSnapshotSync(workspaceId);
   return snapshot;
 }
@@ -262,7 +244,7 @@ export async function removeWorkspaceSnapshotRows(snapshots: readonly WorkspaceS
   await inkDb.kv.bulkDelete(snapshots.map(({ id }) => snapshotMetaKey(id)));
   await inkDb.kv.bulkPut(snapshots.filter(({ kind }) => kind !== 'auto')
     .map(({ id, workspaceId }) => ({ key: deletionPrefix + id, value: workspaceId })));
-  await collectSnapshotMediaGarbage();
+  if (!Dexie.currentTransaction) await collectSnapshotMediaGarbage();
 }
 
 export async function removeWorkspaceSnapshotIds(ids: readonly string[]): Promise<void> {
@@ -276,15 +258,16 @@ export async function removeWorkspaceSnapshotIds(ids: readonly string[]): Promis
     await inkDb.kv.bulkPut(nonAutoMeta.filter(({ kind }) => kind !== 'auto')
       .map(({ id, workspaceId }) => ({ key: deletionPrefix + id, value: workspaceId })));
   }
-  await collectSnapshotMediaGarbage();
+  if (!Dexie.currentTransaction) await collectSnapshotMediaGarbage();
 }
 
 export async function deleteWorkspaceSnapshot(snapshotId: string): Promise<void> {
   const deleted = await inkDb.transaction('rw', historyTables(), async () => {
     const snapshot = await inkDb.workspaceSnapshots.get(snapshotId);
     if (snapshot) await removeWorkspaceSnapshotRows([snapshot]);
-    return snapshot;
+    return snapshot && { id: snapshot.id, workspaceId: snapshot.workspaceId, kind: snapshot.kind };
   });
+  if (deleted) await collectSnapshotMediaGarbage();
   if (deleted && deleted.kind !== 'auto') scheduleWorkspaceDiskSnapshotSync(deleted.workspaceId);
 }
 
@@ -345,28 +328,36 @@ async function syncDiskSnapshots(config: SyncConfig, workspaceId?: string): Prom
   const autoIds = new Set((await db.workspaceSnapshots.where('kind').equals('auto').primaryKeys()) as string[]);
   const localMetadata = await readSnapshotMetadata([...localIds].filter((id) => !remoteIds.has(id) && !autoIds.has(id)));
   for (const metadata of localMetadata) {
+    if (await isLocalOnlyDocument(metadata.workspaceId) || await isTrashedDocument(metadata.workspaceId)) continue;
     if (metadata.kind === 'auto' || metadata.cloudOnly || remoteIds.has(metadata.id) || deletedIds.has(metadata.id)) continue;
-    const snapshot = await db.workspaceSnapshots.get(metadata.id);
-    if (!snapshot || snapshot.cloudOnly) continue;
+    const stored = await db.workspaceSnapshots.get(metadata.id);
+    if (!stored || stored.cloudOnly) continue;
     const dehydrated = await db.transaction('rw', historyTables(), async () => {
-      const current = await db.workspaceSnapshots.get(snapshot.id);
+      const current = await db.workspaceSnapshots.get(stored.id);
       if (!current || current.cloudOnly || current.kind === 'auto') return;
-      const payload = await dehydrateSnapshotPayload(current.payload);
-      const next = { ...current, payload: stripSnapshotPayload(payload) };
-      await db.workspaceSnapshots.put(next);
-      await db.kv.put({ key: snapshotMetaKey(next.id), value: snapshotMetadata(next) });
+      const decoded = await decodeStoredWorkspaceSnapshot(current);
+      const payload = await dehydrateSnapshotPayload(decoded.payload);
+      const next = { ...decoded, payload: stripSnapshotPayload(payload) };
+      const encoded = await encodeStoredWorkspaceSnapshot(next, JSON.stringify(next.payload));
+      await db.workspaceSnapshots.put(encoded);
+      await db.kv.put({ key: snapshotMetaKey(next.id), value: { ...snapshotMetadata(encoded),
+        mediaHashes: extractSnapshotMediaHashes(next.payload) } });
       return { ...next, kind: current.kind };
     });
-    if (!dehydrated) continue;
+    if (!dehydrated || await isTrashedDocument(metadata.workspaceId)) continue;
     try {
       const { id, workspaceId, kind, label, createdAt, summary, payload } = dehydrated;
-      const metadata = await client.createDiskSnapshot({ id, workspaceId, kind, label, createdAt, summary, payload });
+      const metadata = await client.createDiskSnapshot({ id, workspaceId, kind, label, createdAt, summary,
+        payload: { ...payload, rootDoc: cloudDocumentSources(payload.rootDoc), childDocs: payload.childDocs.map(cloudDocumentSources) } });
       await db.transaction('rw', historyTables(), async () => {
         const current = await db.workspaceSnapshots.get(id);
         if (current && !current.cloudOnly) {
-          const next = { ...current, ...metadata, summary: metadata.summary ?? current.summary, storageSource: 'cloud' as const };
-          await db.workspaceSnapshots.put(next);
-          await db.kv.put({ key: snapshotMetaKey(id), value: snapshotMetadata(next) });
+          const decoded = await decodeStoredWorkspaceSnapshot(current);
+          const next = { ...decoded, ...metadata, summary: metadata.summary ?? current.summary, storageSource: 'cloud' as const };
+          const encoded = await encodeStoredWorkspaceSnapshot(next, JSON.stringify(next.payload));
+          await db.workspaceSnapshots.put(encoded);
+          await db.kv.put({ key: snapshotMetaKey(id), value: { ...snapshotMetadata(encoded),
+            mediaHashes: extractSnapshotMediaHashes(next.payload) } });
         }
       });
     } catch {
@@ -393,20 +384,11 @@ export function syncWorkspaceDiskSnapshots(config: SyncConfig, workspaceId?: str
 }
 
 export async function loadWorkspaceSnapshot(snapshot: WorkspaceSnapshotEntry): Promise<WorkspaceSnapshot> {
-  if (!snapshot.cloudOnly && 'payload' in snapshot) {
-    const payload = stripSnapshotPayload(snapshot.payload);
-    return payload === snapshot.payload ? snapshot : { ...snapshot, payload };
-  }
   const stored = await inkDb.workspaceSnapshots.get(snapshot.id);
-  if (stored && !stored.cloudOnly && 'payload' in stored) {
-    const payload = stripSnapshotPayload(stored.payload);
-    if (payload !== stored.payload) {
-      const cleaned = { ...stored, payload };
-      await inkDb.workspaceSnapshots.put(cleaned);
-      await inkDb.kv.put({ key: snapshotMetaKey(cleaned.id), value: snapshotMetadata(cleaned) });
-      return cleaned;
-    }
-    return stored;
+  if (stored && !stored.cloudOnly) {
+    const decoded = await decodeStoredWorkspaceSnapshot(stored);
+    const payload = stripSnapshotPayload(decoded.payload);
+    return payload === decoded.payload ? decoded : { ...decoded, payload };
   }
   const config = activeDiskSnapshotConfig();
   if (!config) throw new Error('此快照存储在云端，请连接云端后重试');
@@ -417,12 +399,14 @@ export async function loadWorkspaceSnapshot(snapshot: WorkspaceSnapshotEntry): P
   return inkDb.transaction('rw', snapshotTables(), async () => {
     const current = await inkDb.workspaceSnapshots.get(snapshot.id);
     if (!current) throw new Error('快照已删除');
-    if (!current.cloudOnly) return current;
+    if (!current.cloudOnly) return decodeStoredWorkspaceSnapshot(current);
     const hydrated = stripSnapshotPayload(await rehydrateSnapshotPayload(remote.payload));
     const cached: WorkspaceSnapshot = { ...remote, summary: remote.summary ?? summarize(remote.payload),
       storageSource: 'cloud', payload: await dehydrateSnapshotPayload(hydrated) };
-    await inkDb.workspaceSnapshots.put(cached);
-    await inkDb.kv.put({ key: snapshotMetaKey(cached.id), value: snapshotMetadata(cached) });
+    const encoded = await encodeStoredWorkspaceSnapshot(cached, JSON.stringify(cached.payload));
+    await inkDb.workspaceSnapshots.put(encoded);
+    await inkDb.kv.put({ key: snapshotMetaKey(cached.id), value: { ...snapshotMetadata(encoded),
+      mediaHashes: extractSnapshotMediaHashes(cached.payload) } });
     return cached;
   });
 }
@@ -558,14 +542,16 @@ async function restoreSnapshotInBatches(
   checkRestoreActive();
   await flushWorkspaceWrites();
   checkRestoreActive();
-  const requested = await db.workspaceSnapshots.get(snapshotId);
-  if (!requested || requested.workspaceId !== workspaceId) throw new Error('工作区快照不存在');
+  const requestedStored = await db.workspaceSnapshots.get(snapshotId);
+  if (!requestedStored || requestedStored.workspaceId !== workspaceId) throw new Error('工作区快照不存在');
+  const requested = requestedStored.cloudOnly ? requestedStored : await decodeStoredWorkspaceSnapshot(requestedStored);
   checkRestoreActive();
   if (requested.cloudOnly) await loadWorkspaceSnapshot(requested);
   checkRestoreActive();
   const { safetySnapshot, plans } = await db.transaction('rw', snapshotTables(), async () => {
     checkRestoreActive();
-    const [snapshot, root] = await Promise.all([db.workspaceSnapshots.get(snapshotId), getRoot(workspaceId)]);
+    const [stored, root] = await Promise.all([db.workspaceSnapshots.get(snapshotId), getRoot(workspaceId)]);
+    const snapshot = stored && !stored.cloudOnly ? await decodeStoredWorkspaceSnapshot(stored) : stored;
     if (!snapshot || snapshot.cloudOnly || snapshot.workspaceId !== workspaceId) throw new Error('工作区快照不存在');
     checkRestoreActive();
     const live = await workspacePayload(root, true);
@@ -600,7 +586,7 @@ async function restoreSnapshotInBatches(
     const plans = [
       ...(scope === 'workspace' ? [planCollectionRestore('documents', db.documents, [root, ...live.childDocs], [restoredRoot, ...restoredChildren],
         (row, deleted) => createSyncOperation('documents', row.id, row.id, deleted ? undefined : row, timestamp),
-        (row) => ({ ...row, updatedAt: timestamp, syncState: 'unsynced' as const, syncError: undefined }))] : []),
+        (row) => ({ ...row, updatedAt: timestamp, syncState: root.syncState === 'local-only' ? 'local-only' as const : 'unsynced' as const, syncError: undefined }))] : []),
       planCollectionRestore('strokes', db.strokes, scopedRows(live.strokesByTarget, liveIds, liveCanvasTargets),
         scopedRows(saved.strokesByTarget, savedIds, savedCanvasTargets), contentOp('strokes')),
       planCollectionRestore('notes', db.notes, scopedRows(live.notesByTarget, liveIds, liveCanvasTargets),

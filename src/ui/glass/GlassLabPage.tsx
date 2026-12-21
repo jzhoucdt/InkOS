@@ -27,7 +27,7 @@ export function GlassLabPage() {
   const [nav, setNav] = useState('library');
   const scales = useMemo(() => getRefractScales(), []);
   const dark = theme === 'blackboard';
-  const bg = dark ? '#171C19' : '#F8F7F0';
+  const bg = dark ? '#0F1012' : '#FFFFFF';
   const ink = dark ? '#E8E5D9' : '#26333A';
   const surface: React.CSSProperties = {
     minHeight: '100vh', position: 'relative', overflow: 'hidden', isolation: 'isolate',
@@ -55,7 +55,7 @@ export function GlassLabPage() {
         </>}
       </svg>
       <header style={{ position: 'relative', zIndex: 2, display: 'flex', gap: 16, flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', marginBottom: 22 }}>
-        <div><div style={{ fontSize: 11, letterSpacing: '.16em', textTransform: 'uppercase', opacity: .68 }}>InkOS · Optical review</div><h1 style={{ margin: '5px 0 0', fontSize: 26, fontWeight: 650 }}>Liquid Glass Lab</h1></div>
+        <div><div style={{ fontSize: 11, letterSpacing: '.16em', textTransform: 'uppercase', opacity: .68 }}>素幅 · Optical review</div><h1 style={{ margin: '5px 0 0', fontSize: 26, fontWeight: 650 }}>Liquid Glass Lab</h1></div>
         <div style={{ display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap' }}>
           <LiquidSegmented<LabTheme> ariaLabel="Background theme" value={theme} onChange={setTheme} options={[{ value: 'paper', label: 'Grid paper' }, { value: 'blackboard', label: 'Blackboard' }]} />
           <LiquidSegmented<OpticalTier> ariaLabel="Optical tier" value={tier} onChange={(value) => { setTier(value); setOpticalTier(value); }} options={[{ value: 'full', label: 'Full' }, { value: 'specular', label: 'Specular' }, { value: 'satin', label: 'Satin' }]} />

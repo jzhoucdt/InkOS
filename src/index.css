@@ -1,5 +1,5 @@
-@import "tailwindcss";
 @import './styles/tokens.css';
+@import "tailwindcss";
 @import './ui/glass/glassOptics.css';
 @import '@fontsource-variable/plus-jakarta-sans/wght.css';
 @import '@fontsource-variable/jetbrains-mono/wght.css';
@@ -8,21 +8,21 @@
 /* ── InkOS design tokens (ported 1:1 from the AI Studio prototype) ───────────── */
 :root {
   color-scheme: light;
-  --accent: #007AFF;
-  --accent-hover: #0066D6;
-  --accent-soft: rgba(0, 122, 255, 0.10);
-  --accent-ring: rgba(0, 122, 255, 0.28);
+  --accent: var(--fv-accent-fill);
+  --accent-hover: var(--fv-accent-fill-hover);
+  --accent-soft: var(--fv-accent-soft);
+  --accent-ring: var(--fv-focus-ring);
 
-  --ink-canvas: #FFFFFF;
-  --ink-sidebar: #FAFAFA;
-  --ink-surface: #FFFFFF;
-  --ink-subtle: #F6F6F8;
-  --ink-border: #E6E7EB;
-  --ink-text-primary: #16171A;
-  --ink-text-secondary: #5B5F6B;
-  --ink-text-muted: #8A8E9A;
-  --ink-glass: rgba(252, 251, 247, 0.96);
-  --ink-popover: rgba(252, 251, 247, 0.97);
+  --ink-canvas: var(--fv-bg-canvas);
+  --ink-sidebar: var(--fv-bg-raised);
+  --ink-surface: var(--fv-bg-canvas);
+  --ink-subtle: var(--fv-bg-subtle);
+  --ink-border: var(--fv-border-hair);
+  --ink-text-primary: var(--fv-ink-primary);
+  --ink-text-secondary: var(--fv-ink-secondary);
+  --ink-text-muted: var(--fv-ink-muted);
+  --ink-glass: var(--fv-bg-canvas);
+  --ink-popover: var(--fv-bg-canvas);
   --ink-shadow-sm: 0 1px 2px rgba(22, 23, 26, 0.04), 0 1px 3px rgba(22, 23, 26, 0.03);
   --ink-shadow-md: 0 8px 24px -4px rgba(22, 23, 26, 0.08), 0 2px 6px -1px rgba(22, 23, 26, 0.04);
   --ink-shadow-lg: 0 20px 48px -12px rgba(22, 23, 26, 0.14), 0 4px 12px -2px rgba(22, 23, 26, 0.05);
@@ -52,10 +52,10 @@
   --text-muted: var(--ink-text-muted);
   --accent-strong: var(--accent-hover);
   --accent-muted: var(--accent-ring);
-  --on-accent: #FFFFFF;
+  --on-accent: var(--fv-accent-text-on);
   --radius-control: 8px;
   --radius-card: 12px;
-  --font-ui: 'Plus Jakarta Sans Variable', 'Plus Jakarta Sans', 'Inter', 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-ui: 'Plus Jakarta Sans Variable', 'Plus Jakarta Sans', Inter, -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei UI', 'Microsoft YaHei', 'Segoe UI', sans-serif;
   --font-mono: 'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
   --surface-glass: var(--ink-glass);
   --overlay-shadow: var(--ink-shadow-md);
@@ -65,23 +65,23 @@
   accent-color: var(--accent);
 }
 
-.dark {
+:root.dark, [data-theme="dark"] {
   color-scheme: dark;
-  --accent: #0A84FF;
-  --accent-hover: #409CFF;
-  --accent-soft: rgba(10, 132, 255, 0.16);
-  --accent-ring: rgba(10, 132, 255, 0.36);
+  --accent: var(--fv-accent-fill);
+  --accent-hover: var(--fv-accent-fill-hover);
+  --accent-soft: var(--fv-accent-soft);
+  --accent-ring: var(--fv-focus-ring);
 
-  --ink-canvas: #0F1012;
-  --ink-sidebar: #121316;
-  --ink-surface: #17181B;
-  --ink-subtle: #1D1E22;
-  --ink-border: #26272C;
-  --ink-text-primary: #ECEDEF;
-  --ink-text-secondary: #A0A4AE;
-  --ink-text-muted: #707480;
-  --ink-glass: rgba(28, 30, 35, 0.96);
-  --ink-popover: rgba(28, 30, 35, 0.97);
+  --ink-canvas: var(--fv-bg-canvas);
+  --ink-sidebar: var(--fv-bg-raised);
+  --ink-surface: var(--fv-bg-raised);
+  --ink-subtle: var(--fv-bg-subtle);
+  --ink-border: var(--fv-border-hair);
+  --ink-text-primary: var(--fv-ink-primary);
+  --ink-text-secondary: var(--fv-ink-secondary);
+  --ink-text-muted: var(--fv-ink-muted);
+  --ink-glass: var(--fv-bg-raised);
+  --ink-popover: var(--fv-bg-raised);
   --ink-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.24);
   --ink-shadow-md: 0 12px 28px -4px rgba(0, 0, 0, 0.45), 0 2px 6px rgba(0, 0, 0, 0.3);
   --ink-shadow-lg: 0 24px 56px -12px rgba(0, 0, 0, 0.65), 0 4px 14px rgba(0, 0, 0, 0.4);
@@ -116,7 +116,7 @@
 html.is-kbd-nav :focus-visible { outline: 2.5px solid var(--accent-ring); outline-offset: 2px; }
 
 .font-display {
-  font-family: 'Plus Jakarta Sans Variable', 'Plus Jakarta Sans', 'Inter', 'Noto Sans SC', sans-serif;
+  font-family: 'Plus Jakarta Sans Variable', 'Plus Jakarta Sans', Inter, -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei UI', 'Microsoft YaHei', 'Segoe UI', sans-serif;
 }
 
 .font-mono-tabular {
@@ -125,7 +125,7 @@ html.is-kbd-nav :focus-visible { outline: 2.5px solid var(--accent-ring); outlin
 }
 
 .font-handwriting {
-  font-family: var(--ink-handwriting-font, 'Caveat'), 'Caveat', cursive;
+  font-family: var(--ink-handwriting-font, 'Segoe Print'), 'Bradley Hand', cursive;
 }
 
 .ink-glass {
@@ -224,6 +224,9 @@ button:disabled { cursor: default; }
   padding: calc(14px * var(--ink-ui-scale));
   color: var(--ink-text-primary);
   font-size: var(--ink-fs-sm);
+  background: var(--ink-popover);
+  border: 1px solid var(--fv-border-hair);
+  box-shadow: var(--fv-shadow-md);
 }
 .ink-popover-start { left: 0; }
 @media (max-width: 760px) { .ink-top-bar .ink-popover-panel { position: fixed; top: calc(52px * var(--ink-ui-scale)); left: auto; right: calc(6px * var(--ink-ui-scale)); } }
@@ -324,6 +327,12 @@ button:disabled { cursor: default; }
   color: var(--ink-text-primary);
   font-size: var(--ink-fs-md);
 }
+.ink-dialog.lg-modal {
+  --lg-modal-bg: var(--ink-surface);
+  background: var(--ink-surface);
+  border: 1px solid var(--fv-border-hair);
+  box-shadow: var(--fv-shadow-lg);
+}
 .ink-dialog[open] { display: flex; flex-direction: column; }
 .ink-dialog-head { flex: none; }
 .ink-about-dialog.ink-dialog { width: min(calc(660px * var(--ink-ui-scale)), calc(100vw - 32px)); }
@@ -354,4 +363,13 @@ button:disabled { cursor: default; }
 }
 @media (prefers-reduced-motion: reduce) {
   .ink-switch::after { transition: none; }
+}
+
+.lg-btn-prominent { color: var(--lg-prominent-fg, var(--fv-accent-text-on, #fff)) !important; }
+
+.ink-popover-panel.lg-popover-glass {
+  --lg-modal-bg: var(--ink-popover);
+  background: var(--ink-popover);
+  border: 1px solid var(--fv-border-hair);
+  box-shadow: var(--fv-shadow-md);
 }

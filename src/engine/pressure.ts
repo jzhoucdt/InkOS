@@ -1,6 +1,6 @@
-import { getStroke } from 'perfect-freehand'
+import { getStroke, getStrokeOutlinePoints, getStrokePoints, type StrokeOptions } from 'perfect-freehand'
 import type { BrushKind, BrushPreset, Stroke, StrokePoint } from '../types/ink'
-import { isInkCorner, OneEuroFilter, sampleIntervalMs } from './inkFilter'
+import { detectMacroCorners, MACRO_CORNER_LOOKAHEAD, OneEuroFilter, sampleIntervalMs } from './inkFilter'
 
 const thinningByBrush: Record<BrushKind, number> = {
   gel: 0.35,
@@ -14,7 +14,10 @@ const thinningByBrush: Record<BrushKind, number> = {
 }
 
 const fountainSizeMultiplier = 1.45
-const fountainDotMinPressure = 0.35
+const writingDotMinPressure = 0.45
+const writingEntryMinStrength = 0.08
+const penPlaceholderSampleCount = 6
+const writingDotMinimumLength = 10
 export const rulerSmoothingThreshold = 0.999
 
 const writingProfiles = {
@@ -37,7 +40,7 @@ export function resolveSimulatePressure(
   pointerType?: Stroke['pointerType'],
 ): boolean {
   if (pointerType === 'mouse') return true
-  if (pointerType === 'pen' && points.length < 6) return false
+  if (pointerType === 'pen' && points.length < penPlaceholderSampleCount) return false
   return points.every(({ pressure }) => pressure === 0 || pressure === 0.5)
 }
 
@@ -76,17 +79,23 @@ export function maximumStrokeRadius(brush: BrushPreset): number {
   if (brush.kind === 'neon') return brush.size * 7
   const tiltWidth = computeTiltWidthMultiplier(brush.kind, 90, 0).widthScale
   const sizeMultiplier = brush.kind === 'fountain' ? fountainSizeMultiplier : 1
-  return brush.size * sizeMultiplier * tiltWidth * (0.5 + thinningByBrush[brush.kind] / 2)
+  const radius = brush.size * sizeMultiplier * tiltWidth * (0.5 + thinningByBrush[brush.kind] / 2)
+  return isWritingBrush(brush.kind) ? Math.max(radius, minimumWritingDotDiameter(brush.size) / 2) : radius
+}
+
+function minimumWritingDotDiameter(size: number): number {
+  // Leave room for the rounded polygon's curve to sit slightly inside its vertices.
+  return Math.max(size * .65, 1.35) * 1.04
 }
 
 function localSmoothing(smoothing: number): { passes: number; weight: number } {
   const gentle = Math.min(smoothing / 0.25, 1)
   const strong = clampUnit((smoothing - 0.25) / 0.5)
-  return { passes: 1 + gentle + 18 * strong, weight: 0.26 * gentle + 0.09 * strong }
+  return { passes: 1.5 + 2.0 * gentle + 16.5 * strong, weight: 0.34 * gentle + 0.10 * strong }
 }
 
-export function localSmoothingRadius(smoothing: number): number {
-  return Math.ceil(localSmoothing(smoothing).passes) + 2
+export function localSmoothingRadius(smoothing: number, adaptive = false): number {
+  return Math.ceil(localSmoothing(smoothing).passes) + (adaptive ? MACRO_CORNER_LOOKAHEAD + 1 : 2)
 }
 
 /** Smooth only positions, keeping the raw samples available for subsequent edits. */
@@ -104,12 +113,12 @@ export function smoothPoints(points: StrokePoint[], smoothing: number, rulerSnap
     const corners = adaptive ? new Uint8Array(points.length) : undefined
     if (corners) {
       const filter = new OneEuroFilter(s)
+      const macroCorners = detectMacroCorners(points, { minArc: 6, minChord: 4.5, maxSteps: 6, threshold: .55 })
       for (let index = 1; index < last; index++) {
         const previous = points[index - 1]
         const point = smoothed[index]
         const next = points[index + 1]
-        if (filter.isCorner(previous, point, next) &&
-          isInkCorner(points[Math.max(0, index - 2)], point, points[Math.min(last, index + 2)], .6)) {
+        if (macroCorners[index]) {
           corners[index] = 1
           continue
         }
@@ -166,7 +175,7 @@ export function smoothPoints(points: StrokePoint[], smoothing: number, rulerSnap
 /** Each local smoothing pass propagates a sample change by at most one neighbor. */
 export function appendSmoothedPoints(points: StrokePoint[], smoothing: number, previous: StrokePoint[],
   adaptive = true): StrokePoint[] {
-  const radius = localSmoothingRadius(smoothing)
+  const radius = localSmoothingRadius(smoothing, adaptive)
   const firstChanged = previous.length - radius
   const firstSample = firstChanged - radius
   if (firstSample <= 0 || smoothing > .75) return smoothPoints(points, smoothing, undefined, adaptive)
@@ -189,6 +198,21 @@ function outlineSmoothing(s: number): { streamline: number; smoothing: number } 
   return { streamline: 0.52 * (1 - blend), smoothing: 0.62 - 0.50 * blend }
 }
 
+export function writingOutlineSmoothing(s: number): { streamline: number; smoothing: number } {
+  if (s >= rulerSmoothingThreshold) return { streamline: 0, smoothing: .08 }
+  if (s === 0) return { streamline: 0, smoothing: .32 }
+  if (s <= .75) {
+    const u = clampUnit(s / .75)
+    const active = Math.min(s / .05, 1)
+    return {
+      smoothing: .32 + active * (.06 + .30 * Math.pow(u, .7)),
+      streamline: active * (.15 + .23 * u),
+    }
+  }
+  const blend = smoothStep((s - .75) / (rulerSmoothingThreshold - .75))
+  return { streamline: .38 * (1 - blend), smoothing: .68 + (.08 - .68) * blend }
+}
+
 function smoothStep(value: number): number {
   return value * value * (3 - 2 * value)
 }
@@ -208,16 +232,26 @@ function exitEasing(value: number): number {
 
 function writingMotion(points: StrokePoint[]): { length: number; speeds: Float64Array } {
   const speeds = new Float64Array(points.length)
+  const tau = 45
   let length = 0
+  let weightedDistance = 0
+  let weightedTime = 0
   for (let index = 1; index < points.length; index++) {
     const previous = points[index - 1]
     const point = points[index]
     const distance = Math.hypot(point.x - previous.x, point.y - previous.y)
     length += distance
     const elapsed = sampleIntervalMs(previous, point)
-    const speed = distance / elapsed
-    if (index === 1) speeds[0] = speed
-    speeds[index] = speeds[index - 1] + (speed - speeds[index - 1]) * (elapsed / (elapsed + 12))
+    if (index === 1) {
+      const initialSpeed = distance / elapsed
+      weightedDistance = initialSpeed * tau
+      weightedTime = tau
+      speeds[0] = initialSpeed
+    }
+    const decay = Math.exp(-elapsed / tau)
+    weightedDistance = weightedDistance * decay + distance
+    weightedTime = weightedTime * decay + elapsed
+    speeds[index] = weightedDistance / weightedTime
   }
   return { length, speeds }
 }
@@ -229,23 +263,62 @@ function writingPressure(pressure: number, speed: number, strength: number, simu
   return clampUnit(curved + response * strength * 4 * curved * (1 - curved))
 }
 
+export function smoothWritingPressures(curved: number[], points: readonly StrokePoint[]): number[] {
+  if (curved.length < 3) return curved.slice()
+  const result = curved.slice()
+  const radius = 7
+  const sigmaMs = 24
+  for (let index = 1; index < curved.length - 1; index++) {
+    let weighted = 0
+    let total = 0
+    for (let offset = -radius; offset <= radius; offset++) {
+      const sampleIndex = Math.max(0, Math.min(curved.length - 1, index + offset))
+      let dt = 0
+      if (sampleIndex > index) {
+        for (let i = index; i < sampleIndex; i++) dt += sampleIntervalMs(points[i], points[i + 1])
+      } else {
+        for (let i = sampleIndex; i < index; i++) dt += sampleIntervalMs(points[i], points[i + 1])
+      }
+      const weight = Math.exp(-.5 * (dt / sigmaMs) ** 2)
+      weighted += curved[sampleIndex] * weight
+      total += weight
+    }
+    result[index] = total > 0 ? weighted / total : curved[index]
+  }
+  return result
+}
+
 function splineTangent(previous: number[], current: number[], next: number[], before: number, after: number,
   column: number): number {
+  if (!before || !after) return (next[column] - previous[column]) / Math.max(before + after, 1)
   const incoming = (current[column] - previous[column]) / before
   const outgoing = (next[column] - current[column]) / after
-  return (incoming * after + outgoing * before) / (before + after)
+  const blended = (incoming * after + outgoing * before) / (before + after)
+  const limit = 2 * Math.min(Math.abs(incoming), Math.abs(outgoing))
+  return limit > 0 ? Math.max(-limit, Math.min(limit, blended)) : 0
 }
 
 function subdivideWritingSamples(samples: number[][], points: StrokePoint[]): number[][] {
   const last = samples.length - 1
   const knots = new Float64Array(samples.length)
   const turns = new Uint8Array(samples.length)
+  const macroCorners = detectMacroCorners(points, { minArc: 6, minChord: 4.5, maxSteps: 6, threshold: .5 })
   for (let index = 1; index <= last; index++) {
     const point = points[index]
     const previous = points[index - 1]
     knots[index] = Math.sqrt(Math.hypot(point.x - previous.x, point.y - previous.y))
-    if (index < last && isInkCorner(previous, point, points[index + 1], .98)) {
-      turns[index] = isInkCorner(previous, point, points[index + 1], .5) ? 2 : 1
+    if (index < last) {
+      if (macroCorners[index]) turns[index] = 2
+      else {
+        const next = points[index + 1]
+        const ax = point.x - previous.x
+        const ay = point.y - previous.y
+        const bx = next.x - point.x
+        const by = next.y - point.y
+        const denom = Math.hypot(ax, ay) * Math.hypot(bx, by)
+        const cosine = denom > 0 ? (ax * bx + ay * by) / denom : 1
+        if (cosine <= .992) turns[index] = 1
+      }
     }
   }
   const result = [samples[0]]
@@ -302,45 +375,146 @@ export function buildStrokeOutline(
   const profile = isWritingBrush(brush.kind) ? writingProfiles[brush.kind] : undefined
   const motion = profile ? writingMotion(points) : undefined
   const totalLength = motion?.length ?? 0
-  const simulate = resolveSimulatePressure(options?.pressureSamples ?? points, options?.pointerType)
-  const isShortFountainDot = options?.isFinal !== false && fountain && totalLength < brush.size * 2.5
-  const peakPressure = isShortFountainDot
-    ? points.reduce((peak, point) => Math.max(peak, clampUnit(point.pressure)), fountainDotMinPressure)
+  const cumulativeDistances = new Float64Array(points.length)
+  for (let index = 1; index < points.length; index++) {
+    cumulativeDistances[index] = cumulativeDistances[index - 1] +
+      Math.hypot(points[index].x - points[index - 1].x, points[index].y - points[index - 1].y)
+  }
+  const pointerType = options?.pointerType
+  const simulate = resolveSimulatePressure(options?.pressureSamples ?? points, pointerType)
+  const nominalDotLength = brush.size * 4
+  const shortDotLength = Math.max(nominalDotLength, writingDotMinimumLength)
+  const taperLength = Math.max(brush.size * 3.5, 9)
+  const canBeDot = !!profile && options?.isFinal !== false
+  const isShortWritingDot = canBeDot && totalLength < shortDotLength
+  const dotTransition = Math.max(2, 2 * (shortDotLength - nominalDotLength))
+  const dotBlend = canBeDot
+    ? 1 - smoothStep(clampUnit((totalLength - shortDotLength + .001) / dotTransition))
     : 0
-  const taperFactor = isShortFountainDot ? 0 : clampUnit((totalLength - brush.size * 2) / (brush.size * 4))
+  const taperFactor = clampUnit((totalLength - brush.size * 2) / (brush.size * 4))
   const ramp = fountain ? taperFactor : smoothStep(taperFactor)
-  const startTaper = profile ? taperDistance(profile.entry, brush.size, totalLength, ramp) : 0
-  const endTaper = profile ? taperDistance(profile.exit, brush.size, totalLength, ramp) : 0
+  // Keep the entry taper in place from contact. It can extend on established strokes.
+  const startTaper = profile && dotBlend < 1 ? Math.max(
+    taperDistance(profile.entry, brush.size, taperLength, 1),
+    taperDistance(profile.entry, brush.size, totalLength, ramp),
+  ) : 0
+  const endTaper = profile && dotBlend < 1 ? taperDistance(profile.exit, brush.size, totalLength, ramp) : 0
+  const entryFloor = dotBlend + (1 - dotBlend) * writingEntryMinStrength
+  const exitStrength = Math.max(ramp, smoothStep(clampUnit((totalLength - brush.size * 2) / (shortDotLength - brush.size * 2))))
+  const thinning = thinningByBrush[brush.kind]
+  const size = brush.size * (fountain ? fountainSizeMultiplier : 1) * (totalWidth / points.length)
+  const minimumBodyDiameter = Math.max(brush.size * .35, .9)
+  const minimumBodyPressure = profile && thinning > 0
+    ? clampUnit((minimumBodyDiameter / size - (1 - thinning)) / thinning)
+    : 0
 
-  let samples = points.map(({ x, y, pressure }, index) => {
-    const inputPressure = options?.pointerType === 'pen' && index === 0 && pressure === 0 ? 0.05 : pressure
-    const rawPressure = isShortFountainDot ? Math.max(clampUnit(inputPressure), peakPressure) : inputPressure
-    const curvedPressure = applyPressureCurve(rawPressure, pressureGamma)
-    if (profile && motion && !isShortFountainDot && totalLength > 0) {
-      return [x, y, writingPressure(curvedPressure, motion.speeds[index], profile.coupling, simulate)]
-    }
-    return [x, y, isShortFountainDot ? Math.max(curvedPressure, fountainDotMinPressure) : curvedPressure]
+  const rawPressures = points.map(({ pressure }) => pointerType === 'pen' && pressure === 0 ? 0.05 : pressure)
+  const curvedPressures = rawPressures.map((pressure) => applyPressureCurve(pressure, pressureGamma))
+  const dotPressure = profile && motion && dotBlend > 0 ? Math.max(writingDotMinPressure, writingPressure(
+    curvedPressures.reduce((peak, pressure) => Math.max(peak, pressure), 0),
+    totalLength === 0 ? .35 : Math.min(.35, motion.speeds[0]), profile.coupling, false,
+  )) : 0
+  const filteredPressures = profile && !isShortWritingDot && (!simulate || pointerType === 'pen')
+    ? smoothWritingPressures(curvedPressures, points)
+    : curvedPressures
+  let samples = points.map(({ x, y }, index) => {
+    const curvedPressure = filteredPressures[index]
+    if (!profile || !motion) return [x, y, curvedPressure]
+    if (dotBlend === 1) return [x, y, dotPressure]
+    // Keep the first five pen samples stable when the sixth confirms placeholder pressure.
+    const simulationBlend = !simulate ? 0 : pointerType === 'pen'
+      ? smoothStep(clampUnit((index - (penPlaceholderSampleCount - 1)) / penPlaceholderSampleCount))
+      : 1
+    const speed = index === 0 ? .35 : motion.speeds[index]
+    const hardware = writingPressure(curvedPressure, speed, profile.coupling, false)
+    const pressure = simulationBlend > 0
+      ? hardware + simulationBlend * (writingPressure(curvedPressure, speed, profile.coupling, true) - hardware)
+      : hardware
+    const distanceFromStart = cumulativeDistances[index]
+    const insideBody = distanceFromStart >= startTaper && totalLength - distanceFromStart >= endTaper
+    const outlinePressure = pressure + dotBlend * (dotPressure - pressure)
+    const floorBlend = 1 - smoothStep(clampUnit((rawPressures[index] - .05) / .1))
+    const pressureFloor = minimumBodyPressure * floorBlend
+    return [x, y, insideBody ? Math.max(outlinePressure, pressureFloor) : outlinePressure]
   })
-  if (profile && samples.length === 2) {
+  if (profile && totalLength === 0) {
+    // Coincident samples bypass perfect-freehand's artificial one-point offset.
+    samples = [samples[0], samples[0], samples[0]]
+  } else if (profile && samples.length === 2) {
     // perfect-freehand's two-point interpolation drops pressure and substitutes 0.5.
     const [start, end] = samples
     samples = Array.from({ length: 5 }, (_, index) =>
       start.map((value, column) => value + (end[column] - value) * index / 4))
-  } else if (profile && samples.length >= 3 && smoothing < rulerSmoothingThreshold && !isShortFountainDot) {
-    samples = subdivideWritingSamples(samples, points)
+  } else if (profile && samples.length >= 3 && smoothing < rulerSmoothingThreshold) {
+    let geometryPoints = points
+    if (smoothing > 0) {
+      const macroCorners = detectMacroCorners(points, { minArc: 6, minChord: 4.5, maxSteps: 6, threshold: .55 })
+      const u = clampUnit(smoothing / .75)
+      const polishPasses = Math.round(3 + 4 * Math.pow(u, .6))
+      const polishWeight = .38 + .10 * u
+      let currentSamples = samples.map((sample) => sample.slice())
+      for (let pass = 0; pass < polishPasses; pass++) {
+        const nextSamples = currentSamples.map((sample) => sample.slice())
+        for (let index = 1; index < currentSamples.length - 1; index++) {
+          if (macroCorners[index]) continue
+          const previous = currentSamples[index - 1]
+          const current = currentSamples[index]
+          const next = currentSamples[index + 1]
+          const step = Math.max(
+            Math.hypot(current[0] - previous[0], current[1] - previous[1]),
+            Math.hypot(next[0] - current[0], next[1] - current[1]),
+          )
+          // Fade smoothly on coarse sparse segments while polishing dense 120-240Hz stylus jitter.
+          if (step >= 5.5) continue
+          const density = step <= 3 ? 1 : (5.5 - step) / 2.5
+          const amount = polishWeight * density
+          nextSamples[index][0] = current[0] + (previous[0] + next[0] - 2 * current[0]) * amount / 2
+          nextSamples[index][1] = current[1] + (previous[1] + next[1] - 2 * current[1]) * amount / 2
+        }
+        currentSamples = nextSamples
+      }
+      samples = currentSamples
+      geometryPoints = points.map((point, index) => ({
+        ...point,
+        x: samples[index][0],
+        y: samples[index][1],
+      }))
+    }
+    samples = subdivideWritingSamples(samples, geometryPoints)
   }
-  return getStroke(
-    samples,
-    {
-      size: brush.size * (fountain ? fountainSizeMultiplier : 1) * (totalWidth / points.length),
-      thinning: thinningByBrush[brush.kind],
-      ...(profile ? { streamline: 0, smoothing: .08 } : outlineSmoothing(smoothing)),
-      simulatePressure: !profile && simulate,
-      start: { cap: !highlighter, taper: startTaper, easing: profile ? entryEasing : undefined },
-      end: { cap: !highlighter, taper: endTaper, easing: profile ? exitEasing : undefined },
-      last: true,
-    },
-  )
+  const dotSize = dotBlend > 0 ? Math.max(size, minimumWritingDotDiameter(brush.size) /
+    (1 + thinning * (2 * dotPressure - 1))) : size
+  const outlineSize = size + dotBlend * (dotSize - size)
+  const contactScale = profile && totalLength === 0 ? entryFloor : 1
+  const strokeOptions: StrokeOptions = {
+    size: outlineSize * contactScale,
+    thinning,
+    ...(profile ? writingOutlineSmoothing(smoothing) : outlineSmoothing(smoothing)),
+    simulatePressure: !profile && simulate,
+    start: { cap: !highlighter, taper: startTaper,
+      easing: profile ? (value) => entryFloor + (1 - entryFloor) * entryEasing(value) : undefined },
+    end: { cap: !highlighter, taper: endTaper,
+      easing: profile ? (value) => 1 - (1 - dotBlend) * exitStrength * (1 - exitEasing(value)) : undefined },
+    last: true,
+  }
+  const taperTransition = Math.max(2, 2 * (taperLength - brush.size * 3.5))
+  const shortOutline = profile && totalLength > 0 && (isShortWritingDot
+    ? totalLength < 3
+    : totalLength < taperLength + taperTransition)
+  if (!shortOutline) return getStroke(samples, strokeOptions)
+
+  // Keep the entry samples of short marks. In its normal coordinate space, perfect-freehand
+  // skips a brush width at the start and the last 3 px, which can discard most of a short mark.
+  const scale = 16
+  const [originX, originY] = samples[0]
+  const scaledSamples = samples.map(([x, y, pressure]) => [(x - originX) * scale, (y - originY) * scale, pressure])
+  const strokePoints = getStrokePoints(scaledSamples, { ...strokeOptions, size: 0 })
+  return getStrokeOutlinePoints(strokePoints, {
+    ...strokeOptions,
+    size: strokeOptions.size! * scale,
+    start: { ...strokeOptions.start, taper: startTaper * scale },
+    end: { ...strokeOptions.end, taper: endTaper * scale },
+  }).map(([x, y]) => [x / scale + originX, y / scale + originY])
 }
 
 /** Convert an outline to one closed SVG path using midpoint quadratic curves. */

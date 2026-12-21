@@ -67,6 +67,13 @@ export function isTauriRuntime(): boolean {
   return typeof window !== 'undefined' && Boolean((window as Window & { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__);
 }
 
+export function isTauriDesktopRuntime(): boolean {
+  if (!isTauriRuntime()) return false;
+  const { userAgent, platform, maxTouchPoints } = window.navigator;
+  const iPadDesktopMode = platform === 'MacIntel' && maxTouchPoints > 1;
+  return !iPadDesktopMode && !/Android|iPhone|iPad|iPod/i.test(userAgent);
+}
+
 async function showNativeWindow(window: Pick<import('@tauri-apps/api/webviewWindow').WebviewWindow, 'show' | 'unminimize' | 'setFocus'>) {
   await window.show();
   await window.unminimize();

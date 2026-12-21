@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 import zstandard
 
 from server.app import main, share_bundle, share_rooms
-from server.app.db import Database
+from server.app.db import Database, owner_digest
 from server.tests.test_share_rooms import (
     OWNER, SHARE_SESSION, WORKSPACE, assert_private, create_share, operation, push, room_client, seed_workspace, welcome,
 )
@@ -24,7 +24,7 @@ def _read_identity(client, base, hashes, *, headers=None):
     return b"".join(chunks)
 
 
-def test_snapshot_first_prewarm_can_be_reused_with_a_scoped_tail(room_client):
+def test_snapshot_checkpoint_can_be_reused_with_a_scoped_tail(room_client):
     client, _ = room_client
     seed_workspace(client, workspace_id="private-workspace")
     initial = operation("strokes", "existing")
@@ -32,7 +32,7 @@ def test_snapshot_first_prewarm_can_be_reused_with_a_scoped_tail(room_client):
     token = create_share(client)["token"]
     public = f"/api/share/{token}"
     base = f"{public}/bundle"
-    assert client.get(f"{public}/info?prepareBundle=true").status_code == 200
+    assert client.get(base).status_code == 200
     visible = operation("strokes", "subsequent", timestamp=200)
     hidden = operation("strokes", "private", document_id="private-workspace")
     visible_cursor, through = push(client, visible, hidden)
@@ -288,6 +288,71 @@ def test_gzip_bundle_and_document_version_scope_fast_path(room_client, monkeypat
     assert calls == [{"blobs": False}]
 
 
+def test_compressed_checkpoint_budget_is_separate_from_raw_limit(room_client, monkeypatch):
+    client, _ = room_client
+    push(client, operation("notes", "compressible-budget", value={"text": "same text " * 12000}))
+    created = create_share(client)
+    base = f"/api/share/{created['token']}/bundle"
+
+    monkeypatch.setattr(share_bundle, "SHARE_BUNDLE_CACHE_BYTES", 64 * 1024)
+    monkeypatch.setattr(share_bundle, "SHARE_BUNDLE_MAX_RAW_BYTES", 4 * 1024 * 1024)
+    response = client.get(base)
+    assert response.status_code == 200
+    manifest = response.json()
+    assert manifest["snapshotBytes"] > share_bundle.SHARE_BUNDLE_CACHE_BYTES
+    digest = manifest["snapshotChunks"][0]
+    assert client.get(f"{base}/chunk/{digest}?encoding=identity").status_code == 200
+
+    monkeypatch.setattr(share_bundle, "SHARE_BUNDLE_MAX_RAW_BYTES", 128)
+    assert client.get(base).status_code == 503
+
+    monkeypatch.setattr(share_bundle, "SHARE_BUNDLE_MAX_RAW_BYTES", 4 * 1024 * 1024)
+    monkeypatch.setattr(share_bundle, "SHARE_BUNDLE_CACHE_BYTES", 1)
+    assert client.get(base).status_code == 503
+
+
+def test_cached_gzip_chunk_get_does_not_recompress(room_client, monkeypatch):
+    import gzip
+
+    client, _ = room_client
+    push(client, operation("notes", "gzip-cache", value={"text": "cached " * 1000}))
+    created = create_share(client)
+    base = f"/api/share/{created['token']}/bundle"
+    manifest = client.get(f"{base}?encoding=gzip").json()
+    digest = manifest["snapshotChunks"][0]
+
+    def reject_compression(*args, **kwargs):
+        raise AssertionError("chunk GET recompressed cached gzip data")
+
+    monkeypatch.setattr(share_bundle.gzip, "compress", reject_compression)
+    with client.stream("GET", f"{base}/chunk/{digest}?encoding=gzip") as response:
+        assert response.status_code == 200
+        compressed = b"".join(response.iter_raw())
+    raw = client.get(f"{base}/chunk/{digest}?encoding=identity").content
+    assert gzip.decompress(compressed) == raw
+    assert sha256(raw).hexdigest() == digest
+
+
+def test_postgres_add_columns_only_alters_missing_columns(tmp_path):
+    database = Database(f"sqlite:///{tmp_path / 'ddl.sqlite3'}")
+    database.postgres = True
+    statements = []
+
+    class Result:
+        def fetchall(self):
+            return [{"column_name": "present"}]
+
+    def run(statement, params=()):
+        statements.append((statement, params))
+        return Result()
+
+    database._add_columns(run, "example", {"present": "TEXT", "missing": "BIGINT"})
+    assert [statement for statement, _ in statements if statement.startswith("ALTER TABLE")] == [
+        "ALTER TABLE example ADD COLUMN IF NOT EXISTS missing BIGINT",
+    ]
+    assert "information_schema.columns" in statements[0][0]
+
+
 def test_share_encoding_negotiation(monkeypatch):
     negotiate = share_bundle.negotiate_share_encoding
     assert negotiate("identity", "gzip") == "gzip"
@@ -314,6 +379,9 @@ def test_share_persisted_snapshot_delta_matches_full_fold(room_client, monkeypat
     assert client.get(url).status_code == 200
     snapshots = db.list_workspace_snapshots("owner", WORKSPACE)
     assert snapshots[0]["kind"] == "bundle"
+    with db.transaction() as run:
+        persisted_cursor = db._latest_workspace_bundle(run, "owner", WORKSPACE)["head_cursor"]
+    assert snapshots[0]["id"] == f"bundle-{owner_digest(WORKSPACE)}-{persisted_cursor}"
     # Exercise the persisted fast path through a new Database instance.
     restarted = Database(db.url)
     changes = [

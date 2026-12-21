@@ -135,6 +135,50 @@ describe('Wave 4B transfer UI', () => {
     expect(retry).toHaveBeenCalledOnce();
   });
 
+  it('offers only local retention for a terminal size error without replacing healthy sync feedback', async () => {
+    const retry = vi.fn();
+    const makeLocalOnly = vi.fn(() => useTransferStore.getState().removeTransfer('oversized'));
+    const name = `${'long-video-name'.repeat(30)}.mp4`;
+    setTransfers(transfer('oversized', {
+      name, status: 'error', terminal: true, errorCode: 'FILE_TOO_LARGE',
+      error: '超过单文件 500 MB 上限', retry, makeLocalOnly,
+    }), transfer('finished', { status: 'done' }));
+    useInkStore.setState({ workspaceSettings: { ...useInkStore.getState().workspaceSettings, syncEnabled: true } });
+    await render(<TransferStatusPill syncStatus="云端已最新" />);
+    await act(() => pill().click());
+
+    const popover = queue()!;
+    const row = popover.querySelector<HTMLElement>('[data-transfer-row-status="error"]')!;
+    const heading = row.querySelector('.transfer-queue-row-heading');
+    expect(heading?.querySelector('.transfer-queue-filename')?.getAttribute('title')).toBe(name);
+    expect(heading?.querySelector('.transfer-queue-channel')?.textContent).toBe('云端加速');
+    const error = row.querySelector<HTMLElement>('[data-transfer-error-code="FILE_TOO_LARGE"]')!;
+    expect(error.querySelector('.transfer-queue-error-message')?.textContent).toBe('超过单文件 500 MB 上限');
+    expect(popover.querySelector('.transfer-queue-details')?.textContent).toContain('云端已最新');
+    expect([...row.querySelectorAll('button')].map((action) => action.textContent)).toEqual(['改为仅本地']);
+    await act(() => button('改为仅本地', row).click());
+    expect(makeLocalOnly).toHaveBeenCalledOnce();
+    expect(retry).not.toHaveBeenCalled();
+    expect(popover.querySelector('[data-transfer-row-status="error"]')).toBeNull();
+    expect(popover.querySelector('[data-transfer-row-status="done"]')).toBeTruthy();
+  });
+
+  it('offers explicit retry alongside local retention for a terminal quota error', async () => {
+    const retry = vi.fn();
+    const makeLocalOnly = vi.fn();
+    setTransfers(transfer('quota', {
+      status: 'error', terminal: true, errorCode: 'QUOTA_EXCEEDED', error: '云空间已满', retry, makeLocalOnly,
+    }));
+    await render(<TransferStatusPill />);
+    await act(() => pill().click());
+    const error = queue()!.querySelector<HTMLElement>('[data-transfer-error-code="QUOTA_EXCEEDED"]')!;
+    expect(error.textContent).toContain('云空间已满');
+    expect(button('改为仅本地', error).disabled).toBe(false);
+    await act(() => button('重试', error).click());
+    expect(retry).toHaveBeenCalledOnce();
+    expect(makeLocalOnly).not.toHaveBeenCalled();
+  });
+
   it('shows a receipt for 2.5 seconds, then returns to the idle cloud indicator', async () => {
     vi.useFakeTimers();
     useInkStore.setState({ workspaceSettings: { ...useInkStore.getState().workspaceSettings, syncEnabled: true } });
@@ -296,7 +340,7 @@ describe('Wave 4B transfer UI', () => {
   it('persists the desktop tray switch', async () => {
     const setMinimizeToTray = vi.spyOn(runtimeAdapter, 'setMinimizeToTray');
     await render(<SettingsModal onClose={noop} />);
-    await act(() => button('同步与快照').click());
+    await act(() => button('云同步与服务器').click());
     expect(mount.textContent).not.toContain('在线同账号设备');
 
     const labeledSwitch = (name: string) => [...mount.querySelectorAll<HTMLInputElement>('input[role="switch"]')]

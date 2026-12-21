@@ -1,22 +1,75 @@
 import { md5 } from '@noble/hashes/legacy.js';
 import { inkDb } from '../db/inkDb';
-import { useTransferStore } from '../store/transferStore';
+import { formatTransferBytes, useTransferStore, type TransferErrorCode } from '../store/transferStore';
 import { getAbortReason } from './requestTimeout';
-import { createSyncClient, isMissingSyncEndpoint, SyncHttpError, type BlobUploadSession, type SyncConfig } from './syncClient';
-import { CHUNKED_UPLOAD_THRESHOLD, UPLOAD_CHUNK_SIZE } from './transferConstants';
+import { createSyncClient, isCloudQuotaError, isMissingSyncEndpoint, SyncHttpError, type BlobUploadSession, type SyncConfig } from './syncClient';
+import { isBlobUploadBlocked, type BlobUploadOwner } from './workspaceBlobReferences';
+import { CHUNKED_UPLOAD_THRESHOLD, MAX_CLOUD_BLOB_BYTES, UPLOAD_CHUNK_SIZE } from './transferConstants';
 
-export interface SmartUploadOptions {
+export interface SmartUploadOptions extends BlobUploadOwner {
   sha256: string;
   blob: Blob;
   name?: string;
-  documentId?: string;
-  workspaceId?: string;
   onProgress?: (loaded: number, total: number) => void;
   signal?: AbortSignal;
 }
 
-type UploadMetadata = Pick<SmartUploadOptions, 'sha256' | 'name' | 'documentId' | 'workspaceId'>;
-type UploadResult = { deduplicated: boolean; chunked: boolean };
+type UploadMetadata = BlobUploadOwner & Pick<SmartUploadOptions, 'sha256' | 'name'>;
+type UploadResult = { deduplicated: boolean; chunked: boolean; skipped?: boolean };
+const skipped: UploadResult = { deduplicated: false, chunked: false, skipped: true };
+const terminallyRejected: UploadResult = { deduplicated: false, chunked: false };
+
+interface TerminalUploadFailure { code: TransferErrorCode; message: string }
+
+function terminalUploadFailure(error: unknown): TerminalUploadFailure | undefined {
+  if (!(error instanceof SyncHttpError)) return;
+  if (error.status === 422) return { code: 'INVALID_BLOB', message: '文件格式或大小校验失败' };
+  if (error.status !== 413) return;
+  if (isCloudQuotaError(error) && error.code === 'QUOTA_EXCEEDED') {
+    return { code: error.code, message: '云空间已满' };
+  }
+  const limit = isCloudQuotaError(error) ? error.max_file_bytes : undefined;
+  return { code: 'FILE_TOO_LARGE', message: `超过单文件 ${formatTransferBytes(limit ?? MAX_CLOUD_BLOB_BYTES)} 上限` };
+}
+
+export function isTerminalBlobUploadError(error: unknown): boolean {
+  return terminalUploadFailure(error) !== undefined;
+}
+
+function failureKey(config: SyncConfig, owner: UploadMetadata): string | undefined {
+  if (typeof indexedDB === 'undefined' || !(owner.workspaceId || owner.documentId)) return;
+  return 'blob-upload-failure:' + JSON.stringify([config.serverUrl.replace(/\/+$/, ''), config.accountId ?? '',
+    owner.workspaceId ?? '', owner.documentId ?? '', owner.resourceId ?? '', owner.sha256]);
+}
+
+const activeAttempts = new Map<AbortController, UploadMetadata>();
+
+export function cancelBlobUploadsForDocuments(ids: ReadonlySet<string>): void {
+  const matches = ({ workspaceId, documentId }: BlobUploadOwner) =>
+    !!(workspaceId && ids.has(workspaceId) || documentId && ids.has(documentId));
+  for (const [controller, owner] of activeAttempts) if (matches(owner)) controller.abort();
+  const transfers = useTransferStore.getState();
+  for (const item of Object.values(transfers.items)) {
+    if (matches(item) && (item.direction === 'upload' || item.status !== 'done')) transfers.removeTransfer(item.id);
+  }
+}
+
+function scheduleUpload(config: SyncConfig, owner: UploadMetadata, load: () => Blob | Promise<Blob>, id: string,
+  options?: SmartUploadOptions, retry = false): Promise<UploadResult> {
+  const controller = new AbortController();
+  activeAttempts.set(controller, owner);
+  const signal = options?.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal;
+  return serializeUpload(owner.sha256, async () => {
+    if (controller.signal.aborted || await isBlobUploadBlocked(owner) || controller.signal.aborted) return skipped;
+    try {
+      const blob = await load();
+      return await upload(config, { ...owner, blob, signal, onProgress: options?.onProgress }, id, controller.signal, retry);
+    } catch (error) {
+      if (controller.signal.aborted) return skipped;
+      throw error;
+    }
+  }).finally(() => activeAttempts.delete(controller));
+}
 
 const MULTIPART_THRESHOLD = 16 * 1024 * 1024;
 
@@ -25,19 +78,26 @@ async function contentMd5(blob: Blob) {
   return btoa(String.fromCharCode(...digest));
 }
 
+function requiresSignedContentMd5(requiredHeaders?: Record<string, string>): boolean {
+  return !!requiredHeaders && Object.keys(requiredHeaders).some((key) => key.toLowerCase() === 'content-md5');
+}
+
 async function uploadDirect(client: ReturnType<typeof createSyncClient>, { sha256, blob, signal }: SmartUploadOptions,
   report: (loaded: number) => void): Promise<UploadResult | null> {
   const checksum = blob.size <= MULTIPART_THRESHOLD ? await contentMd5(blob) : undefined;
   const plan = await client.presignBlobUpload(sha256, {
     size: blob.size, content_type: blob.type || 'application/octet-stream',
-    content_md5: checksum, multipart_threshold: MULTIPART_THRESHOLD,
+    content_md5: checksum, multipart_threshold: MULTIPART_THRESHOLD, supports_unsigned_multipart: true,
   }, signal);
   if (plan.already_exists) return { deduplicated: true, chunked: false };
   if (!plan.direct) return null;
 
   const commit = { size: blob.size, session_id: plan.session_id };
   if (plan.mode === 'single') {
-    await client.putSignedBlob(plan, blob, checksum ?? await contentMd5(blob), signal);
+    const singleMd5 = requiresSignedContentMd5(plan.required_headers)
+      ? (checksum ?? await contentMd5(blob))
+      : undefined;
+    await client.putSignedBlob(plan, blob, singleMd5, signal);
     report(blob.size);
     await client.commitBlob(sha256, commit, signal);
     return { deduplicated: false, chunked: false };
@@ -51,7 +111,8 @@ async function uploadDirect(client: ReturnType<typeof createSyncClient>, { sha25
     if (part.part_number !== parts.length + 1) return null;
     const offset = parts.length * plan.part_size;
     const bytes = blob.slice(offset, offset + plan.part_size);
-    const response = await client.putSignedBlob(part, bytes, await contentMd5(bytes), signal);
+    const partMd5 = requiresSignedContentMd5(part.required_headers) ? await contentMd5(bytes) : undefined;
+    const response = await client.putSignedBlob(part, bytes, partMd5, signal);
     const etag = response.headers.get('ETag');
     if (!etag) return null;
     parts.push({ part_number: part.part_number, etag });
@@ -73,33 +134,58 @@ function serializeUpload(sha256: string, run: () => Promise<UploadResult>): Prom
 }
 
 export function uploadBlobSmart(config: SyncConfig, options: SmartUploadOptions) {
-  return serializeUpload(options.sha256, () => upload(config, options, crypto.randomUUID()));
+  return scheduleUpload(config, options, () => options.blob, crypto.randomUUID(), options);
 }
 
 function retryUpload(config: SyncConfig, metadata: UploadMetadata, id: string) {
   return async function retry() {
-    await serializeUpload(metadata.sha256, async () => {
-      let source;
+    await scheduleUpload(config, metadata, async () => {
       try {
-        source = await inkDb.blobs.get(metadata.sha256);
+        const source = await inkDb.blobs.get(metadata.sha256);
         if (!source) throw new Error('本地未找到该文献缓存，请重新导入');
+        return source.blob;
       } catch (error) {
-        useTransferStore.getState().failTransfer(id, error instanceof Error ? error.message : String(error), retry);
+        const transfers = useTransferStore.getState();
+        const item = transfers.items[id];
+        transfers.failTransfer(id, error instanceof Error ? error.message : String(error), retry, {
+          terminal: item?.terminal, errorCode: item?.errorCode, makeLocalOnly: item?.makeLocalOnly,
+        });
         throw error;
       }
-      return upload(config, { ...metadata, blob: source.blob }, id);
-    });
+    }, id, undefined, true);
   };
 }
 
-async function upload(config: SyncConfig, options: SmartUploadOptions, requestedId: string): Promise<UploadResult> {
-  const { sha256, blob, documentId, workspaceId, onProgress, signal } = options;
+async function upload(config: SyncConfig, options: SmartUploadOptions, requestedId: string,
+  cancelled: AbortSignal, retry: boolean): Promise<UploadResult> {
+  const { sha256, blob, documentId, workspaceId, resourceId, name, onProgress, signal } = options;
+  const owner = { sha256, documentId, workspaceId, resourceId, name };
+  const key = failureKey(config, owner);
+  const cached = key ? (await inkDb.kv.get(key))?.value as TerminalUploadFailure | undefined : undefined;
+  if (cancelled.aborted || await isBlobUploadBlocked(owner) || cancelled.aborted) return skipped;
   const transfers = useTransferStore.getState();
+  if (!retry && cached && Object.values(transfers.items).some((item) => item.terminal && item.sha256 === sha256 &&
+      item.workspaceId === workspaceId && item.documentId === documentId && item.resourceId === resourceId)) return terminallyRejected;
   const shouldChunk = blob.size > CHUNKED_UPLOAD_THRESHOLD;
-  const id = transfers.startTransfer({ id: requestedId, sha256, documentId, workspaceId, name: options.name ?? '',
+  const id = transfers.startTransfer({ id: requestedId, ...owner, name: name ?? '',
     direction: 'upload', channel: shouldChunk ? 'edge' : 'direct', loadedBytes: 0, totalBytes: blob.size });
+  const reportTerminal = ({ code, message }: TerminalUploadFailure) => {
+    const makeLocalOnly = workspaceId || documentId ? async () => {
+      const { keepWorkspaceBlobLocal } = await import('../store/library');
+      await keepWorkspaceBlobLocal(owner);
+      if (key) await inkDb.kv.delete(key);
+      transfers.removeTransfer(id);
+    } : undefined;
+    transfers.failTransfer(id, message, code === 'QUOTA_EXCEEDED' ? retryUpload(config, owner, id) : undefined,
+      { errorCode: code, terminal: true, makeLocalOnly });
+  };
+  if (!retry && cached) {
+    reportTerminal(cached);
+    return terminallyRejected;
+  }
 
   const report = (loadedBytes: number) => {
+    if (cancelled.aborted) return;
     transfers.updateTransferProgress(id, { loadedBytes });
     onProgress?.(loadedBytes, blob.size);
   };
@@ -109,9 +195,14 @@ async function upload(config: SyncConfig, options: SmartUploadOptions, requested
     return { deduplicated, chunked };
   };
 
+  const locks = globalThis.navigator?.locks;
   const run = async () => {
+    if (locks && await isBlobUploadBlocked(owner)) {
+      transfers.removeTransfer(id);
+      return skipped;
+    }
     if (signal?.aborted) throw getAbortReason(signal, '上传已取消');
-    const client = createSyncClient(config);
+    const client = createSyncClient(config, { notifyQuota: false });
     if ((await client.headBlob(sha256, signal)).exists) return finish(true, false);
 
     try {
@@ -166,12 +257,17 @@ async function upload(config: SyncConfig, options: SmartUploadOptions, requested
   };
 
   try {
-    const locks = globalThis.navigator?.locks;
-    return await (locks ? locks.request(`inkos-blob-upload:${sha256}`, { signal }, run) : run());
+    const result = await (locks ? locks.request(`inkos-blob-upload:${sha256}`, { signal }, run) : run());
+    if (retry && key) await inkDb.kv.delete(key);
+    return result;
   } catch (error) {
+    if (cancelled.aborted) return skipped;
     const failure = signal?.aborted ? getAbortReason(signal, '上传已取消') : error;
-    transfers.failTransfer(id, failure instanceof Error ? failure.message : String(failure),
-      retryUpload(config, { sha256, name: options.name, documentId, workspaceId }, id));
+    const terminal = terminalUploadFailure(failure);
+    if (terminal) {
+      if (key) await inkDb.kv.put({ key, value: terminal });
+      if (!cancelled.aborted) reportTerminal(terminal);
+    } else transfers.failTransfer(id, failure instanceof Error ? failure.message : String(failure), retryUpload(config, owner, id));
     throw failure;
   }
 }

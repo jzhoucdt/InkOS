@@ -13,17 +13,17 @@ from .queue import ComputeJobQueue
 
 def register_compute_routes(
     app: FastAPI, queue: ComputeJobQueue, resolve_ocr_owner: Callable,
-    owner: Callable, require_ocr_secret: Callable,
+    owner: Callable, require_ocr_secret: Callable, *, authorize_ocr_submission: Callable,
 ) -> None:
-    def principal(request: Request, account: Annotated[str, Depends(resolve_ocr_owner)]) -> str:
+    def principal(request: Request, account: str) -> str:
         if getattr(request.state, "share_authenticated", False):
             token = request.headers[SHARE_TOKEN_HEADER]
             return "share:" + sha256(token.encode()).hexdigest()
         return "owner:" + account
 
     @app.post("/api/compute/ocr", status_code=202, response_model=JobReceipt)
-    async def ocr(body: OCRRequest, identity: Annotated[str, Depends(principal)]):
-        return queue.enqueue(body, owner=identity)
+    async def ocr(body: OCRRequest, request: Request, account: Annotated[str, Depends(authorize_ocr_submission)]):
+        return queue.enqueue(body, owner=principal(request, account))
 
     @app.post(
         "/api/compute/asr", status_code=202, response_model=JobReceipt,
@@ -33,8 +33,8 @@ def register_compute_routes(
         return queue.enqueue(body, owner="owner:" + account)
 
     @app.get("/api/compute/jobs/{jobId}", response_model=ComputeJob)
-    async def job_status(jobId: str, identity: Annotated[str, Depends(principal)]):
-        job = queue.get_job(jobId, owner=identity)
+    async def job_status(jobId: str, request: Request, account: Annotated[str, Depends(resolve_ocr_owner)]):
+        job = queue.get_job(jobId, owner=principal(request, account))
         if job is None:
             raise HTTPException(404, "Compute job not found")
         return job

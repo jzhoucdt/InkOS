@@ -1,7 +1,7 @@
 """Persistence for the InkOS sync API, with SQLite and PostgreSQL adapters."""
 
-from collections import Counter
-from contextlib import ExitStack, closing, contextmanager
+from collections import Counter, defaultdict
+from contextlib import ExitStack, closing, contextmanager, nullcontext
 import gzip
 import hashlib
 import json
@@ -12,7 +12,7 @@ from queue import SimpleQueue
 from shutil import copyfileobj, rmtree
 import sqlite3
 from tempfile import TemporaryFile, gettempdir
-from threading import Lock, RLock, Thread
+from threading import Lock, RLock, Thread, local
 import time
 from typing import Any
 from urllib.parse import quote
@@ -20,9 +20,18 @@ from uuid import uuid4
 import zlib
 
 from .acl_db import AclDatabaseMixin
+from .cloud_storage_db import (
+    WORKSPACE_COLLECTIONS,
+    CloudStorageDatabaseMixin,
+    blob_references,
+    may_reference_blob,
+)
+from .collab_storage import CollaborationDatabaseMixin
+from .collab_canvas import CanvasPrivacy, canvas_privacy
 from .config import DEFAULT_DB_POOL_SIZE, positive_int_env
 from .room_strokes import is_room_stroke_retry
-from .snapshot_json import CHUNK_SIZE, copy_span, json_members, write_response
+from .stroke_codec import compact_stroke_value
+from .snapshot_json import CHUNK_SIZE, SnapshotPayload, copy_span, json_members, write_response
 from .snapshot_store import (
     AUTO_SNAPSHOT_MAX_COUNT,
     SnapshotChanges,
@@ -50,6 +59,13 @@ class OperationConflictError(ValueError):
         self.collection = operation["collection"]
         self.action = operation["action"]
         super().__init__("Operation ID already has a different payload")
+
+
+class SeatLimitError(Exception):
+    def __init__(self, seat_limit: int, active_seats: int):
+        self.seat_limit = seat_limit
+        self.active_seats = active_seats
+        super().__init__("Seat limit reached")
 SHARE_ANNOTATIONS = ("strokes", "notes", "clips", "images", "docRefs", "pageFrames", "spatialLinks")
 MAX_SYNC_RESPONSE_BYTES = 2_000_000
 WORKSPACE_CHECKPOINT_INTERVAL = 200
@@ -59,7 +75,7 @@ logger = logging.getLogger(__name__)
 _SYNC_READ_BATCH_SIZE = 16
 _SNAPSHOT_METADATA = (
     "doc_id, id, created_at, kind, label, storage_path, byte_size, summary, head_cursor, "
-    "ops_namespace, storage_backend, storage_key, checksum_sha256"
+    "ops_namespace, storage_backend, storage_key, checksum_sha256, canvas_private"
 )
 _BUNDLE_LOOKUP = (
     "FROM snapshots WHERE owner = ? AND doc_id = ? AND kind = 'bundle' "
@@ -86,7 +102,8 @@ class SnapshotConflict(ValueError):
 
 
 _PRIVATE_FIELDS = {
-    "previous_value", "previousValue", "author_user_id", "authorUserId", "via", "batch_id", "base_version",
+    "previous_value", "previousValue", "author_user_id", "authorUserId", "authorName", "privateOwnerUserId",
+    "via", "batch_id", "base_version",
     "ops_namespace", "opsNamespace", "namespace_id", "namespaceId", "acl", "acl_node_id", "aclNodeId",
     "acl_entries", "aclEntries", "effectiveRole", "effective_role", "principal_id", "principal_kind",
     "granted_by", "granted_at", "expires_at", "revoked_at", "permanentLink", "permanentUrl",
@@ -101,23 +118,31 @@ _PRIVATE_DOCUMENT_FIELDS = _PRIVATE_FIELDS | {
 def wire_operation(op, *, from_log=False):
     """Remove server fields even from imported operations or untrusted extra fields."""
     clean = {key: value for key, value in op.items() if key not in _PRIVATE_FIELDS and key != "cursor"}
-    # Only the service can assign authorship. Older, unbatched operations keep
-    # their original wire shape, including D34 document round trips.
-    if from_log and clean.get("batchId"):
-        for key in ("authorUserId", "via"):
+    if from_log:
+        for key in ("authorUserId", "authorName", "privateOwnerUserId"):
             if key in op:
                 clean[key] = op[key]
+        if clean.get("batchId") and "via" in op:
+            clean["via"] = op["via"]
     if clean.get("collection") == "documents" and isinstance(clean.get("value"), dict):
         clean["value"] = {k: v for k, v in clean["value"].items() if k not in _PRIVATE_DOCUMENT_FIELDS}
+    elif not from_log and clean.get("collection") in SHARE_ANNOTATIONS and isinstance(clean.get("value"), dict):
+        clean["value"] = {k: v for k, v in clean["value"].items()
+                          if k not in {"authorUserId", "authorName", "privateOwnerUserId"}}
     return clean
 
 
-class Database(AclDatabaseMixin):
+class Database(AclDatabaseMixin, CloudStorageDatabaseMixin, CollaborationDatabaseMixin):
     def __init__(self, url=None, *, snapshot_dir: Path | str | None = None):
         default_path = Path(__file__).resolve().parents[1] / ".data" / "inkos.sqlite3"
-        self.url = url or os.environ.get("DATABASE_URL") or f"sqlite:///{default_path}"
+        configured_path = os.environ.get("INKOS_DB_PATH", "").strip()
+        configured_url = os.environ.get("DATABASE_URL")
+        self.url = url or configured_url or (f"sqlite:///{configured_path}" if configured_path else f"sqlite:///{default_path}")
         self.postgres = self.url.startswith(("postgresql://", "postgres://"))
         self._documents_lock = RLock()
+        self._memory_lock = RLock()
+        self._blob_transaction = local()
+        self.blob_dir = None
         self._documents_versions = {}
         self._bundle_lock = Lock()
         self._bundle_jobs = SimpleQueue()
@@ -160,6 +185,19 @@ class Database(AclDatabaseMixin):
 
     @contextmanager
     def transaction(self, *, write=False, before_rollback=None, consistent_read=False, serializable=False):
+        current = getattr(self._blob_transaction, "run", None)
+        if current is not None:
+            yield current
+            return
+        # SQLite shared-cache memory databases return SQLITE_LOCKED immediately
+        # on reader/writer contention. File databases already use WAL and timeout.
+        with self._memory_lock if self.memory else nullcontext():
+            with self._transaction(write=write, before_rollback=before_rollback, consistent_read=consistent_read,
+                                   serializable=serializable) as run:
+                yield run
+
+    @contextmanager
+    def _transaction(self, *, write, before_rollback, consistent_read, serializable):
         pool = self._pool
         connection = pool.getconn() if pool is not None else self._connect()
         try:
@@ -186,6 +224,7 @@ class Database(AclDatabaseMixin):
                     return cursor
                 return connection.execute(sql, params)
 
+            run.supports_streaming = self.postgres
             yield run
             connection.commit()
         except BaseException:
@@ -272,6 +311,16 @@ class Database(AclDatabaseMixin):
             run("CREATE INDEX IF NOT EXISTS operations_owner_cursor ON operations(owner, cursor)")
             run("CREATE INDEX IF NOT EXISTS sessions_account_expiry ON sessions(account_id, expires_at)")
             run("CREATE INDEX IF NOT EXISTS metadata_owner_id ON metadata(owner, id)")
+            run("""CREATE TABLE IF NOT EXISTS external_drive_connections (
+                id TEXT PRIMARY KEY, owner TEXT NOT NULL,
+                provider TEXT NOT NULL CHECK (provider IN ('baidu', 'webdav')),
+                label TEXT NOT NULL, base_url TEXT, username TEXT, secret_ciphertext TEXT NOT NULL,
+                account_info_json TEXT, expires_at BIGINT, created_at BIGINT NOT NULL, updated_at BIGINT NOT NULL
+            )""")
+            run("CREATE INDEX IF NOT EXISTS external_drive_connections_owner_provider "
+                "ON external_drive_connections(owner, provider)")
+            run("CREATE UNIQUE INDEX IF NOT EXISTS external_drive_connections_baidu_owner "
+                "ON external_drive_connections(owner) WHERE provider = 'baidu'")
             if self.postgres:
                 run("""CREATE INDEX IF NOT EXISTS metadata_documents_parent_workspace
                        ON metadata(owner, kind, ((payload::jsonb)->>'parentWorkspaceId'))
@@ -298,6 +347,7 @@ class Database(AclDatabaseMixin):
             """)
             self._migrate_security(run)
             self._migrate_media(run)
+            self._backfill_cloud_workspace_metadata(run)
             self._backfill_tool_presets_metadata(run)
             self._backfill_deleted_document_parents(run)
             run("""
@@ -311,7 +361,7 @@ class Database(AclDatabaseMixin):
                 )
             """)
             if self.postgres:
-                run("ALTER TABLE workspace_shares ADD COLUMN IF NOT EXISTS expires_in_hours DOUBLE PRECISION")
+                self._add_columns(run, "workspace_shares", {"expires_in_hours": "DOUBLE PRECISION"})
             elif not any(row["name"] == "expires_in_hours" for row in run("PRAGMA table_info(workspace_shares)")):
                 run("ALTER TABLE workspace_shares ADD COLUMN expires_in_hours DOUBLE PRECISION")
             run("""CREATE INDEX IF NOT EXISTS workspace_shares_owner_workspace_created
@@ -320,6 +370,7 @@ class Database(AclDatabaseMixin):
                    ON workspace_shares(owner, created_at DESC, id DESC)""")
             run("""CREATE UNIQUE INDEX IF NOT EXISTS workspace_shares_unrevoked_workspace
                    ON workspace_shares(owner, workspace_id) WHERE revoked_at IS NULL""")
+            self._migrate_collaboration(run)
             run("""
                 CREATE TABLE IF NOT EXISTS snapshots (
                     owner TEXT NOT NULL, doc_id TEXT NOT NULL, id TEXT NOT NULL,
@@ -336,6 +387,74 @@ class Database(AclDatabaseMixin):
                     payload TEXT NOT NULL, PRIMARY KEY (owner, doc_id, id)
                 )
             """)
+
+    def external_drive_list(self, owner, provider=None):
+        query = "SELECT * FROM external_drive_connections WHERE owner = ?"
+        params = [owner]
+        if provider is not None:
+            query += " AND provider = ?"
+            params.append(provider)
+        query += " ORDER BY created_at, id"
+        with self.transaction() as run:
+            return [dict(row) for row in run(query, params).fetchall()]
+
+    def external_drive_get(self, owner, connection_id):
+        with self.transaction() as run:
+            row = run("SELECT * FROM external_drive_connections WHERE owner = ? AND id = ?",
+                      (owner, connection_id)).fetchone()
+            return dict(row) if row else None
+
+    def external_drive_create(self, owner, provider, label, *, base_url=None, username=None,
+                              secret_ciphertext, account_info_json=None, expires_at=None, now):
+        connection_id = str(uuid4())
+        with self.transaction(write=True) as run:
+            run("""INSERT INTO external_drive_connections
+                (id, owner, provider, label, base_url, username, secret_ciphertext,
+                 account_info_json, expires_at, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (connection_id, owner, provider, label, base_url, username, secret_ciphertext,
+                 account_info_json, expires_at, now, now))
+        return self.external_drive_get(owner, connection_id)
+
+    def external_drive_update(self, owner, connection_id, fields):
+        allowed = {"label", "base_url", "username", "secret_ciphertext", "account_info_json", "expires_at"}
+        updates = {name: value for name, value in fields.items() if name in allowed}
+        if not updates:
+            return self.external_drive_get(owner, connection_id)
+        updates["updated_at"] = int(time.time())
+        assignments = ", ".join(f"{name} = ?" for name in updates)
+        with self.transaction(write=True) as run:
+            run(f"UPDATE external_drive_connections SET {assignments} WHERE owner = ? AND id = ?",
+                (*updates.values(), owner, connection_id))
+        return self.external_drive_get(owner, connection_id)
+
+    def external_drive_delete(self, owner, connection_id):
+        with self.transaction(write=True) as run:
+            cursor = run("DELETE FROM external_drive_connections WHERE owner = ? AND id = ?",
+                         (owner, connection_id))
+            return cursor.rowcount > 0
+
+    def external_drive_upsert_baidu(self, owner, label, *, secret_ciphertext,
+                                    account_info_json=None, expires_at=None, now):
+        connection_id = str(uuid4())
+        with self.transaction(write=True) as run:
+            row = run("""INSERT INTO external_drive_connections
+                (id, owner, provider, label, secret_ciphertext, account_info_json, expires_at, created_at, updated_at)
+                VALUES (?, ?, 'baidu', ?, ?, ?, ?, ?, ?)
+                ON CONFLICT (owner) WHERE provider = 'baidu' DO UPDATE SET
+                    label = excluded.label,
+                    secret_ciphertext = excluded.secret_ciphertext,
+                    account_info_json = excluded.account_info_json,
+                    expires_at = excluded.expires_at,
+                    updated_at = excluded.updated_at
+                RETURNING id""",
+                (connection_id, owner, label, secret_ciphertext, account_info_json, expires_at, now, now)).fetchone()
+        return self.external_drive_get(owner, row["id"])
+
+    def external_drive_delete_baidu(self, owner):
+        with self.transaction(write=True) as run:
+            cursor = run("DELETE FROM external_drive_connections WHERE owner = ? AND provider = 'baidu'", (owner,))
+            return cursor.rowcount
 
     def _backfill_tool_presets_metadata(self, run):
         migration = "backfill_tool_presets_metadata_v1"
@@ -359,8 +478,15 @@ class Database(AclDatabaseMixin):
 
     def _add_columns(self, run, table, columns):
         if self.postgres:
+            existing = {
+                row["column_name"] for row in run(
+                    "SELECT column_name FROM information_schema.columns "
+                    "WHERE table_schema = current_schema() AND table_name = ?", (table,),
+                ).fetchall()
+            }
             for name, definition in columns.items():
-                run(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {name} {definition}")
+                if name not in existing:
+                    run(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {name} {definition}")
         else:
             existing = {row["name"] for row in run(f"PRAGMA table_info({table})")}
             for name, definition in columns.items():
@@ -369,7 +495,7 @@ class Database(AclDatabaseMixin):
 
     def _migrate_security(self, run):
         self._add_columns(run, "operations", {
-            "author_user_id": "TEXT", "via": "TEXT", "batch_id": "TEXT", "base_version": "BIGINT",
+            "author_user_id": "TEXT", "author_name": "TEXT", "via": "TEXT", "batch_id": "TEXT", "base_version": "BIGINT",
             "previous_value": "TEXT", "ops_namespace": "TEXT DEFAULT 'personal'", "namespace_id": "TEXT",
         })
         run("CREATE INDEX IF NOT EXISTS operations_namespace ON operations(ops_namespace, namespace_id, cursor)")
@@ -379,6 +505,9 @@ class Database(AclDatabaseMixin):
             latest_cursor BIGINT NOT NULL, winner_cursor BIGINT NOT NULL, timestamp BIGINT NOT NULL, op_id TEXT NOT NULL,
             PRIMARY KEY(namespace, namespace_id, collection, entity_id)
         )""")
+        self._add_columns(run, "entity_heads", {
+            "meta_cursor": "BIGINT", "meta_timestamp": "BIGINT", "meta_payload": "TEXT",
+        })
         migration = "entity_heads_v1"
         if not run("SELECT 1 FROM schema_migrations WHERE name = ?", (migration,)).fetchone():
             with closing(run("""SELECT cursor, owner, ops_namespace, namespace_id, payload
@@ -469,12 +598,14 @@ class Database(AclDatabaseMixin):
         self._add_columns(run, "blobs", {
             "size": "BIGINT", "created_at": "BIGINT NOT NULL DEFAULT 0",
             "storage_backend": "TEXT NOT NULL DEFAULT 'local'", "storage_key": "TEXT",
+            "unreferenced_since": "BIGINT",
         })
         run("""CREATE TABLE IF NOT EXISTS blob_owners (
                    owner TEXT NOT NULL, sha256 TEXT NOT NULL, created_at BIGINT NOT NULL DEFAULT 0,
                    PRIMARY KEY (owner, sha256)
                )""")
         self._add_columns(run, "blob_owners", {"created_at": "BIGINT NOT NULL DEFAULT 0"})
+        self._migrate_cloud_storage(run)
         run("""CREATE TABLE IF NOT EXISTS blob_uploads (
                    session_id TEXT PRIMARY KEY, owner TEXT NOT NULL, sha256 TEXT NOT NULL,
                    size BIGINT NOT NULL, storage_backend TEXT NOT NULL, storage_key TEXT NOT NULL,
@@ -482,6 +613,7 @@ class Database(AclDatabaseMixin):
                )""")
         run("CREATE INDEX IF NOT EXISTS blob_uploads_owner ON blob_uploads(owner, sha256, expires_at)")
         run("CREATE INDEX IF NOT EXISTS blob_uploads_expiry ON blob_uploads(expires_at)")
+        run("CREATE INDEX IF NOT EXISTS blob_uploads_sha256_expiry ON blob_uploads(sha256, expires_at)")
         run("""CREATE TABLE IF NOT EXISTS snapshot_triggers (
                    doc_id TEXT NOT NULL, ops_namespace TEXT NOT NULL DEFAULT 'personal',
                    ops_since_snapshot BIGINT NOT NULL DEFAULT 0, last_safe_cursor BIGINT NOT NULL DEFAULT 0,
@@ -521,6 +653,8 @@ class Database(AclDatabaseMixin):
             "storage_backend": "TEXT NOT NULL DEFAULT 'local'",
             "storage_key": "TEXT",
             "checksum_sha256": "TEXT",
+            "blob_refs_json": "TEXT",
+            "canvas_private": "INTEGER",
         }
         self._add_columns(run, "snapshots", columns)
         run("""CREATE INDEX IF NOT EXISTS snapshots_gc ON snapshots(tombstone_at)
@@ -553,13 +687,45 @@ class Database(AclDatabaseMixin):
         if self._temporary_snapshot_dir is not None:
             rmtree(self._temporary_snapshot_dir, ignore_errors=True)
 
+    @staticmethod
+    def _seat_limit() -> int | None:
+        for name in ("MAX_SEATS", "SEAT_LIMIT", "INKOS_MAX_SEATS"):
+            value = os.getenv(name)
+            if value is not None:
+                try:
+                    parsed = int(value)
+                except ValueError:
+                    continue
+                return parsed if parsed > 0 else None
+        return None
+
+    def _enforce_seat_limit(self, run):
+        seat_limit = self._seat_limit()
+        if seat_limit is None:
+            return
+        if self.postgres:
+            # Serialize every account-creation path across application workers.
+            run("SELECT pg_advisory_xact_lock(?)", (0x494E4B4F53534541,))
+        active_seats = run("SELECT COUNT(*) AS count FROM accounts").fetchone()["count"]
+        if active_seats >= seat_limit:
+            raise SeatLimitError(seat_limit, active_seats)
+
     def add_account(self, account_id, username, salt, password_hash):
         with self.transaction(write=True) as run:
+            if run("SELECT 1 FROM accounts WHERE username = ?", (username,)).fetchone():
+                return False
+            self._enforce_seat_limit(run)
             result = run(
                 "INSERT INTO accounts VALUES (?, ?, ?, ?) ON CONFLICT (username) DO NOTHING",
                 (account_id, username, salt, password_hash),
             )
             return result.rowcount == 1
+
+    def create_oidc_account(self, run, account_id, username, salt, password_hash):
+        """Create a provisioned identity account under the same cross-worker seat lock."""
+        self._enforce_seat_limit(run)
+        run("INSERT INTO accounts (id, username, salt, password_hash) VALUES (?, ?, ?, ?)",
+            (account_id, username, salt, password_hash))
 
     def get_account(self, username):
         with self.transaction() as run:
@@ -568,6 +734,31 @@ class Database(AclDatabaseMixin):
     def get_account_by_id(self, account_id):
         with self.transaction() as run:
             return run("SELECT * FROM accounts WHERE id = ?", (account_id,)).fetchone()
+
+    def count_accounts(self):
+        with self.transaction() as run:
+            return int(run("SELECT COUNT(*) AS count FROM accounts").fetchone()["count"])
+
+    def update_account_password(self, account_id, salt, password_hash, *, keep_token_hash=None):
+        with self.transaction(write=True) as run:
+            run("UPDATE accounts SET salt = ?, password_hash = ? WHERE id = ?",
+                (salt, password_hash, account_id))
+            if keep_token_hash is None:
+                run("DELETE FROM sessions WHERE account_id = ?", (account_id,))
+            else:
+                run("DELETE FROM sessions WHERE account_id = ? AND token_hash <> ?",
+                    (account_id, keep_token_hash))
+
+    def list_sessions(self, account_id, now):
+        with self.transaction() as run:
+            return run("SELECT token_hash, expires_at FROM sessions WHERE account_id = ? AND expires_at > ? ORDER BY expires_at",
+                       (account_id, now)).fetchall()
+
+    def delete_account_session(self, account_id, token_hash):
+        with self.transaction(write=True) as run:
+            result = run("DELETE FROM sessions WHERE account_id = ? AND token_hash = ?",
+                         (account_id, token_hash))
+            return result.rowcount > 0
 
     def put_session(self, token_hash, account_id, expires_at, now):
         with self.transaction(write=True) as run:
@@ -600,12 +791,17 @@ class Database(AclDatabaseMixin):
             self._lock_workspace_state(run)
             if validate is not None:
                 validate(self.read_workspace_documents(run, owner))
+            previous = self.current_workspace_share(owner, workspace_id, run=run)
+            if previous is not None and previous['link_access'] is not None:
+                raise PermissionError('Use the workspace share policy to update this link')
             timestamp = int(time.time()) if now is None else now
             replaced = run(
                 """UPDATE workspace_shares SET revoked_at = ?, updated_at = ?
                    WHERE owner = ? AND workspace_id = ? AND revoked_at IS NULL RETURNING id""",
                 (timestamp, timestamp, owner, workspace_id),
             ).fetchall()
+            if replaced:
+                self.detach_link_drafts(owner, workspace_id, 'share_revoked', run=run)
             row = run(
                 """INSERT INTO workspace_shares
                    (id, owner, workspace_id, token_hash, permission, allow_math_ocr,
@@ -616,35 +812,42 @@ class Database(AclDatabaseMixin):
             ).fetchone()
         return dict(row), [old["id"] for old in replaced]
 
-    def get_share_by_id(self, share_id):
-        with self.transaction() as run:
-            row = run("SELECT * FROM workspace_shares WHERE id = ?", (share_id,)).fetchone()
+    def get_share_by_id(self, share_id, *, run=None):
+        with (self.transaction() if run is None else nullcontext(run)) as read:
+            row = read(self._share_select + " WHERE s.id = ?", (share_id,)).fetchone()
         return dict(row) if row is not None else None
 
-    def get_share_by_token_hash(self, token_hash):
-        with self.transaction() as run:
-            row = run("SELECT * FROM workspace_shares WHERE token_hash = ?", (token_hash,)).fetchone()
+    def get_share_by_token_hash(self, token_hash, *, run=None):
+        with (self.transaction() if run is None else nullcontext(run)) as read:
+            row = read(self._share_select + " WHERE s.token_hash = ?", (token_hash,)).fetchone()
         return dict(row) if row is not None else None
 
     def list_shares(self, owner, workspace_id=None):
-        query = "SELECT * FROM workspace_shares WHERE owner = ?"
+        query = self._share_select + " WHERE s.owner = ?"
         params = [owner]
         if workspace_id is not None:
-            query += " AND workspace_id = ?"
+            query += " AND s.workspace_id = ?"
             params.append(workspace_id)
         with self.transaction() as run:
-            rows = run(query + " ORDER BY created_at DESC, id DESC", params).fetchall()
+            rows = run(query + " ORDER BY s.created_at DESC, s.id DESC", params).fetchall()
         return [dict(row) for row in rows]
 
-    def _update_unrevoked_share(self, owner, share_id, changes):
+    def _update_unrevoked_share(self, owner, share_id, changes, *, token=None):
         assignments = ", ".join(f"{column} = ?" for column in changes)
         with self.transaction(write=True) as run:
+            self._lock_workspace_state(run)
+            existing = self.get_share_by_id(share_id, run=run)
+            if existing and existing['owner'] == owner and existing['revoked_at'] is None and existing['link_access'] is not None:
+                if token is None and changes.keys() - {'allow_math_ocr', 'updated_at'}:
+                    raise PermissionError('Use the workspace share policy to update this link')
+                if token is not None:
+                    run('UPDATE workspace_share_policies SET unified_token = ? WHERE share_id = ?', (token, share_id))
             row = run(
                 f"""UPDATE workspace_shares SET {assignments}
-                    WHERE owner = ? AND id = ? AND revoked_at IS NULL RETURNING *""",
+                    WHERE owner = ? AND id = ? AND revoked_at IS NULL RETURNING id""",
                 (*changes.values(), owner, share_id),
             ).fetchone()
-        return dict(row) if row is not None else None
+            return self.get_share_by_id(share_id, run=run) if row is not None else None
 
     def update_share(self, owner, share_id, *, now=None, **changes):
         allowed = {"permission", "allow_math_ocr", "password_salt", "password_hash", "expires_at", "expires_in_hours"}
@@ -655,21 +858,27 @@ class Database(AclDatabaseMixin):
         timestamp = int(time.time()) if now is None else now
         return self._update_unrevoked_share(owner, share_id, {**changes, "updated_at": timestamp})
 
-    def rotate_share_token(self, owner, share_id, token_hash, *, now=None):
+    def rotate_share_token(self, owner, share_id, token_hash, *, now=None, token=None):
         timestamp = int(time.time()) if now is None else now
         return self._update_unrevoked_share(
-            owner, share_id, {"token_hash": token_hash, "updated_at": timestamp},
+            owner, share_id, {"token_hash": token_hash, "updated_at": timestamp}, token=token,
         )
 
     def revoke_share(self, owner, share_id, *, now=None):
         timestamp = int(time.time()) if now is None else now
         with self.transaction(write=True) as run:
+            self._lock_workspace_state(run)
             row = run(
                 """UPDATE workspace_shares SET revoked_at = ?, updated_at = ?
                    WHERE owner = ? AND id = ? AND revoked_at IS NULL RETURNING *""",
                 (timestamp, timestamp, owner, share_id),
             ).fetchone()
-        return dict(row) if row is not None else None
+            if row is not None:
+                workspace_id = row['workspace_id']
+                self._close_workspace_policy(run, owner, workspace_id)
+                self.detach_link_drafts(owner, workspace_id, 'share_revoked', run=run)
+                row = self.get_share_by_id(share_id, run=run)
+        return row
 
     def revoke_workspace_shares(self, owner, workspace_id, *, now=None):
         timestamp = int(time.time()) if now is None else now
@@ -680,6 +889,9 @@ class Database(AclDatabaseMixin):
                    WHERE owner = ? AND workspace_id = ? AND revoked_at IS NULL RETURNING id""",
                 (timestamp, timestamp, owner, workspace_id),
             ).fetchall()
+            if rows:
+                self._close_workspace_policy(run, owner, workspace_id)
+                self.detach_link_drafts(owner, workspace_id, 'share_revoked', run=run)
         return [row["id"] for row in rows]
 
     def existing_blobs(self, owner, hashes):
@@ -694,20 +906,27 @@ class Database(AclDatabaseMixin):
             return {row["sha256"] for row in rows}
 
     def put_blob(self, owner, sha256, contents):
-        with self.transaction(write=True) as run:
+        with self.blob_write(owner, sha256) as run:
             run("INSERT INTO blob_contents VALUES (?, ?) ON CONFLICT (sha256) DO NOTHING", (sha256, contents))
             return self._register_blob(run, owner, sha256, len(contents), "local", None)
 
     @staticmethod
     def _register_blob(run, owner, sha256, size, backend, key):
         now = time.time_ns() // 1_000_000
-        run("""INSERT INTO blobs (sha256, size, created_at, storage_backend, storage_key)
+        row = run("""INSERT INTO blobs (sha256, size, created_at, storage_backend, storage_key)
                VALUES (?, ?, ?, ?, ?) ON CONFLICT (sha256) DO UPDATE SET
                    size = COALESCE(excluded.size, blobs.size),
-                   storage_backend = excluded.storage_backend, storage_key = excluded.storage_key
-               WHERE excluded.storage_key IS NOT NULL
-                 AND (blobs.storage_backend = 'local' OR excluded.storage_backend <> 'local')""",
-            (sha256, size, now, backend, key))
+                   unreferenced_since = NULL,
+                   storage_backend = CASE WHEN excluded.storage_key IS NOT NULL
+                       AND (blobs.storage_backend = 'local' OR excluded.storage_backend <> 'local')
+                       THEN excluded.storage_backend ELSE blobs.storage_backend END,
+                   storage_key = CASE WHEN excluded.storage_key IS NOT NULL
+                       AND (blobs.storage_backend = 'local' OR excluded.storage_backend <> 'local')
+                       THEN excluded.storage_key ELSE blobs.storage_key END
+               RETURNING size""", (sha256, size, now, backend, key)).fetchone()
+        if row["size"] is not None:
+            run("UPDATE workspace_blobs SET size_bytes = ? WHERE owner = ? AND sha256 = ? AND size_bytes <> ?",
+                (row["size"], owner, sha256, row["size"]))
         result = run(
             """INSERT INTO blob_owners (owner, sha256, created_at) VALUES (?, ?, ?)
                ON CONFLICT (owner, sha256) DO NOTHING""",
@@ -717,7 +936,7 @@ class Database(AclDatabaseMixin):
 
     def put_blob_owner(self, owner: str, sha256: str, *, size=None, backend="local", key=None,
                        session_id=None) -> bool:
-        with self.transaction(write=True) as run:
+        with self.blob_write(owner, sha256) as run:
             stored = self._register_blob(run, owner, sha256, size, backend, key)
             if session_id:
                 run("DELETE FROM blob_uploads WHERE owner = ? AND session_id = ?", (owner, session_id))
@@ -733,17 +952,26 @@ class Database(AclDatabaseMixin):
 
     def record_blob_upload(self, owner, sha256, session_id, size, backend, key, content_type,
                            content_md5, upload_id, expires_at):
-        with self.transaction(write=True) as run:
+        with self.blob_write(owner, sha256) as run:
             run("""INSERT INTO blob_uploads (owner, sha256, session_id, size, storage_backend, storage_key,
-                       content_type, content_md5, upload_id, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                       content_type, content_md5, upload_id, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                   ON CONFLICT (session_id) DO UPDATE SET expires_at = excluded.expires_at
+                   WHERE blob_uploads.owner = excluded.owner AND blob_uploads.sha256 = excluded.sha256
+                     AND blob_uploads.storage_backend = excluded.storage_backend""",
                 (owner, sha256, session_id, size, backend, key, content_type, content_md5, upload_id, int(expires_at)))
 
-    def pending_blob_upload(self, owner, sha256, session_id=None):
+    def pending_blob_upload(self, owner, sha256, session_id=None, *, backend=None, exclude_backend=None):
         query = "SELECT * FROM blob_uploads WHERE owner = ? AND sha256 = ? AND expires_at > ?"
         params = [owner, sha256, int(time.time())]
         if session_id:
             query += " AND session_id = ?"
             params.append(session_id)
+        if backend is not None:
+            query += " AND storage_backend = ?"
+            params.append(backend)
+        if exclude_backend is not None:
+            query += " AND storage_backend <> ?"
+            params.append(exclude_backend)
         with self.transaction() as run:
             return run(query + " ORDER BY expires_at DESC LIMIT 1", params).fetchone()
 
@@ -844,20 +1072,20 @@ class Database(AclDatabaseMixin):
         row = dict(payload) if isinstance(payload, dict) else {}
         row["id"] = op["entityId"]
         row["updatedAt"] = op["timestamp"]
+        previous = None
+        if op["collection"] in WORKSPACE_COLLECTIONS:
+            existing = run("SELECT payload FROM metadata WHERE owner = ? AND kind = ? AND id = ?",
+                           (owner, op["collection"], row["id"])).fetchone()
+            previous = json.loads(existing["payload"]) if existing is not None else None
         if op["action"] == "delete" or row.get("deleted") is True:
             row["deleted"] = True
-            if op["collection"] == "documents" and op["action"] == "delete":
-                previous = run(
-                    "SELECT payload FROM metadata WHERE owner = ? AND kind = 'documents' AND id = ?",
-                    (owner, row["id"]),
-                ).fetchone()
-                if previous is not None:
-                    parent = json.loads(previous["payload"]).get("parentWorkspaceId")
-                    if parent is not None:
-                        row["parentWorkspaceId"] = parent
+            if op["action"] == "delete" and previous is not None:
+                for key in ("parentWorkspaceId", "workspaceId", "documentId", "docId"):
+                    if key in previous:
+                        row[key] = previous[key]
         else:
             row.pop("deleted", None)
-        run(
+        result = run(
             """INSERT INTO metadata VALUES (?, ?, ?, ?, ?, ?)
                ON CONFLICT (owner, kind, id) DO UPDATE SET
                payload = excluded.payload, timestamp = excluded.timestamp, op_id = excluded.op_id
@@ -865,13 +1093,14 @@ class Database(AclDatabaseMixin):
                      (excluded.timestamp = metadata.timestamp AND excluded.op_id > metadata.op_id)""",
             (owner, op["collection"], op["entityId"], json.dumps(row), op["timestamp"], op["opId"]),
         )
+        return previous, row if result.rowcount else None
 
     def documents_version(self, owner: str) -> int:
         with self._documents_lock:
             return self._documents_versions.get(owner, 0)
 
     def append_operations(self, owner, operations, *, validate=None, share_id=None, warm_bundles=False,
-                          prepare=None, persist_snapshots=False, plan=None):
+                          prepare=None, persist_snapshots=False, plan=None, share_owner=None):
         ready = []
         if plan or any(op["collection"] == "documents" for op in operations):
             # Publish the version only after commit and serialize it with readers.
@@ -879,24 +1108,27 @@ class Database(AclDatabaseMixin):
                 document_owners = set()
                 cursors = self._append_operations(owner, operations, validate=validate, share_id=share_id,
                                                   ready=ready, prepare=prepare, persist_snapshots=persist_snapshots,
-                                                  plan=plan, document_owners=document_owners)
+                                                  plan=plan, document_owners=document_owners, share_owner=share_owner)
                 for account in document_owners:
                     self._documents_versions[account] = self._documents_versions.get(account, 0) + 1
         else:
             cursors = self._append_operations(owner, operations, validate=validate, share_id=share_id,
-                                              ready=ready, prepare=prepare, persist_snapshots=persist_snapshots)
+                                              ready=ready, prepare=prepare, persist_snapshots=persist_snapshots,
+                                              share_owner=share_owner)
         if warm_bundles and ready:
             with self._bundle_lock:
                 for workspace_id in ready:
-                    self._queue_bundle_refresh((owner, workspace_id), warmup=True)
+                    self._queue_bundle_refresh((share_owner or owner, workspace_id), warmup=True)
         return cursors
 
     def _append_operations(self, owner, operations, *, validate=None, share_id=None, ready, prepare,
-                           persist_snapshots, plan=None, document_owners=None):
+                           persist_snapshots, plan=None, document_owners=None, share_owner=None, run=None):
         if not operations and plan is None:
             return []
         document_counts = Counter()
-        with self.transaction(write=True) as run:
+        reconcile_owners = set()
+        media_refs = defaultdict(lambda: defaultdict(set))
+        with (self.transaction(write=True) if run is None else nullcontext(run)) as run:
             if plan is not None:
                 # Compensation must read the last modification and write its
                 # inverse under one cursor lock, even on PostgreSQL.
@@ -916,9 +1148,8 @@ class Database(AclDatabaseMixin):
                 query = "SELECT cursor FROM sync_sequence WHERE id = 1"
                 stop = run(query + (" FOR UPDATE" if self.postgres else "")).fetchone()["cursor"]
             if validate is not None:
-                query = "SELECT * FROM workspace_shares WHERE id = ? AND owner = ?"
-                share = run(query + (" FOR UPDATE" if self.postgres else ""), (share_id, owner)).fetchone()
-                validate(run, dict(share) if share is not None else None)
+                share = self.get_share_by_id(share_id, run=run)
+                validate(run, share if share is not None and share["owner"] == (share_owner or owner) else None)
             cursors = []
             cursor = stop - count
             for op in operations:
@@ -926,29 +1157,51 @@ class Database(AclDatabaseMixin):
                     cursors.append(cursor)
                     continue
                 op = normalize_operation_transcription(op)
-                attributes = prepare(run, op) if prepare else (owner, "sync", None, None, None, "personal", owner)
+                supplied = prepare(run, op) if prepare else (owner, "sync", None, None, None, "personal", owner)
+                attributes = supplied[:7]
+                author_name = supplied[7] if len(supplied) > 7 else op.get("authorName")
+                payload = json.dumps(op)
                 cursor += 1
                 result = run(
                     """INSERT INTO operations (cursor, owner, op_id, payload, author_user_id, via, batch_id,
-                                               base_version, previous_value, ops_namespace, namespace_id)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                               base_version, previous_value, ops_namespace, namespace_id, author_name)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                        ON CONFLICT (owner, op_id) DO NOTHING""",
-                    (cursor, owner, op["opId"], json.dumps(op), *attributes),
+                    (cursor, owner, op["opId"], payload, *attributes, author_name),
                 )
                 if result.rowcount:
                     self._record_head(run, attributes[-2], attributes[-1], op, cursor)
-                    if op["collection"] in SHARE_ANNOTATIONS:
+                    collection = op["collection"]
+                    if op.get('privateOwnerUserId') is not None or (collection in WORKSPACE_COLLECTIONS
+                                                                  and '"visibility": "private"' in payload):
+                        private_owner = share_owner or owner
+                        if attributes[-2] == 'shared':
+                            private_owner = self.workspace_owner(run, attributes[-1], private_owner)
+                        run("""INSERT INTO workspace_private_canvas (owner, document_id) VALUES (?, ?)
+                               ON CONFLICT (owner, document_id) DO NOTHING""", (private_owner, op['documentId']))
+                    if collection in SHARE_ANNOTATIONS:
                         document_counts[op["documentId"]] += 1
-                    if op["collection"] in ("documents", "folders", "toolPresets", "preferences"):
+                    if collection in WORKSPACE_COLLECTIONS or collection in ("folders", "toolPresets", "preferences"):
                         # The log stays partitioned by author. Workspace readers
                         # and live rooms resolve metadata under the workspace
                         # owner, never the collaborating editor's private library.
                         account = owner
-                        if attributes[-2] == "shared" and op["collection"] not in ("toolPresets", "preferences"):
+                        if attributes[-2] == "shared" and collection not in ("toolPresets", "preferences"):
                             account = self.workspace_owner(run, attributes[-1], owner)
-                        self._record_metadata(run, account, op)
-                        if op["collection"] == "documents":
+                        previous, current = self._record_metadata(run, account, op)
+                        if current is not None and collection in WORKSPACE_COLLECTIONS and self._membership_changed(
+                            run, account, op["entityId"], previous, current,
+                        ):
+                            reconcile_owners.add(account)
+                        if collection == "documents" and document_owners is not None:
                             document_owners.add(account)
+                    if may_reference_blob(payload) and (refs := blob_references(op.get("value"))):
+                        account = owner
+                        target = op["entityId"] if collection in WORKSPACE_COLLECTIONS else op.get("workspaceId") or op["documentId"]
+                        if attributes[-2] == "shared":
+                            target = attributes[-1]
+                            account = self.workspace_owner(run, target, owner)
+                        media_refs[account][target].update(refs)
                     cursors.append(cursor)
                 else:
                     # A retry must not leave a permanent hole in the global sequence.
@@ -966,16 +1219,27 @@ class Database(AclDatabaseMixin):
                         if field in op and field not in existing and row[column] is not None:
                             existing[field] = row[column]
                     # Earlier servers omitted an explicit null value on deletes.
-                    if ({**existing, "value": existing.get("value")} != {**op, "value": op.get("value")}
+                    compared = []
+                    for candidate in (existing, op):
+                        value = candidate.get("value")
+                        if candidate.get("collection") == "strokes" and candidate.get("action") == "put":
+                            value = compact_stroke_value(value)
+                        compared.append({**candidate, "value": value})
+                    if (compared[0] != compared[1]
                             and not is_room_stroke_retry(existing, op)):
                         raise OperationConflictError(op)
                     cursors.append(row["cursor"])
             if cursor != stop:
                 run("UPDATE sync_sequence SET cursor = ? WHERE id = 1", (cursor,))
+            for account in sorted(reconcile_owners):
+                self._reconcile_workspace_blobs_indexed(run, account, extra_refs=media_refs[account])
+            for account in sorted(media_refs.keys() - reconcile_owners):
+                self._record_workspace_refs(run, account, media_refs[account])
             if document_counts:
-                workspaces = self._resolve_annotation_workspaces(run, owner, document_counts)
+                snapshot_owner = share_owner or owner
+                workspaces = self._resolve_annotation_workspaces(run, snapshot_owner, document_counts)
                 for workspace_id, added in workspaces.items():
-                    document = snapshot_document(owner, workspace_id)
+                    document = snapshot_document(snapshot_owner, workspace_id)
                     pending = record_snapshot_operations(run, document, added)
                     if pending >= 50:
                         ready.append(workspace_id)
@@ -1012,16 +1276,57 @@ class Database(AclDatabaseMixin):
     @staticmethod
     def _record_head(run, namespace, namespace_id, op, cursor):
         key = (namespace, namespace_id, op["collection"], op["entityId"])
-        updated = run("""INSERT INTO entity_heads
-                         (namespace, namespace_id, collection, entity_id, latest_cursor, winner_cursor, timestamp, op_id)
-                         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                         ON CONFLICT(namespace, namespace_id, collection, entity_id) DO UPDATE SET
-                         latest_cursor = excluded.latest_cursor, winner_cursor = excluded.winner_cursor,
-                         timestamp = excluded.timestamp, op_id = excluded.op_id
-                         WHERE excluded.timestamp > entity_heads.timestamp OR
-                               (excluded.timestamp = entity_heads.timestamp AND excluded.op_id > entity_heads.op_id)""",
-                      (*key, cursor, cursor, op["timestamp"], op["opId"]))
-        if not updated.rowcount:
+        existing = run("""SELECT latest_cursor, winner_cursor, timestamp, op_id, meta_cursor, meta_timestamp, meta_payload
+                         FROM entity_heads WHERE namespace = ? AND namespace_id = ? AND collection = ? AND entity_id = ?""",
+                       key).fetchone()
+        action = op["action"]
+        if existing is None:
+            payload = json.dumps(op.get("value")) if action == "patch" else None
+            run("""INSERT INTO entity_heads
+                   (namespace, namespace_id, collection, entity_id, latest_cursor, winner_cursor, timestamp, op_id,
+                    meta_cursor, meta_timestamp, meta_payload)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (*key, cursor, cursor, op["timestamp"], op["opId"],
+                 cursor if action == "patch" else None,
+                 op["timestamp"] if action == "patch" else None, payload))
+            return
+
+        if action == "patch":
+            meta_timestamp = existing["meta_timestamp"]
+            meta_payload = json.loads(existing["meta_payload"]) if existing["meta_payload"] else {}
+            meta_cursor = existing["meta_cursor"]
+            previous_meta_id = None
+            if meta_cursor is not None:
+                previous_meta = run("SELECT op_id FROM operations WHERE cursor = ?", (meta_cursor,)).fetchone()
+                previous_meta_id = previous_meta["op_id"] if previous_meta else ""
+            patch_wins = (op["timestamp"] > existing["timestamp"]
+                          and (meta_timestamp is None or op["timestamp"] > meta_timestamp
+                          or (op["timestamp"] == meta_timestamp and op["opId"] > (previous_meta_id or "")))
+                          )
+            if patch_wins:
+                meta_payload.update(op.get("value") or {})
+                meta_timestamp = op["timestamp"]
+                meta_cursor = cursor
+            run("""UPDATE entity_heads SET latest_cursor = ?, meta_cursor = ?, meta_timestamp = ?, meta_payload = ?
+                   WHERE namespace = ? AND namespace_id = ? AND collection = ? AND entity_id = ?""",
+                (cursor, meta_cursor, meta_timestamp, json.dumps(meta_payload) if meta_payload else None, *key))
+            return
+
+        wins = (op["timestamp"] > existing["timestamp"]
+                or (op["timestamp"] == existing["timestamp"] and op["opId"] > existing["op_id"]))
+        meta_timestamp = existing["meta_timestamp"]
+        meta_cursor = existing["meta_cursor"]
+        meta_payload = existing["meta_payload"]
+        if wins and action == "delete":
+            meta_timestamp, meta_cursor, meta_payload = None, None, None
+        elif wins and action == "put" and meta_timestamp is not None and op["timestamp"] >= meta_timestamp:
+            meta_timestamp, meta_cursor, meta_payload = None, None, None
+        if wins:
+            run("""UPDATE entity_heads SET latest_cursor = ?, winner_cursor = ?, timestamp = ?, op_id = ?,
+                   meta_cursor = ?, meta_timestamp = ?, meta_payload = ?
+                   WHERE namespace = ? AND namespace_id = ? AND collection = ? AND entity_id = ?""",
+                (cursor, cursor, op["timestamp"], op["opId"], meta_cursor, meta_timestamp, meta_payload, *key))
+        else:
             run("""UPDATE entity_heads SET latest_cursor = ? WHERE namespace = ? AND namespace_id = ?
                    AND collection = ? AND entity_id = ?""", (cursor, *key))
 
@@ -1036,7 +1341,8 @@ class Database(AclDatabaseMixin):
     def entity_history(self, run, owner, collection, entity_id, namespace_id=None, *, document_id=None):
         """The latest cursor can differ from the LWW winner for out-of-order writes."""
         personal = self.workspace_owner(run, namespace_id, owner) if namespace_id else owner
-        rows = run("""SELECT h.namespace, h.timestamp, h.op_id, h.latest_cursor, winner.payload, winner.cursor,
+        rows = run("""SELECT h.namespace, h.namespace_id, h.timestamp, h.op_id, h.latest_cursor, winner.payload, winner.cursor,
+                             winner.author_user_id AS winner_author, winner.author_name AS winner_author_name,
                              latest.author_user_id AS latest_author
                       FROM entity_heads h
                       JOIN operations winner ON winner.cursor = h.winner_cursor
@@ -1054,7 +1360,18 @@ class Database(AclDatabaseMixin):
             return None
         winner = max(rows, key=lambda row: (row["timestamp"], row["op_id"]))
         latest = max(rows, key=lambda row: row["latest_cursor"])
-        return {**dict(winner), "latest_cursor": latest["latest_cursor"], "latest_author": latest["latest_author"]}
+        result = {**dict(winner), "latest_cursor": latest["latest_cursor"], "latest_author": latest["latest_author"]}
+        if collection == "strokes":
+            meta = run("""SELECT meta_payload FROM entity_heads WHERE namespace = ? AND namespace_id = ?
+                         AND collection = ? AND entity_id = ?""",
+                       (winner["namespace"], winner["namespace_id"], collection, entity_id)).fetchone()
+            if meta and meta["meta_payload"] and result.get("payload"):
+                operation = json.loads(result["payload"])
+                value = operation.get("value")
+                if isinstance(value, dict):
+                    operation["value"] = {**value, **json.loads(meta["meta_payload"])}
+                    result["payload"] = json.dumps(operation)
+        return result
 
     def batch_operations(self, user_id, batch_id, *, run=None):
         if run is None:
@@ -1217,6 +1534,12 @@ class Database(AclDatabaseMixin):
             versions[collection][entity_id] = {
                 "timestamp": op["timestamp"], "opId": op["opId"], "documentId": op["documentId"],
             }
+            if op.get("privateOwnerUserId"):
+                versions[collection][entity_id]["privateOwnerUserId"] = op["privateOwnerUserId"]
+            if op.get("_meta_timestamp") is not None:
+                versions[collection][entity_id]["metaTimestamp"] = op["_meta_timestamp"]
+                versions[collection][entity_id]["metaOpId"] = op.get("_meta_op_id")
+                versions[collection][entity_id]["metaPayload"] = op.get("_meta_payload", {})
             value = op.get("value")
             if op["action"] == "put" and isinstance(value, dict) and value.get("deleted") is not True:
                 collections[collection].append(value)
@@ -1253,7 +1576,7 @@ class Database(AclDatabaseMixin):
             self._schedule_workspace_bundle_refresh(owner, workspace_id, bundle=bundle)
         return bundle
 
-    def workspace_snapshot_meta(self, owner, workspace_id):
+    def workspace_snapshot_meta(self, owner, workspace_id, *, allow_raw=True):
         with self.transaction(consistent_read=True) as run:
             if workspace_id not in self._workspace_document_ids(run, owner, workspace_id):
                 return None
@@ -1261,6 +1584,8 @@ class Database(AclDatabaseMixin):
             row = self._latest_workspace_bundle(run, owner, workspace_id)
         if row is None or not row["checksum_sha256"] or row["extras"] is not None:
             self._schedule_workspace_bundle_refresh(owner, workspace_id)
+            return {"snapshot_available": False, "head_cursor": head}
+        if not allow_raw or row["canvas_private"] != 0:
             return {"snapshot_available": False, "head_cursor": head}
         url = f"/api/sync/workspace/{quote(workspace_id, safe='')}/snapshots/{row['id']}/download"
         expires_at = time.time() + 1800
@@ -1275,7 +1600,7 @@ class Database(AclDatabaseMixin):
             "download_url": url, "expires_at": expires_at,
         }
 
-    def download_snapshot(self, owner, workspace_id, snapshot_id):
+    def download_snapshot(self, owner, workspace_id, snapshot_id, *, check_privacy=False):
         validate_snapshot_id(snapshot_id)
         with self.transaction() as run:
             # A previously issued link stays valid throughout the tombstone grace period.
@@ -1284,11 +1609,13 @@ class Database(AclDatabaseMixin):
                     AND id = ? AND kind = 'bundle' AND ops_namespace = 'personal'""",
                 (owner, workspace_id, snapshot_id),
             ).fetchone()
-        if row is None or not row["storage_key"]:
-            return None
-        if row["storage_path"]:
-            return self.snapshot_store.resolve(owner, row["storage_path"]).read_bytes()
-        return self.snapshot_store.backend(row["storage_backend"]).get_bytes(row["storage_key"])
+            data = None
+            if row and row["storage_key"]:
+                if row["storage_path"]:
+                    data = self.snapshot_store.resolve(owner, row["storage_path"]).read_bytes()
+                else:
+                    data = self.snapshot_store.backend(row["storage_backend"]).get_bytes(row["storage_key"])
+        return (data, bool(row and row["canvas_private"] == 0)) if check_privacy else data
 
     def _read_workspace_bootstrap(self, owner, workspace_id, *, raw=False):
         with self.transaction(consistent_read=True) as run:
@@ -1307,7 +1634,7 @@ class Database(AclDatabaseMixin):
             if head - checkpoint >= WORKSPACE_CHECKPOINT_INTERVAL:
                 self._schedule_workspace_bundle_refresh(owner, workspace_id)
             try:
-                if raw and latest["storage_path"] and latest["extras"] is None:
+                if raw and latest["storage_path"] and latest["extras"] is None and latest["canvas_private"] == 0:
                     return envelope, self.snapshot_store.resolve(owner, latest["storage_path"])
                 envelope["snapshot"]["payload"] = self._read_parsed_bundle(owner, latest)
                 return envelope, None
@@ -1471,10 +1798,10 @@ class Database(AclDatabaseMixin):
                 documents[op["entityId"]] = value.get("parentWorkspaceId")
         return sorted(doc for doc, parent in documents.items() if doc == workspace_id or parent == workspace_id)
 
-    def _operation_field(self, field):
+    def _operation_field(self, field, *, column="payload"):
         if self.postgres:
-            return f"((payload::jsonb)->>'{field}')"
-        return f"json_extract(payload, '$.{field}')"
+            return f"(({column}::jsonb)->>'{field}')"
+        return f"json_extract({column}, '$.{field}')"
 
     def _operation_timestamp(self):
         return f"CAST({self._operation_field('timestamp')} AS BIGINT)"
@@ -1526,7 +1853,34 @@ class Database(AclDatabaseMixin):
                     _strip_legacy_stroke_transcription_ids(op)
                     key = (op["collection"], op["entityId"])
                     old = winners.get(key)
+                    if op["collection"] == "strokes" and op["action"] == "patch":
+                        if old is None or op["timestamp"] <= old["timestamp"]:
+                            continue
+                        meta_order = (old.get("_meta_timestamp", -1), old.get("_meta_op_id", ""))
+                        if (op["timestamp"], op["opId"]) > meta_order:
+                            metadata = dict(old.get("_meta_payload") or {})
+                            metadata.update(op.get("value") or {})
+                            winners[key] = {
+                                **old,
+                                "value": {**(old.get("value") or {}), **metadata},
+                                "_meta_payload": metadata,
+                                "_meta_timestamp": op["timestamp"],
+                                "_meta_op_id": op["opId"],
+                            }
+                        continue
+
                     if old is None or (op["timestamp"], op["opId"]) > (old["timestamp"], old["opId"]):
+                        metadata = old.get("_meta_payload") if old and op["collection"] == "strokes" else None
+                        meta_timestamp = old.get("_meta_timestamp") if old else None
+                        meta_op_id = old.get("_meta_op_id") if old else None
+                        if op["action"] == "delete" or (op["action"] == "put" and meta_timestamp is not None
+                                                           and op["timestamp"] >= meta_timestamp):
+                            metadata, meta_timestamp, meta_op_id = None, None, None
+                        if metadata and isinstance(op.get("value"), dict):
+                            op["value"] = {**op["value"], **metadata}
+                            op["_meta_payload"] = metadata
+                            op["_meta_timestamp"] = meta_timestamp
+                            op["_meta_op_id"] = meta_op_id
                         winners[key] = op
             return winners
 
@@ -1548,20 +1902,34 @@ class Database(AclDatabaseMixin):
                     checkpoint = (head, payload)
             if checkpoint is not None:
                 head, payload = checkpoint
-                if payload.get("documentIds") == document_ids and payload.get("cursor") == head:
+                payload_document_ids = payload.get("documentIds") or []
+                if (set(document_ids) <= set(payload_document_ids) and payload.get("cursor") == head):
                     winners = {}
                     for collection in SHARE_ANNOTATIONS:
                         values = {value["id"]: value for value in payload.get(collection, [])}
                         for entity_id, version in payload["versions"][collection].items():
+                            if version.get("documentId") not in document_ids:
+                                continue
                             value = values.get(entity_id)
                             winners[collection, entity_id] = {
                                 **version, "collection": collection, "entityId": entity_id,
                                 "action": "put" if value is not None else "delete",
                                 **({"value": value} if value is not None else {}),
+                                **({"_meta_timestamp": version["metaTimestamp"],
+                                    "_meta_op_id": version.get("metaOpId"),
+                                    "_meta_payload": version.get("metaPayload", {})}
+                                   if version.get("metaTimestamp") is not None else {}),
                             }
-                    return self.read_share_annotation_winners(
+                    winners = self.read_share_annotation_winners(
                         run, owner, document_ids, since=head, winners=winners, until=until, workspace_id=workspace_id,
                     )
+                    current_cursor = self.read_owner_cursor(run, owner, workspace_id)
+                    if (pending_snapshots is not None and payload_document_ids == document_ids
+                            and current_cursor - head >= WORKSPACE_CHECKPOINT_INTERVAL):
+                        pending_snapshots.append(self._workspace_bundle_payload(
+                            workspace_id, document_ids, current_cursor, winners,
+                        ))
+                    return winners
         except (OSError, ValueError, KeyError, TypeError, AttributeError, EOFError, zlib.error):
             pass  # An unreadable or incompatible checkpoint falls back to the operation log.
         winners = self.read_share_annotation_winners(run, owner, document_ids, until=until, workspace_id=workspace_id)
@@ -1623,13 +1991,17 @@ class Database(AclDatabaseMixin):
     @contextmanager
     def _snapshot_transaction(self, owner, *, before_rollback=None):
         # Coordinate file reads, replacements and pruning with the database index.
-        # SQLite uses BEGIN IMMEDIATE and PostgreSQL locks only the snapshot owner.
         with self.transaction(write=True, before_rollback=before_rollback) as run:
-            if self.postgres:
-                lock_id = int.from_bytes(bytes.fromhex(owner_digest(owner)[:16]), "big", signed=True)
-                lock = "pg_advisory_xact_lock" if before_rollback is not None else "pg_advisory_xact_lock_shared"
-                run(f"SELECT {lock}(?)", (lock_id,))
+            if before_rollback is not None:
+                self._lock_workspace_state(run)
+            self._lock_snapshot_owner(run, owner, shared=before_rollback is None)
             yield run
+
+    def _lock_snapshot_owner(self, run, owner, *, shared):
+        if self.postgres:
+            lock_id = int.from_bytes(bytes.fromhex(owner_digest(owner)[:16]), "big", signed=True)
+            lock = "pg_advisory_xact_lock_shared" if shared else "pg_advisory_xact_lock"
+            run(f"SELECT {lock}(?)", (lock_id,))
 
     @staticmethod
     def _select_snapshots(run, owner, doc_id=None, snapshot_id=None, *, include_payload=False):
@@ -1700,6 +2072,7 @@ class Database(AclDatabaseMixin):
             else:
                 # Legacy local revision history has no published download links.
                 self._delete_snapshot_row(run, files, owner, row)
+        return len(rows) > AUTO_SNAPSHOT_MAX_COUNT
 
     @staticmethod
     def _tombstone_bundle(run, owner, row):
@@ -1710,6 +2083,7 @@ class Database(AclDatabaseMixin):
         )
 
     def gc_snapshots(self, *, delay_seconds=7200, now=None):
+        self.gc_detached_snapshot_objects()
         cutoff = (now if now is not None else now_ms()) - delay_seconds * 1000
         with self.transaction() as run:
             expired = run(
@@ -1746,9 +2120,20 @@ class Database(AclDatabaseMixin):
                        legacy=False, extras=None, response=None, lease=None):
         storage_path = self.snapshot_store.storage_path(owner, snapshot_id)
         backend, storage_key, checksum = "local", None, None
+        canvas_private = None
+        refs = payload.blob_refs if isinstance(payload, SnapshotPayload) else blob_references(payload)
+        if isinstance(extras, dict):
+            refs.update(blob_references(extras))
         with ExitStack() as cleanup:
             files = SnapshotChanges(self.snapshot_store, cleanup)
             if kind == "bundle":
+                stored = {"state": payload, "extras": extras} if extras else payload
+                canvas_private = int(CanvasPrivacy(snapshots=(stored,)).has_private)
+                if not canvas_private:
+                    with self.transaction(consistent_read=True) as run:
+                        canvas_private = int(canvas_privacy(self, run, owner, doc_id).has_private)
+                # Files reachable from a public checkpoint stay separate from private checkpoints.
+                storage_id = f"private-{uuid4().hex}" if canvas_private else snapshot_id
                 if lease:
                     head_cursor = payload["cursor"]
                 else:
@@ -1763,16 +2148,11 @@ class Database(AclDatabaseMixin):
                         last = trigger["last_safe_cursor"] if trigger else 0
                         if not 0 <= head_cursor <= head or safe_cursor(run, last, head_cursor) < head_cursor:
                             raise SnapshotConflict("Bundle crosses an uncommitted cursor")
-                stored = {"state": payload, "extras": extras} if extras else payload
-                staged = files.stage(owner, snapshot_id, stored)
+                staged = files.stage(owner, storage_id, stored)
                 if self._closed:
                     return None
                 with gzip.open(staged[2], "rb") as source:
                     checksum = hashlib.file_digest(source, "sha256").hexdigest()
-                media = self.snapshot_store.media
-                if media is not None and not extras and (lease or media.backend != "local"):
-                    backend, storage_key = self.snapshot_store.put_bundle(owner, doc_id, head_cursor, staged[2])
-                    storage_path = None
             with self._snapshot_transaction(owner, before_rollback=files.restore.close) as run:
                 if lease:
                     document, token, consumed = lease
@@ -1809,6 +2189,11 @@ class Database(AclDatabaseMixin):
                 if collision is not None:
                     raise SnapshotConflict("Snapshot ID is already in use by this account")
 
+                media = self.snapshot_store.media
+                if (kind == "bundle" and not canvas_private and media is not None and not extras
+                        and (lease or media.backend != "local")):
+                    backend, storage_key = self.snapshot_store.put_bundle(owner, doc_id, head_cursor, staged[2])
+                    storage_path = None
                 if storage_key:
                     byte_size = staged[3]
                 elif kind == "bundle":
@@ -1821,27 +2206,33 @@ class Database(AclDatabaseMixin):
                     storage_path, byte_size = files.write_stream(owner, snapshot_id, payload.write)
                 if kind != "bundle":
                     head_cursor = self._sync_head(run)
+                if old is not None and old["storage_path"] and old["storage_path"] != storage_path:
+                    files.delete(owner, old["storage_path"])
                 row = run(
-                    f"""INSERT INTO snapshots ({_SNAPSHOT_METADATA}, owner, state)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'personal', ?, ?, ?, ?, '{{}}')
+                    f"""INSERT INTO snapshots ({_SNAPSHOT_METADATA}, owner, state, blob_refs_json)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'personal', ?, ?, ?, ?, ?, '{{}}', ?)
                         ON CONFLICT (owner, doc_id, id) DO UPDATE SET
                           created_at = excluded.created_at, kind = excluded.kind, label = excluded.label,
                           storage_path = excluded.storage_path, byte_size = excluded.byte_size,
                           storage_backend = excluded.storage_backend, storage_key = excluded.storage_key,
                           checksum_sha256 = excluded.checksum_sha256, tombstone_at = NULL,
-                          summary = excluded.summary, head_cursor = excluded.head_cursor, state = excluded.state
+                          summary = excluded.summary, head_cursor = excluded.head_cursor, state = excluded.state,
+                          blob_refs_json = excluded.blob_refs_json, canvas_private = excluded.canvas_private
                         RETURNING {_SNAPSHOT_METADATA}""",
                     (doc_id, snapshot_id, created_at, kind, label, storage_path, byte_size,
                      json.dumps(summary) if summary is not None else None, head_cursor,
-                     backend, storage_key, checksum, owner),
+                     backend, storage_key, checksum, canvas_private, owner, json.dumps(sorted(refs))),
                 ).fetchone()
                 run("DELETE FROM snapshot_extras WHERE owner = ? AND doc_id = ? AND id = ?",
                     (owner, doc_id, snapshot_id))
                 if extras:
                     # Mark the gzip envelope while keeping large legacy extras out of SQL.
                     run("INSERT INTO snapshot_extras VALUES (?, ?, ?, '{}')", (owner, doc_id, snapshot_id))
-                if kind != "manual":
-                    self._prune_snapshots(run, files, owner, doc_id)
+                pruned = kind != "manual" and self._prune_snapshots(run, files, owner, doc_id)
+                if old is not None or pruned:
+                    self._reconcile_workspace_blobs_indexed(run, owner, extra_refs={doc_id: refs})
+                elif refs:
+                    self._record_workspace_refs(run, owner, {doc_id: refs})
         if legacy:
             if response is not None:
                 return payload.write_response(response, snapshot_id, created_at)
@@ -1924,4 +2315,5 @@ class Database(AclDatabaseMixin):
                     self._tombstone_bundle(run, owner, row)
                 else:
                     self._delete_snapshot_row(run, files, owner, row)
+                self._reconcile_workspace_blobs_indexed(run, owner)
         return True

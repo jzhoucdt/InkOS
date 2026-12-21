@@ -2,6 +2,7 @@ import { normalizeSyncUrl, SyncHttpError, type AuthSession } from '../sync/syncC
 
 export interface OidcConfig {
   enabled: boolean;
+  canonical_origin?: string;
   issuer?: string;
   clientId?: string;
   authorizationEndpoint?: string;

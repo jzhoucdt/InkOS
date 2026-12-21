@@ -6,6 +6,7 @@ from dataclasses import asdict
 import hashlib
 import json
 import logging
+import math
 import os
 from pathlib import Path
 import re
@@ -22,13 +23,14 @@ from fastapi import HTTPException, Request, Response
 from fastapi.responses import StreamingResponse
 from starlette.concurrency import run_in_threadpool
 
+from .access_guard import DEFAULT_MAX_FILE_BYTES, AccessError, file_too_large
 from .storage import (
     DualWriteStorage, LocalDiskStorage, MediaStorage, blob_key, storage_prefix, validate_content_md5,
 )
 
 logger = logging.getLogger(__name__)
 
-MAX_BLOB_BYTES = 500 * 1024 * 1024
+MAX_BLOB_BYTES = DEFAULT_MAX_FILE_BYTES
 DEFAULT_STREAM_CHUNK_BYTES = 64 * 1024
 MAX_CHUNK_BYTES = 64 * 1024 * 1024
 MAX_UPLOAD_CHUNKS = 10_000
@@ -194,6 +196,8 @@ async def _receive_upload(
             async for chunk in chunk_iter:
                 size += len(chunk)
                 if size > size_limit:
+                    if sha256 is not None:
+                        raise file_too_large(size_limit, size)
                     raise HTTPException(413, size_limit_detail)
                 if chunk:
                     await run_in_threadpool(write, chunk)
@@ -228,6 +232,7 @@ class BlobTransfer:
     def __init__(self, db, storage: MediaStorage, blob_dir: Path):
         self.db = db
         self.storage = storage
+        self.blob_dir = blob_dir
         self.primary = storage.primary if isinstance(storage, DualWriteStorage) else storage
         if isinstance(storage, DualWriteStorage):
             self.local = storage.legacy
@@ -256,26 +261,44 @@ class BlobTransfer:
                 size = meta.size
         return store, key, size
 
-    def cleanup_expired(self):
+    def cleanup_expired(self, *, now=None):
         # Allow in-flight object verification to finish after the URL expires.
-        cutoff = int(time.time()) - 3600
+        now = int(time.time()) if now is None else now
+        cutoff = now - 3600
         with self.db.transaction() as run:
             expired = run(
-                """SELECT session_id, storage_key, upload_id FROM blob_uploads
+                """SELECT session_id, storage_backend, storage_key, upload_id FROM blob_uploads
                    WHERE expires_at <= ? AND storage_backend = ? ORDER BY expires_at LIMIT 500""",
                 (cutoff, self.primary.backend),
             ).fetchall()
+        with self.db.transaction(write=True) as run:
+            run("DELETE FROM blob_uploads WHERE storage_backend = 'chunked' AND expires_at <= ?", (now,))
         for row in expired:
-            key = row["storage_key"]
             try:
-                if row["upload_id"] and hasattr(self.primary, "abort_multipart_upload"):
-                    self.primary.abort_multipart_upload(key, row["upload_id"])
-                self.primary.delete(key)
+                self.delete_staged_upload(row)
             except Exception:
                 logger.warning("Failed to remove expired blob upload")
                 continue
             with self.db.transaction(write=True) as run:
                 run("DELETE FROM blob_uploads WHERE session_id = ?", (row["session_id"],))
+
+    def delete_staged_upload(self, row):
+        if row["storage_backend"] != self.primary.backend:
+            raise ValueError("Upload storage backend is unavailable")
+        key = row["storage_key"]
+        if row["upload_id"] and hasattr(self.primary, "abort_multipart_upload"):
+            self.primary.abort_multipart_upload(key, row["upload_id"])
+        self.primary.delete(key)
+
+    def delete_physical_blob(self, sha256, storage_backend, storage_key):
+        key = storage_key or blob_key(sha256)
+        if not SHA256_RE.fullmatch(sha256):
+            raise ValueError("Invalid blob SHA-256")
+        store = self.local if storage_backend == "local" else self.primary
+        if storage_backend and store.backend != storage_backend:
+            raise ValueError("Blob storage backend is unavailable")
+        store.delete(key)
+        (self.blob_dir / sha256).unlink(missing_ok=True)
 
     def response(self, digest, request, owner, *, head_only=False):
         store, key, size = self._location(owner, digest)
@@ -323,7 +346,11 @@ class BlobTransfer:
         if self.db.existing_blobs(owner, [digest]):
             return {"already_exists": True}
         multipart = body.size > body.multipart_threshold
-        if self.primary.backend == "local" or (not multipart and not body.content_md5):
+        if (
+            self.primary.backend == "local"
+            or (not multipart and not body.content_md5)
+            or (multipart and not getattr(body, "supports_unsigned_multipart", False))
+        ):
             return {"already_exists": False, "mode": "proxy", "direct": False,
                     "method": "PUT", "url": f"/api/blobs/{digest}"}
 
@@ -363,13 +390,23 @@ class BlobTransfer:
             raise HTTPException(409, "Object verification failed")
         return meta
 
-    def commit(self, owner, digest, body):
-        pending = self.db.pending_blob_upload(owner, digest, body.session_id)
-        if pending is None:
-            # Idempotent retries can only verify an object already bound to this owner.
-            store, key, _ = self._location(owner, digest)
-            self._verified(store, key, body.size, digest)
-            return {"status": "ok", "sha256": digest, "stored": False}
+    def commit(self, owner, digest, body, check_upload):
+        with self.db.blob_write(owner, digest):
+            check_upload()
+            pending = self.db.pending_blob_upload(owner, digest, body.session_id, backend=self.primary.backend)
+            if pending is None:
+                # Idempotent retries can only verify an object already bound to this owner.
+                store, key, _ = self._location(owner, digest)
+                self._verified(store, key, body.size, digest)
+                return {"status": "ok", "sha256": digest, "stored": False}
+            stored = self._commit_upload(owner, digest, body, pending)
+        try:
+            self.primary.delete(pending["storage_key"])
+        except Exception:
+            logger.warning("Failed to remove staged blob after commit")
+        return {"status": "ok", "sha256": digest, "stored": stored}
+
+    def _commit_upload(self, owner, digest, body, pending):
         if pending["size"] != body.size or pending["storage_backend"] != self.primary.backend:
             raise HTTPException(409, "Upload session mismatch")
         source = pending["storage_key"]
@@ -411,13 +448,8 @@ class BlobTransfer:
                 except ValueError as exc:
                     raise HTTPException(409, "Content-MD5 mismatch") from exc
             self._publish_bytes(key, digest, data, pending["content_type"], pending["content_md5"])
-        stored = self.db.put_blob_owner(owner, digest, size=body.size, backend=self.primary.backend,
-                                        key=key, session_id=pending["session_id"])
-        try:
-            self.primary.delete(source)
-        except Exception:
-            logger.warning("Failed to remove staged blob after commit")
-        return {"status": "ok", "sha256": digest, "stored": stored}
+        return self.db.put_blob_owner(owner, digest, size=body.size, backend=self.primary.backend,
+                                      key=key, session_id=pending["session_id"])
 
 
 class ChunkedUploadStore:
@@ -537,6 +569,19 @@ class ChunkedUploadStore:
         with self._lock:
             return self._cleanup_expired(time.time() if now is None else now)
 
+    def discard_account(self, account: str) -> None:
+        with self._lock:
+            for upload_id, (_, owner, _) in list(self._completed.items()):
+                if owner == account:
+                    del self._completed[upload_id]
+            for session_dir in self._session_dirs():
+                upload_id = session_dir.name
+                if upload_id in self._active_writes or upload_id in self._completing:
+                    continue
+                meta = self._read_meta(session_dir)
+                if meta and meta.get("account") == account:
+                    shutil.rmtree(session_dir, ignore_errors=True)
+
     def _get_session(self, account: str, upload_id: str) -> tuple[Path, dict[str, Any]]:
         if not _UPLOAD_ID_RE.fullmatch(upload_id):
             raise HTTPException(404, "Upload session not found")
@@ -551,23 +596,27 @@ class ChunkedUploadStore:
 
     def get_upload_sha256(self, account: str, upload_id: str) -> str:
         """Look up the digest of a session owned by the caller."""
+        return self.get_upload_info(account, upload_id)[0]
+
+    def get_upload_info(self, account: str, upload_id: str) -> tuple[str, int]:
         with self._lock:
             completed = self._lookup_completed(account, upload_id)
             if completed is not None:
-                return completed["sha256"]
+                return completed["sha256"], completed["size"]
             _, meta = self._get_session(account, upload_id)
-            return meta["sha256"]
+            return meta["sha256"], meta["totalSize"]
 
     def init_upload(
         self, account: str, sha256: str, total_size: int, chunk_size: int, content_type: str,
-        *, blob_exists: bool,
+        *, blob_exists: bool, max_blob_bytes: int | None = None,
     ) -> dict:
         with self._lock:
             now = time.time()
             self._cleanup_expired(now)
             if not SHA256_RE.fullmatch(sha256):
                 raise HTTPException(422, "Invalid SHA-256 digest")
-            if not 0 <= total_size <= self.max_blob_bytes:
+            limit = self.max_blob_bytes if max_blob_bytes is None else max_blob_bytes
+            if not 0 <= total_size <= limit:
                 raise HTTPException(422, "Total size exceeds the supported blob size range")
             if not 1 <= chunk_size <= MAX_CHUNK_BYTES:
                 raise HTTPException(422, "Chunk size exceeds the supported range")
@@ -748,3 +797,119 @@ class ChunkedUploadStore:
                     event = self._completion_events.pop(upload_id, None)
                     if event is not None:
                         event.set()
+
+
+class GuardedUploads:
+    """Share upload accounting and publication between core and edge routes."""
+
+    def __init__(self, db, access_guard, upload_store, blob_dir):
+        self.db = db
+        self.access_guard = access_guard
+        self.upload_store = upload_store
+        self.blob_dir = blob_dir
+
+    async def receive(self, request, account, sha256, *, max_blob_bytes, store_file):
+        access = await self.access_guard.require(account)
+        content_length = request.headers.get("content-length", "")
+        if content_length.isascii() and content_length.isdecimal() and len(content_length) <= 20:
+            await run_in_threadpool(
+                self.access_guard.check_upload, account, sha256, int(content_length), access,
+                max_blob_bytes=max_blob_bytes,
+            )
+        limit = self.access_guard.max_file_bytes(access, max_blob_bytes)
+        try:
+            source = await receive_blob_file(request.stream(), self.blob_dir, sha256, max_blob_bytes=limit)
+        except AccessError:
+            self.access_guard.invalidate(account)
+            raise
+        try:
+            access = await self.access_guard.require(account)
+            stored = await run_in_threadpool(
+                self._store, account, sha256, source, source.stat().st_size, access,
+                max_blob_bytes=max_blob_bytes, store_file=store_file,
+            )
+        finally:
+            source.unlink(missing_ok=True)
+        return {"sha256": sha256, "stored": stored}
+
+    def _store(self, account, sha256, source, size, access, *, max_blob_bytes, store_file, upload_id=None):
+        with self.db.blob_write(account, sha256):
+            if upload_id and not self.db.pending_blob_upload(account, sha256, upload_id, backend="chunked"):
+                raise HTTPException(404, "Upload session not found")
+            self.access_guard.check_upload(account, sha256, size, access, max_blob_bytes=max_blob_bytes)
+            stored = store_file(account, sha256, source)
+        self.access_guard.invalidate(account)
+        return stored
+
+    def init(self, account, body, access, *, max_blob_bytes):
+        self.access_guard.check_upload(account, body.sha256, body.totalSize, access, max_blob_bytes=max_blob_bytes)
+        result = self.upload_store.init_upload(
+            account, body.sha256, body.totalSize, body.chunkSize, body.contentType,
+            blob_exists=bool(self.db.existing_blobs(account, [body.sha256])),
+            max_blob_bytes=self.access_guard.max_file_bytes(access, max_blob_bytes),
+        )
+        upload_id = result.get("uploadId")
+        if upload_id:
+            with self.db.blob_write(account, body.sha256):
+                self.access_guard.check_upload(
+                    account, body.sha256, body.totalSize, access, max_blob_bytes=max_blob_bytes,
+                )
+                self.db.record_blob_upload(
+                    account, body.sha256, upload_id, body.totalSize, "chunked", upload_id,
+                    body.contentType, None, None, self._chunk_expiry(),
+                )
+        return result
+
+    def _chunk_expiry(self):
+        return math.ceil(time.time() + self.upload_store.ttl_seconds)
+
+    async def put_chunk(self, account, upload_id, index, stream):
+        result = await self.upload_store.put_chunk(
+            account, upload_id, index, stream,
+            blob_owned=lambda digest: bool(self.db.existing_blobs(account, [digest])),
+        )
+        if not result.get("alreadyExists"):
+            await run_in_threadpool(self.db.refresh_blob_upload, account, upload_id, self._chunk_expiry())
+        return result
+
+    def complete(self, account, upload_id, access, *, max_blob_bytes, store_file):
+        sha256, size = self.upload_store.get_upload_info(account, upload_id)
+        self.access_guard.check_upload(account, sha256, size, access, max_blob_bytes=max_blob_bytes)
+        result = self.upload_store.complete_upload(
+            account, upload_id, target_dir=self.blob_dir,
+            on_complete=lambda source, actual_size: self._store(
+                account, sha256, source, actual_size, access, max_blob_bytes=max_blob_bytes,
+                store_file=store_file, upload_id=upload_id,
+            ),
+            blob_owned=lambda digest: bool(self.db.existing_blobs(account, [digest])),
+        )
+        self.db.finish_blob_upload(account, upload_id)
+        return result
+
+
+def run_media_gc(
+    db, blobs: BlobTransfer, *, grace_hours: float = 24.0, trash_retention_days: int = 30,
+    now: int | None = None,
+) -> dict:
+    now = int(time.time()) if now is None else now
+    trash = db.purge_expired_trash(retention_days=trash_retention_days, now=now)
+    detached_drafts_purged = db.purge_expired_detached_drafts(now=now)
+    db.gc_snapshots(now=now * 1000)
+    blobs.cleanup_expired(now=now)
+    stats = db.sync_blob_orphans(now)
+    cutoff = now - int(grace_hours * 3600)
+    deleted = []
+    for sha256 in db.orphan_blob_candidates(now, cutoff):
+        try:
+            if db.delete_orphan_blob(sha256, now, cutoff, blobs.delete_physical_blob):
+                deleted.append(sha256)
+        except Exception as exc:
+            logger.warning("Orphan blob cleanup failed: %s", type(exc).__name__)
+    return {
+        "purged_trash_workspaces": trash["purged_workspaces"],
+        "detached_drafts_purged": detached_drafts_purged,
+        "deleted_blobs": deleted,
+        "deleted_count": len(deleted),
+        "marked_unreferenced": stats["marked_unreferenced"] + trash["marked_unreferenced"],
+        "rescued": stats["rescued"],
+    }

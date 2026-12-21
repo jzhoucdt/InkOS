@@ -55,7 +55,9 @@ def stroke_op(op_id, *, action="put", timestamp=100):
 def test_health(client, path):
     response = client.get(path)
     assert response.status_code == 200
-    assert response.json() == {"status": "ok"}
+    assert response.json()["status"] == "ok"
+    assert response.json()["server_version"] == "0.9.0"
+    assert response.json()["api_version"] == "1"
 
 
 def test_sha256_checked_and_deduplicated(client):
@@ -720,7 +722,7 @@ def test_resolve_bearer_supports_long_tokens_and_isolated_accounts():
 
     app = create_app(Database("sqlite:///:memory:"), require_auth=True, resolve_bearer=resolve)
     with TestClient(app) as client:
-        assert client.get("/api/health").json() == {"status": "ok"}
+        assert client.get("/api/health").json()["status"] == "ok"
         assert client.get("/api/auth/me", headers={"Authorization": f"Bearer {first_token}a"}).status_code == 401
         assert resolutions == []
 

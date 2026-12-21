@@ -2,8 +2,8 @@
   --lg-modal-bg: light-dark(rgba(250, 251, 253, .92), rgba(28, 30, 35, .95));
   --ink-text-secondary: light-dark(#484b53, #e0e2e9);
   --ink-text-muted: light-dark(#63666d, #c9cdd5);
-  --accent: light-dark(#007AFF, #0A84FF);
-  --accent-hover: color-mix(in srgb, var(--accent) 88%, black);
+  --accent: var(--fv-accent-fill);
+  --accent-hover: var(--fv-accent-fill-hover);
   --accent-soft: color-mix(in srgb, var(--accent) 12%, transparent);
   --accent-ring: color-mix(in srgb, var(--accent) 32%, transparent);
   --export-pad: 22px;
@@ -276,6 +276,7 @@ html.is-kbd-nav .export-mode-card[aria-pressed="true"]:focus-visible {
 
 .export-submit {
   --lg-prominent-bg: var(--accent);
+  --lg-prominent-fg: var(--fv-accent-text-on);
 }
 
 .export-submit:hover:not(:disabled) {

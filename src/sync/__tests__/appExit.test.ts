@@ -72,6 +72,27 @@ describe('native exit integration', () => {
 });
 
 describe('web exit integration', () => {
+  it('keeps local-only workspace and child content out of the exit upload body', () => {
+    const root = { ...newDocument('board', 'private', 'private'), syncState: 'local-only' as const };
+    const child = { ...newDocument('board', 'child', 'child'), parentWorkspaceId: root.id };
+    useInkStore.setState({ documents: [root, child] });
+    expect(keepaliveBody([
+      createSyncOperation('documents', root.id, root.id, root),
+      createSyncOperation('strokes', child.id, 'private-ink', { id: 'private-ink' }), note,
+    ])).toBe(JSON.stringify({ operations: [note] }));
+  });
+
+  it('filters queued local-only child operations using database metadata absent from memory', async () => {
+    const root = { ...newDocument('board', 'private', 'private'), syncState: 'local-only' as const };
+    const child = { ...newDocument('board', 'child', 'child'), parentWorkspaceId: root.id };
+    await inkDb.documents.bulkPut([root, child]);
+    await inkDb.syncOps.put(createSyncOperation('notes', child.id, 'private-note', { id: 'private-note' }));
+    dispose = installWebExitGuard(() => settings, sync);
+    await vi.waitFor(() => expect(unload()).toBe(true));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    window.dispatchEvent(new Event('pagehide'));
+    expect(fetch).not.toHaveBeenCalled();
+  });
   it('checks pending operations even with sync disabled and removes its listeners on cleanup', async () => {
     useInkStore.setState({ workspaceSettings: { ...settings, syncEnabled: false } });
     dispose = installWebExitGuard(() => undefined, sync);

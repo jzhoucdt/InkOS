@@ -1,0 +1,145 @@
+/*
+ * MIT License
+ * Copyright (c) 2026 Zheyue (Nanjing) Technology Co., Ltd.
+ * Source: folven-tokens.json (v1.0.0)
+ * Source-SHA256: 07ba9951c078f730ddbf0a1a33b2c1bd091885316864eebefb3f6a228e7c6915
+ * Body-SHA256: ec2ad712799732659e45a154fdebfd2d3a2c918fa0f4c6c6e1c9bda77cf68b6a
+ */
+:root {
+  --fv-bg-canvas: #FFFFFF;
+  --fv-bg-raised: #FAFAFA;
+  --fv-bg-subtle: #F4F4F5;
+  --fv-bg-muted: #EBEBED;
+  --fv-canvas-stage: #F0F0F2;
+  --fv-border-hair: #E4E4E7;
+  --fv-border-control: #C8C9D0;
+  --fv-border-strong: #A1A1AA;
+  --fv-ink-primary: #0A0A0A;
+  --fv-ink-secondary: #525258;
+  --fv-ink-tertiary: #6E6E77;
+  --fv-ink-muted: #8C8C94;
+  --fv-accent-fill: #0A0A0A;
+  --fv-accent-fill-hover: #27272A;
+  --fv-accent-text-on: #FFFFFF;
+  --fv-accent-soft: rgba(10, 10, 10, 0.07);
+  --fv-focus-ring: rgba(10, 10, 10, 0.28);
+  --fv-ok: #2D7A4F;
+  --fv-ok-bg: rgba(45, 122, 79, 0.09);
+  --fv-ok-border: rgba(45, 122, 79, 0.32);
+  --fv-warn: #A16207;
+  --fv-warn-bg: rgba(161, 98, 7, 0.09);
+  --fv-warn-border: rgba(161, 98, 7, 0.32);
+  --fv-danger: #C0392B;
+  --fv-danger-bg: rgba(192, 57, 43, 0.09);
+  --fv-danger-border: rgba(192, 57, 43, 0.32);
+  --fv-info: #1D6FA4;
+  --fv-info-bg: rgba(29, 111, 164, 0.09);
+  --fv-info-border: rgba(29, 111, 164, 0.32);
+  --fv-ceramic-bg: linear-gradient(180deg, #FFFFFF 0%, #FAFAFB 65%, #F1F2F5 100%);
+  --fv-ceramic-rim: rgba(10, 10, 10, 0.12);
+  --fv-ceramic-rim-dark: rgba(10, 10, 10, 0.18);
+  --fv-glass-l0: rgba(255, 255, 255, 0.56);
+  --fv-glass-l1: rgba(255, 255, 255, 0.56);
+  --fv-glass-l2: rgba(255, 255, 255, 0.56);
+  --fv-glass-l3: rgba(255, 255, 255, 0.56);
+  --fv-glass-rim: rgba(255, 255, 255, 0.95);
+  --fv-glass-blur-sm: 8px;
+  --fv-glass-blur-md: 16px;
+  --fv-glass-blur-lg: 24px;
+  --fv-shadow-xs: 0 1px 2px rgba(10, 10, 10, 0.05);
+  --fv-shadow-sm: 0 2px 6px rgba(10, 10, 10, 0.06);
+  --fv-shadow-md: 0 8px 24px rgba(10, 10, 10, 0.08);
+  --fv-shadow-lg: 0 16px 48px rgba(10, 10, 10, 0.12);
+  --fv-shadow-ceramic: 0 12px 28px rgba(15, 20, 30, 0.10), 0 2px 5px rgba(15, 20, 30, 0.06);
+  --fv-shadow-ceramic-sm: 0 4px 12px rgba(15, 20, 30, 0.08);
+  --fv-r-xs: 6px;
+  --fv-r-sm: 8px;
+  --fv-r-md: 12px;
+  --fv-r-lg: 16px;
+  --fv-r-xl: 20px;
+  --fv-r-pill: 9999px;
+  --fv-font-sans: "Inter Variable", "Inter", "Noto Sans SC", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --fv-font-mono: "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, SFMono-Regular, Consolas, monospace;
+  --fv-leading-tight: 1.25;
+  --fv-leading-control: 1.4;
+  --fv-leading-body: 1.6;
+  --fv-leading-prose-zh: 1.72;
+  --fv-tracking-display: -0.025em;
+  --fv-tracking-body: 0;
+  --fv-tracking-zh: 0.01em;
+  --fv-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --fv-dur-fast: 120ms;
+  --fv-dur-base: 200ms;
+  --fv-dur-slow: 300ms;
+  --fv-switcher-w-single: 248px;
+  --fv-switcher-w-grid: 420px;
+  --fv-z-dropdown: 40;
+  --fv-z-modal: 60;
+  --fv-z-toast: 80;
+}
+
+:root.dark, [data-theme="dark"] {
+  --fv-bg-canvas: #0F1012;
+  --fv-bg-raised: #161719;
+  --fv-bg-subtle: #1D1E22;
+  --fv-bg-muted: #26272C;
+  --fv-canvas-stage: #141416;
+  --fv-border-hair: #2E2F35;
+  --fv-border-control: #3E404A;
+  --fv-border-strong: #525560;
+  --fv-ink-primary: #ECEDEF;
+  --fv-ink-secondary: #A0A4AE;
+  --fv-ink-tertiary: #8B909C;
+  --fv-ink-muted: #6C707B;
+  --fv-accent-fill: #ECEDEF;
+  --fv-accent-fill-hover: #FFFFFF;
+  --fv-accent-text-on: #0F1012;
+  --fv-accent-soft: rgba(236, 237, 239, 0.12);
+  --fv-focus-ring: rgba(236, 237, 239, 0.36);
+  --fv-ok: #3DAD6B;
+  --fv-ok-bg: rgba(61, 173, 107, 0.14);
+  --fv-ok-border: rgba(61, 173, 107, 0.38);
+  --fv-warn: #F59E0B;
+  --fv-warn-bg: rgba(245, 158, 11, 0.12);
+  --fv-warn-border: rgba(245, 158, 11, 0.4);
+  --fv-danger: #F26B61;
+  --fv-danger-bg: rgba(242, 107, 97, 0.14);
+  --fv-danger-border: rgba(242, 107, 97, 0.42);
+  --fv-info: #5B86FF;
+  --fv-info-bg: rgba(91, 134, 255, 0.12);
+  --fv-info-border: rgba(91, 134, 255, 0.4);
+  --fv-ceramic-bg: linear-gradient(180deg, #FFFFFF 0%, #FAFAFB 65%, #F1F2F5 100%);
+  --fv-ceramic-rim: rgba(10, 10, 10, 0.12);
+  --fv-ceramic-rim-dark: rgba(10, 10, 10, 0.18);
+  --fv-glass-l0: rgba(15, 16, 18, 0.56);
+  --fv-glass-l1: rgba(15, 16, 18, 0.56);
+  --fv-glass-l2: rgba(15, 16, 18, 0.56);
+  --fv-glass-l3: rgba(15, 16, 18, 0.56);
+  --fv-glass-rim: rgba(255, 255, 255, 0.95);
+  --fv-glass-blur-sm: 8px;
+  --fv-glass-blur-md: 16px;
+  --fv-glass-blur-lg: 24px;
+  --fv-shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.22);
+  --fv-shadow-sm: 0 3px 8px rgba(0, 0, 0, 0.28);
+  --fv-shadow-md: 0 10px 28px rgba(0, 0, 0, 0.36);
+  --fv-shadow-lg: 0 18px 52px rgba(0, 0, 0, 0.48);
+  --fv-shadow-ceramic: 0 14px 30px rgba(0, 0, 0, 0.45);
+  --fv-shadow-ceramic-sm: 0 5px 14px rgba(0, 0, 0, 0.32);
+}
+
+.fv-prose:lang(zh), .fv-prose:lang(zh-CN), .fv-prose:lang(zh-Hans) {
+  line-height: var(--fv-leading-prose-zh);
+  letter-spacing: var(--fv-tracking-zh);
+}
+
+.fv-tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --fv-dur-fast: 0ms;
+    --fv-dur-base: 0ms;
+    --fv-dur-slow: 0ms;
+  }
+}

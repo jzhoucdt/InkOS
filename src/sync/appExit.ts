@@ -1,12 +1,15 @@
 import { invoke } from '@tauri-apps/api/core';
 import { liveQuery } from 'dexie';
-import { inkDb } from '../db/inkDb';
+import { inkDb, type AccountOwned } from '../db/inkDb';
+import type { InkDocument } from '../types/ink';
 import { hasPendingLibraryWrites } from '../store/library';
 import { hasActiveUploads, useTransferStore } from '../store/transferStore';
 import { useInkStore } from '../store/useInkStore';
 import { isExitDirty, type ExitDirtyState } from './exitSyncGuard';
 import { stripSyncOperationLegacyPayload } from './legacySyncPayload';
 import { createSyncClient, type SyncConfig, type SyncOperation } from './syncClient';
+import { blockedSyncDocumentIds, cleanDocumentForSync, cloudDocumentSources, documentBlobHashes, localOnlyDocumentIds,
+  trashedDocumentIds } from './workspaceBlobReferences';
 
 export const pendingExitKey = 'pending-sync-on-exit';
 const EXIT_KEEPALIVE_DEBOUNCE_MS = 250;
@@ -52,14 +55,23 @@ export function keepaliveBody(ops: SyncOperation[]): string | undefined {
   const encoder = new TextEncoder();
   let bytes = encoder.encode('{"operations":[]}').length;
   const parts: string[] = [];
+  const documents = useInkStore.getState().documents;
+  const blocked = localOnlyDocumentIds(documents);
+  const trashed = trashedDocumentIds(documents);
   for (const op of ops) {
+    if (op.collection === 'documents' && op.action === 'put' && op.value && typeof op.value === 'object' &&
+      'syncState' in op.value && op.value.syncState === 'local-only') blocked.add(op.documentId);
+  }
+  for (const op of ops) {
+    if (blocked.has(op.documentId) || trashed.has(op.documentId)) continue;
     if (op.lastConflict || op.collection === 'workspaceSnapshots' || op.collection === 'sessionState') continue;
     let operation = stripSyncOperationLegacyPayload(op);
     if (op.collection === 'documents' && op.action === 'put') {
-      const doc = op.value as { sourceSha256?: string; updatedAt?: number } | undefined;
-      // File metadata must wait for blob upload. The untouched starter board stays local.
-      if (!doc || doc.sourceSha256 || (op.entityId === 'default' && doc.updatedAt === 0)) continue;
-      operation = { ...op, value: { ...doc, syncState: 'synced', syncError: undefined, coverDataUrl: null } };
+      const doc = op.value === undefined ? undefined : cloudDocumentSources(op.value as InkDocument);
+      // Required files must wait for blob upload. Cover hashes can travel before the optional cache bytes.
+      if (!doc || doc.trashedAt != null || documentBlobHashes(doc).length || (op.entityId === 'default' && doc.updatedAt === 0)) continue;
+      const { ownerAccountId: _owner, ...wire } = operation as SyncOperation & AccountOwned;
+      operation = { ...wire, value: cleanDocumentForSync(doc) };
     }
     const part = JSON.stringify(operation);
     const size = encoder.encode(part).length + Number(parts.length > 0);
@@ -90,7 +102,8 @@ export function installWebExitGuard(getConfig: () => SyncConfig | undefined, syn
     const generation = refreshGeneration;
     try {
       const operations = await inkDb.syncOps.limit(KEEPALIVE_OPERATION_LIMIT).toArray();
-      if (!disposed && generation === refreshGeneration) body = keepaliveBody(operations);
+      const blocked = await blockedSyncDocumentIds(operations.map((op) => op.documentId));
+      if (!disposed && generation === refreshGeneration) body = keepaliveBody(operations.filter((op) => !blocked.has(op.documentId)));
     } catch {
       if (!disposed && generation === refreshGeneration) body = undefined;
     }
@@ -136,7 +149,8 @@ export function installWebExitGuard(getConfig: () => SyncConfig | undefined, syn
     if (!body || !bound || !config || config.serverUrl !== settings.serverUrl ||
         config.authToken !== settings.authToken || config.accountId !== settings.accountId) return;
     // Only normal sync can acknowledge or remove queued operation IDs.
-    void createSyncClient(config).pushKeepalive(body).catch(() => undefined);
+    const currentBody = keepaliveBody((JSON.parse(body) as { operations: SyncOperation[] }).operations);
+    if (currentBody) void createSyncClient(config).pushKeepalive(currentBody).catch(() => undefined);
   }
 
   function persistHidden() {

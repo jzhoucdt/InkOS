@@ -17,6 +17,8 @@ import {
   addNamedCanvasToWorkspace, dropDockResource, focusDockGroup, focusOrOpenDockResource, openDockTarget, openTab, resizeDockSplit, setDockCompanionPin,
   convertQuickPdf, openWorkspaceResourceInNextPane, sameValue, updateDocument, updateReadingState,
 } from '../store/library';
+import { guestDockLayoutDiffers, guestDockStorageKey, getGuestDockOverride, initializeGuestDockOverride,
+  resetGuestDockOverride, subscribeGuestDockOverride } from '../store/guestDockLayout';
 import { documentReferenceWorkspace, openDocumentReference, openResourceAnchor } from '../store/spatialLinkNavigation';
 import { BlockDocumentPane } from '../blocknote/blockWorkspace';
 import { ImageWorkspace } from '../image/ImageWorkspace';
@@ -53,6 +55,7 @@ import { captureFolderDrop, extractFolderDrop, sha256Bytes } from '../utils/fold
 import { composeWorkspaceCover, createWorkspaceCoverTriggers } from '../export/workspaceCover';
 import type { ImportFolders } from './FolderImportPicker';
 import { hasWorkspaceFileDrag, WorkspaceExplorer } from './WorkspaceExplorer';
+import { ExternalDriveModal } from './ExternalDriveModal';
 import './spatialLink.css';
 import './timeMachine.css';
 import './studyWorkspace.css';
@@ -379,7 +382,7 @@ interface StudyWorkspaceViewProps {
   preloadedSource?: { id: string; name: string; bytes: Uint8Array; sha256?: string } | null;
   /** Picks a file and attaches it to this workspace (`+ 添加资料`). Resolves with the new resource, if any. */
   onImport?(): Promise<WorkspaceResource | undefined> | void;
-  onAttachFiles?(files: File[], groupId?: string | null): Promise<WorkspaceResource[]>;
+  onAttachFiles?(files: File[], groupId?: string | null, origins?: import('../types/ink').ExternalFileOrigin[]): Promise<WorkspaceResource[]>;
   onImportFolders?: ImportFolders;
   /** Fallback when a clip's source document is not part of this workspace. */
   onClipSource?(docId: string, page: number): void;
@@ -393,6 +396,7 @@ interface StudyWorkspaceViewProps {
   popout?: { winId: string; tab: DockTab; renderHeader(page: number, toolbar: ReactNode): ReactNode };
   incomingNavigation?: { workspaceId: string; target: SpatialAnchor } | null;
   enablePopout?: boolean;
+  shareScopeKey?: string;
 }
 
 interface LinkToast { linkId: string; text: string }
@@ -430,14 +434,43 @@ function FollowDockTarget({ workspaceId, peerId, workspaceDocIds, focusedTarget,
 export const StudyWorkspaceView = memo(function StudyWorkspaceView({ doc: rootDoc, documents: allDocuments,
   pptxToast, onDismissPptxToast, preloadedSource, onImport, onAttachFiles, onImportFolders, onClipSource,
   registerFit, onAuthExpired, onExportPages, readOnly: readOnlyProp = false, onCanvasZoom, renderDockTabActions, popout,
-  incomingNavigation, enablePopout = false, allowedResourceIds }: StudyWorkspaceViewProps) {
+  incomingNavigation, enablePopout = false, allowedResourceIds, shareScopeKey }: StudyWorkspaceViewProps) {
   const workspaceDocs = useWorkspaceDocuments(rootDoc, allDocuments);
+  const guest = useCollabStore((state) => state.mode === 'guest' && state.workspaceId === rootDoc.id);
+  const activeShareToken = useCollabStore((state) => state.mode === 'guest' && state.workspaceId === rootDoc.id ? state.shareToken : null);
+  const guestLayoutKey = guestDockStorageKey(rootDoc.id, shareScopeKey ?? activeShareToken);
   const { winId, tab: popoutTab } = popout ?? {};
-  const config = useMemo(() => {
+  const ownerConfig = useMemo(() => {
     const resolved = resolveStudyWorkspace(workspaceDocs[0], workspaceDocs);
     const layout = popoutTab && winId ? withDockLayout(resolved, createDockGroup(winId, [popoutTab]), winId) : resolved;
     return authorizedWorkspaceView(layout, allowedResourceIds);
   }, [workspaceDocs, popoutTab, winId, allowedResourceIds]);
+  const subscribeGuestLayout = useCallback((listener: () => void) => guest
+    ? subscribeGuestDockOverride(guestLayoutKey, listener) : () => undefined, [guest, guestLayoutKey]);
+  const readGuestLayout = useCallback(() => guest ? getGuestDockOverride(guestLayoutKey) ?? null : null, [guest, guestLayoutKey]);
+  const guestLayout = useSyncExternalStore(subscribeGuestLayout, readGuestLayout, () => null);
+  useLayoutEffect(() => {
+    if (!guest) return;
+    const knownDocumentIds = new Set(workspaceDocs.map(({ id }) => id));
+    const knownResourceIds = new Set(ownerConfig.resources.flatMap(({ id, docId }) => [id, ...(docId ? [docId] : [])]));
+    initializeGuestDockOverride(guestLayoutKey, {
+      dockRoot: ownerConfig.dockRoot,
+      dockPreset: ownerConfig.dockPreset,
+      activeGroupId: ownerConfig.activeGroupId,
+    }, (tab) => Boolean(resourceForDockTab(tab, ownerConfig))
+      && (!tab.docId || knownDocumentIds.has(tab.docId) || knownResourceIds.has(tab.docId)));
+  }, [guest, guestLayoutKey, ownerConfig, workspaceDocs]);
+  const config = useMemo(() => {
+    const local = guest && guestLayout ? { ...ownerConfig, ...guestLayout } : ownerConfig;
+    return authorizedWorkspaceView(local, allowedResourceIds);
+  }, [allowedResourceIds, guest, guestLayout, ownerConfig]);
+  const ownerDockLayout = useMemo(() => ({
+    dockRoot: ownerConfig.dockRoot,
+    dockPreset: ownerConfig.dockPreset,
+    activeGroupId: ownerConfig.activeGroupId,
+  }), [ownerConfig]);
+  const guestLayoutDiverged = guest && guestDockLayoutDiffers(guestLayout ?? undefined, ownerDockLayout);
+  const restoreOwnerLayout = useCallback(() => resetGuestDockOverride(guestLayoutKey, ownerDockLayout), [guestLayoutKey, ownerDockLayout]);
   const documents = useMemo(() => {
     if (allowedResourceIds == null) return workspaceDocs;
     const ids = new Set(config.resources.map((resource) => resource.docId ?? resource.id));
@@ -465,8 +498,7 @@ export const StudyWorkspaceView = memo(function StudyWorkspaceView({ doc: rootDo
   const syncState = useSyncExternalStore(machine.subscribe, machine.getState);
   const syncContext = useMemo(() => ({ machine, state: syncState }), [machine, syncState]);
   const catchingUp = syncState.phase !== 'EDITING';
-  const readOnly = readOnlyProp || catchingUp;
-  const guest = useCollabStore((state) => state.mode === 'guest' && state.workspaceId === doc.id);
+  const readOnly = readOnlyProp;
   const browseOnly = readOnly || guest;
   const following = useCollabStore((state) => state.workspaceId === doc.id ? state.followingClientId : null);
   const followColor = useCollabStore((state) => state.participants.find((peer) => peer.clientId === following)?.color);
@@ -486,6 +518,7 @@ export const StudyWorkspaceView = memo(function StudyWorkspaceView({ doc: rootDo
   const visiblePanes = useMemo(() => getVisiblePanes(config), [config]);
 
   const [organizerPanes, setOrganizerPanes] = useState<Set<string>>(() => new Set());
+  const [externalDriveOpen, setExternalDriveOpen] = useState(false);
   const [pendingPageImport, setPendingPageImport] = useState<{ targetId: CanvasTargetId; docId: string; pages: readonly ImportPageSize[] } | null>(null);
   const [currentPageByDoc, setCurrentPageByDoc] = useState<Record<string, number>>({});
   const [panePages, setPanePages] = useState<Record<string, { docId: string; page: number }>>({});
@@ -1259,9 +1292,11 @@ export const StudyWorkspaceView = memo(function StudyWorkspaceView({ doc: rootDo
       </>}
       {popout && focusedGroup ? renderGroup(focusedGroup) : <div className="study-workspace-stage">
         <div className="study-workspace-panes" inert={restoring}>
-          {config.mode !== 'quick-pdf' && <WorkspaceExplorer workspaceId={doc.id} config={config} documents={documents} onAttach={onImport} readOnly={browseOnly}
-            allowedResourceIds={allowedResourceIds} onAttachFiles={onAttachFiles} onImportFolders={onImportFolders} onError={notify} />}
-          {config.mode === 'quick-pdf' && focusedGroup ? renderGroup(focusedGroup)
+          {config.mode !== 'quick-pdf' && <WorkspaceExplorer workspaceId={doc.id} config={config} documents={documents} onAttach={onImport} readOnly={readOnly}
+            allowExternalFolderManagement={!guest && !readOnly}
+            allowedResourceIds={allowedResourceIds} onAttachFiles={onAttachFiles} onImportFolders={onImportFolders}
+            onOpenExternalDrive={!guest && !readOnly ? () => setExternalDriveOpen(true) : undefined} onError={notify} />}
+          {config.mode === 'quick-pdf' && !guest && focusedGroup ? renderGroup(focusedGroup)
             : config.resources.length === 0 ? <div className="study-pane-status study-empty-workspace">
             <h2>当前工作区暂无资料或画布</h2>
             {!browseOnly && <div className="flex flex-wrap justify-center gap-2">
@@ -1274,14 +1309,30 @@ export const StudyWorkspaceView = memo(function StudyWorkspaceView({ doc: rootDo
                   .then((resource) => focusOrOpenDockResource(doc.id, resource.id)).catch(() => notify('无法新建画布'));
               }}><Plus size={15} />新建画布</LiquidPillButton>
             </div>}
-          </div> : <DockViewport root={config.dockRoot} preset={config.dockPreset} renderGroup={renderGroup} onResize={resize} readOnly={browseOnly} />}
+            </div> : <DockViewport root={config.dockRoot} preset={config.dockPreset} renderGroup={renderGroup} onResize={resize} layoutReadOnly={false} />}
         </div>
         {timeMachineOpen && <TimeMachineDrawer key={doc.id} doc={doc} restoring={restoring}
           restoreStatus={restoreStatus} onCancelRestore={cancelRestore}
           onRestore={(snapshotId) => void restoreSnapshot('workspace', snapshotId)}
           onClose={() => useInkStore.getState().setTimeMachineOpen(false)} />}
       </div>}
+      {externalDriveOpen && !guest && !readOnly && !restoring && <ExternalDriveModal workspaceId={doc.id} onAttachFiles={onAttachFiles}
+        onToast={notify} onFolderMounted={(groupId) => {
+          if (!useInkStore.getState().workspaceSidebarOpen) useInkStore.getState().toggleWorkspaceSidebar();
+          requestAnimationFrame(() => {
+            const row = Array.from(document.querySelectorAll<HTMLElement>('[data-workspace-group]'))
+              .find((element) => element.dataset.workspaceGroup === groupId);
+            row?.scrollIntoView({ block: 'nearest' });
+            row?.querySelector<HTMLButtonElement>('.workspace-explorer-row-main')?.focus();
+          });
+        }}
+        onClose={() => setExternalDriveOpen(false)} onMounted={(resource) => {
+          void focusOrOpenDockResource(doc.id, resource.id).catch(() => notify('无法打开已添加的云盘资料'));
+        }} />}
       <div className="study-stage-overlays">
+        {guestLayoutDiverged && <LiquidSurface tier="control" bucket="lg-refract-pill-sm" className="study-stage-pill guest-layout-reset">
+          <button type="button" className="tm-preview-btn" onClick={restoreOwnerLayout}>恢复房主排版</button>
+        </LiquidSurface>}
         {!browseOnly && !timeMachinePreview && !restoring && <AiBatchUndoBanner workspaceDocIds={workspaceDocIds} />}
         {catchingUp && <LiquidSurface tier="control" bucket="lg-refract-pill-sm"
           className="study-stage-pill study-sync-pill" role="status" data-phase={syncState.phase}>

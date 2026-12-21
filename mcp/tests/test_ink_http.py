@@ -89,7 +89,8 @@ def test_streamable_http_tools_and_native_image(tmp_path, monkeypatch):
         changed = rpc(client, "tools/call", {
             "name": "extract_content", "arguments": {"operation": "text", "canvasTargetId": target_id},
         }, token).json()["result"]
-        assert changed["structuredContent"]["text"] == "Changed page"
+        assert "Changed page" in changed["structuredContent"]["text"]
+        assert changed["structuredContent"]["untrustedContentNotice"]
 
         response = rpc(client, "tools/call", {
             "name": "extract_content",

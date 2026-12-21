@@ -1,4 +1,4 @@
-import { ArrowDown, ArrowUp, Eye, EyeOff, GripVertical, LockKeyhole, LockKeyholeOpen, Pencil, Plus, Trash2 } from 'lucide-react';
+import { ArrowDown, ArrowUp, Eye, EyeOff, GripVertical, LockKeyhole, LockKeyholeOpen, Pencil, Plus, ShieldCheck, Trash2 } from 'lucide-react';
 import { useId, useRef, useState, type ComponentProps } from 'react';
 import { autoLayerIdForTool, isWritableLayer, resolveImageLayerId, resolveManualLayer, resolveNoteLayerId, resolveStrokeLayerId } from '../store/layers';
 import { AI_AUTHOR_KEY, authorFilterHelper, selectDocumentLayers, useInkStore } from '../store/useInkStore';
@@ -57,6 +57,12 @@ function LayerButton({ label, ...props }: ComponentProps<'button'> & { label: st
   return <button type="button" className={rowButton} aria-label={label} title={label} {...props} />;
 }
 
+function authorColor(authorId: string): string {
+  let hash = 0;
+  for (const character of authorId) hash = (hash * 31 + character.charCodeAt(0)) | 0;
+  return `hsl(${Math.abs(hash) % 360} 72% 42%)`;
+}
+
 function LayerNameInput({ layer, ownerDocId, close }: { layer: LayerMeta; ownerDocId: string; close(): void }) {
   const cancelled = useRef(false);
   return <input aria-label={`重命名 ${layer.name}`} defaultValue={layer.name} autoFocus
@@ -92,6 +98,12 @@ export function LayerPanel({ ownerDocId, resourceKind, targetId }: {
   const contentTarget = targetId ?? `board:${ownerDocId}`;
   const strokesByTarget = useInkStore((state) => state.strokesByTarget);
   const hiddenAuthorIds = useInkStore((state) => state.hiddenAuthorIds);
+  const highlightedAuthorId = useInkStore((state) => state.highlightedAuthorId);
+  const isSharedWorkspace = useInkStore((state) => state.isSharedWorkspace);
+  const protectOwnerLayer = useInkStore((state) => state.protectOwnerLayer);
+  const workspaceOwnerUserId = useInkStore((state) => state.workspaceOwnerUserId);
+  const accountId = useInkStore((state) => state.workspaceSettings.accountId);
+  const currentUserId = accountId || (!isSharedWorkspace ? 'local' : null);
   const notesByTarget = useInkStore((state) => state.notesByTarget);
   const imagesByTarget = useInkStore((state) => state.imagesByTarget);
   const clipsByTarget = useInkStore((state) => state.clipsByTarget);
@@ -107,7 +119,16 @@ export function LayerPanel({ ownerDocId, resourceKind, targetId }: {
 
   const currentLayer = mode === 'auto' ? toolLayer : resolveManualLayer(layers, selected)?.id;
   const occupied = new Set<LayerId>();
-  const authors = new Set<string>();
+  const authors = new Map<string, { name: string; count: number }>();
+  const registerAuthor = (authorUserId: string, authorName?: string, strokes = 0) => {
+    const previous = authors.get(authorUserId);
+    authors.set(authorUserId, { name: authorName || previous?.name || authorUserId, count: (previous?.count ?? 0) + strokes });
+  };
+  const authorCanBeShown = (layerId: LayerId) => {
+    const layer = layers.find(({ id }) => id === layerId);
+    if (!layer) return true;
+    return layer.visible && (layer.visibility !== 'private' || layer.ownerUserId === currentUserId);
+  };
   const visibleWithoutAi = authorFilterHelper([AI_AUTHOR_KEY], layers);
   let hasAiInk = false;
   const matchesDoc = (key: string) => key === contentTarget || documentIdForTarget(key as CanvasTargetId) === ownerDocId;
@@ -116,17 +137,27 @@ export function LayerPanel({ ownerDocId, resourceKind, targetId }: {
     for (const stroke of list) {
       const layerId = resolveStrokeLayerId(stroke, layers);
       occupied.add(layerId);
-      if (stroke.authorUserId) authors.add(stroke.authorUserId);
+      if (stroke.authorUserId && authorCanBeShown(layerId)) registerAuthor(stroke.authorUserId, stroke.authorName, 1);
       if (!hasAiInk && !visibleWithoutAi(stroke)) hasAiInk = true;
     }
   }
-  if (hasAiInk) authors.add(AI_AUTHOR_KEY);
+  if (hasAiInk) authors.set(AI_AUTHOR_KEY, { name: 'AI', count: Object.entries(strokesByTarget)
+    .filter(([key]) => matchesDoc(key)).flatMap(([, list]) => list).filter((stroke) => !visibleWithoutAi(stroke)).length });
   for (const [key, list] of Object.entries(notesByTarget)) {
-    if (matchesDoc(key)) list.forEach((note) => occupied.add(resolveNoteLayerId(note, layers)));
+    if (matchesDoc(key)) list.forEach((note) => {
+      const layerId = resolveNoteLayerId(note, layers);
+      occupied.add(layerId);
+      if (note.authorUserId && authorCanBeShown(layerId)) registerAuthor(note.authorUserId, note.authorName);
+    });
   }
   for (const collection of [imagesByTarget, clipsByTarget, docRefsByTarget, pageFramesByTarget]) {
-    for (const [key, list] of Object.entries<{ layerId?: LayerId }[]>(collection)) {
-      if (matchesDoc(key)) list.forEach((image) => occupied.add(resolveImageLayerId(image, layers)));
+    for (const [key, list] of Object.entries<{ layerId?: LayerId; authorUserId?: string; authorName?: string }[]>(collection)) {
+      if (!matchesDoc(key)) continue;
+      list.forEach((image) => {
+        const layerId = resolveImageLayerId(image, layers);
+        occupied.add(layerId);
+        if (image.authorUserId && authorCanBeShown(layerId)) registerAuthor(image.authorUserId, image.authorName);
+      });
     }
   }
 
@@ -155,21 +186,37 @@ export function LayerPanel({ ownerDocId, resourceKind, targetId }: {
         className="inline-flex h-7 items-center gap-1 rounded-full px-2 text-[11px] font-medium text-[var(--accent)] hover:bg-[var(--accent-soft)]">
         <Plus className={icon} strokeWidth={1.5} aria-hidden="true" />新建
       </button>
+      <button type="button" aria-label="新建私有草稿层" onClick={() => actions.createPrivateDraftLayer(ownerDocId)}
+        className="inline-flex h-7 items-center gap-1 rounded-full px-2 text-[11px] font-medium text-[var(--ink-text-secondary)] hover:bg-[var(--lg-well-hover)]">
+        <LockKeyhole className={icon} strokeWidth={1.5} aria-hidden="true" />新建私有草稿层
+      </button>
     </div>
     {authors.size > 0 && <div role="group" aria-label="作者筛选"
       className="ink-layer-authors mb-2 flex max-h-24 shrink-0 flex-wrap items-center gap-1 overflow-y-auto rounded-[13px] bg-[var(--lg-well-bg)] p-1 text-[11px]">
       <span className="px-1 text-[var(--ink-text-secondary)]">作者筛选</span>
-      {[...authors].map((key) => {
-        const label = key === AI_AUTHOR_KEY ? 'AI' : key;
+      {[...authors].map(([key, author]) => {
+        const label = author.name;
         const shown = !hiddenAuthorIds.includes(key);
         const Icon = shown ? Eye : EyeOff;
-        return <button type="button" key={key} title={label} aria-pressed={shown} onClick={() => actions.toggleAuthorVisibility(key)}
-          className="inline-flex max-w-full items-center gap-1 rounded-full px-2 py-1 aria-pressed:bg-[var(--accent-soft)] hover:bg-[var(--lg-well-hover)]">
-          <Icon className="h-3 w-3 shrink-0" aria-hidden="true" /><span className="truncate">{label}</span>
-        </button>;
+        const highlighted = highlightedAuthorId === key;
+        return <span key={key} className="inline-flex items-center gap-0.5 rounded-full bg-[var(--lg-control-bg)] pl-2 pr-0.5">
+          <button type="button" title={`高亮 ${label}`} aria-pressed={highlighted} onClick={() => actions.setHighlightedAuthorId(highlighted ? null : key)}
+            className="inline-flex max-w-full items-center gap-1 rounded-full py-1 text-[var(--ink-text-primary)] hover:text-[var(--accent)]">
+            <span className="h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: authorColor(key) }} aria-hidden="true" />
+            <span className="max-w-24 truncate">{label}</span>
+            <span className="rounded-full bg-[var(--lg-well-bg)] px-1.5 text-[10px] text-[var(--ink-text-secondary)]">{key === workspaceOwnerUserId ? '所有者' : '协作者'}</span>
+            <span className="font-mono-tabular text-[10px] text-[var(--ink-text-muted)]">{author.count}</span>
+          </button>
+          <button type="button" title={`${shown ? '隐藏' : '显示'} ${label}`} aria-label={`${shown ? '隐藏' : '显示'} ${label}`}
+            aria-pressed={shown} onClick={() => actions.toggleAuthorVisibility(key)} className="rounded-full p-1 text-[var(--ink-text-secondary)] hover:bg-[var(--lg-well-hover)]">
+            <Icon className="h-3 w-3" aria-hidden="true" />
+          </button>
+        </span>;
       })}
+      {highlightedAuthorId && <button type="button" className="rounded-full px-2 py-1 text-[var(--accent)] hover:bg-[var(--lg-well-hover)]"
+        onClick={() => actions.setHighlightedAuthorId(null)}>显示全部作者</button>}
       {hiddenAuthorIds.length > 0 && <button type="button" className="rounded-full px-2 py-1 hover:bg-[var(--lg-well-hover)]"
-        onClick={actions.resetAuthorFilter}>全部显示</button>}
+        onClick={actions.resetAuthorFilter}>显示所有笔迹</button>}
     </div>}
     <ul id={listId} className="m-0 min-h-0 max-h-[min(56dvh,360px)] list-none space-y-0.5 overflow-y-auto overscroll-contain rounded-[13px] bg-[var(--lg-well-bg)] p-1">
       {shown.map((layer, index) => {
@@ -179,6 +226,9 @@ export function LayerPanel({ ownerDocId, resourceKind, targetId }: {
         const showOpacity = opacityOpen === id || (isCurrent && opacityClosed !== id);
         const percentage = Math.round(opacity * 100);
         const deleteDisabled = locked || !layers.some((item) => item.id !== id && isWritableLayer(item));
+        const privateLayer = layer.visibility === 'private';
+        const ownerLayer = !privateLayer && isSharedWorkspace && protectOwnerLayer && Boolean(workspaceOwnerUserId) && layer.ownerUserId === workspaceOwnerUserId;
+        const sharedLayer = isSharedWorkspace && !privateLayer && !ownerLayer && layer.ownerUserId !== workspaceOwnerUserId;
         return <li key={id} data-layer-id={id} draggable={!editing}
           className={`rounded-[10px] border px-1.5 py-0.5 ${dropTarget === id ? 'border-[var(--accent)]' : 'border-transparent'} ${isCurrent
             ? 'bg-[var(--accent-soft)]' : 'hover:bg-[var(--lg-well-hover)]'}`}
@@ -212,6 +262,11 @@ export function LayerPanel({ ownerDocId, resourceKind, targetId }: {
                 {isCurrent && <span className="shrink-0 rounded-full bg-[var(--lg-well-bg)] px-1.5 text-[10px] text-[var(--accent)]">当前</span>}
               </button>}
             </div>
+            {(ownerLayer || privateLayer || sharedLayer) && <div className="flex flex-wrap gap-1 px-0.5 pb-1">
+              {ownerLayer && <span className="inline-flex items-center gap-1 rounded-full bg-[var(--lg-control-bg)] px-2 py-0.5 text-[10px] text-[var(--ink-text-secondary)]"><ShieldCheck className="h-3 w-3" aria-hidden="true" />原稿层（受保护）</span>}
+              {sharedLayer && <span className="inline-flex items-center gap-1 rounded-full bg-[var(--accent-soft)] px-2 py-0.5 text-[10px] text-[var(--accent)]">公共协作层</span>}
+              {privateLayer && <span className="inline-flex items-center gap-1 rounded-full bg-[var(--lg-control-bg)] px-2 py-0.5 text-[10px] text-[var(--ink-text-muted)]"><EyeOff className="h-3 w-3" aria-hidden="true" />私有草稿（仅自己可见）</span>}
+            </div>}
             <div className="ml-auto flex shrink-0 items-center gap-0.5">
               <button type="button" aria-expanded={showOpacity} aria-label={`${name} 不透明度 ${percentage}%`} title="调整不透明度"
                 className="font-mono-tabular min-w-9 rounded-full bg-[var(--lg-control-bg)] px-1 py-0.5 text-center text-[10px] text-[var(--ink-text-secondary)] hover:bg-[var(--lg-control-hover)]"

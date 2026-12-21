@@ -9,7 +9,7 @@
  *
  * CLI:
  *   node scripts/perf/sync-bench.mjs --sizes 1e4,5e4,1e5 --transport mock \
- *     --out bench/output/sync-baseline.json
+ *     --out bench/results/sync-baseline.json
  */
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -143,7 +143,7 @@ async function main() {
   const sizes = parseSizes(args.sizes);
   const iterations = Number(args.iterations ?? 10);
   const transportName = args.transport ?? 'mock';
-  const out = args.out ?? 'bench/output/sync-baseline.json';
+  const out = args.out ?? 'bench/results/sync-baseline.json';
 
   const batchSizes = sizes.length > 0 ? sizes : [50, 200, 500];
 

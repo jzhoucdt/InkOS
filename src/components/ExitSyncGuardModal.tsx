@@ -36,7 +36,7 @@ export function ExitSyncGuardModal(props: ExitSyncGuardDependencies) {
     dirty.hasActiveUploads && '文件上传中',
     dirty.dirtyLocalPersistence && '本地更改待保存',
   ].filter(Boolean).join(' · ');
-  const title = waiting ? '同步完成后将自动退出' : phase === 'saving' ? '正在保存到本地' : '退出 InkOS？';
+  const title = waiting ? '同步完成后将自动退出' : phase === 'saving' ? '正在保存到本地' : '退出 素幅？';
   const cancel = () => guard.current?.cancel();
   return (
     <Dialog headless title={title} className="ink-compact-dialog ink-exit-guard" onClose={cancel}>

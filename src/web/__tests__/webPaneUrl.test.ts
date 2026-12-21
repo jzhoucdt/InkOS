@@ -6,7 +6,7 @@ describe('web pane URL handling', () => {
     'javascript:alert(1)', 'file:///etc/hosts', 'data:text/html,x', 'tauri://localhost',
     'http://localhost:1420/', 'http://tauri.localhost/', 'http://localhost./', 'https://lan.local/',
     'http://127.0.0.1/', 'http://2130706433/', 'http://10.1.1.1', 'http://172.31.0.2',
-    'http://10.255.255.1', 'http://169.254.169.254/', 'https://[::1]', 'https://[::ffff:127.0.0.1]',
+    'http://192.168.0.1', 'http://169.254.169.254/', 'https://[::1]', 'https://[::ffff:127.0.0.1]',
     'https://user:pass@example.org/', 'blob:https://example.org/test',
   ])('rejects %s', (input) => {
     expect(parseWebPaneUrl(input)).toBeNull();

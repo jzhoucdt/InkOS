@@ -214,6 +214,42 @@ def _normalize_symbol_styles(latex: str) -> str:
     )
 
 
+_PLAIN_NUMBER = re.compile(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?")
+
+
+def _is_plain_constant_or_number(segment: str) -> bool:
+    return bool(_PLAIN_NUMBER.fullmatch(segment.strip()))
+
+
+def _is_single_lhs_identifier(segment: str) -> bool:
+    segment = clean_latex(segment).replace(" ", "")
+    identifier = r"(?:\\[A-Za-z]+|[A-Za-z]|[\u0370-\u03ff])(?:_\{?[A-Za-z0-9]+\}?)?"
+    return bool(re.fullmatch(rf"{identifier}(?:\({identifier}\))?", segment))
+
+
+def _select_expression_segment(segments: list[str]) -> str:
+    non_empty = [segment.strip() for segment in segments if segment.strip()]
+    if not non_empty:
+        return ""
+    if len(non_empty) == 1:
+        return non_empty[0]
+    if segments[-1].strip() == "":
+        return non_empty[-1]
+    if len(non_empty) >= 3:
+        last = non_empty[-1]
+        previous = non_empty[-2]
+        if (_is_plain_constant_or_number(last)
+                and not _is_plain_constant_or_number(previous)
+                and not _is_single_lhs_identifier(previous)):
+            return previous
+        return last
+
+    left, right = non_empty
+    if _is_single_lhs_identifier(left) and not _is_single_lhs_identifier(right):
+        return right
+    return left
+
+
 def _expression_side(latex):
     latex = latex.strip().translate(_UNICODE_MATH)
     for opening, closing in (("$$", "$$"), ("$", "$"), (r"\(", r"\)"), (r"\[", r"\]")):
@@ -224,6 +260,8 @@ def _expression_side(latex):
             break
     latex = re.sub(r"\\(?:displaystyle|textstyle|left|right)\b", "", latex)
     delimiters = []
+    segments = []
+    segment_start = 0
     for index, char in enumerate(latex):
         if char in "{([":
             delimiters.append(char)
@@ -232,11 +270,15 @@ def _expression_side(latex):
         elif char in "})]":
             if not delimiters or delimiters.pop() != {"}": "{", ")": "(", "]": "["}[char]:
                 raise SyntaxError(_SYNTAX_ERROR)
-        elif char == "=" and not delimiters:
-            latex = latex[:index]
-            break
+        elif (char == "=" and not delimiters
+              and (index == 0 or latex[index - 1] not in "<>!")
+              and (index + 1 == len(latex) or latex[index + 1] != "=")):
+            segments.append(latex[segment_start:index])
+            segment_start = index + 1
     if delimiters:
         raise SyntaxError(_SYNTAX_ERROR)
+    segments.append(latex[segment_start:])
+    latex = _select_expression_segment(segments)
     latex = clean_latex(latex)
     return re.sub(r"\\(?:qquad|quad)\b|\\[,;! ]|[\s~]+", " ", latex).strip()
 

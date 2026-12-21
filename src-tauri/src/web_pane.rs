@@ -843,7 +843,7 @@ mod tests {
             "http://0x7f000001/",
             "http://10.2.3.4/",
             "https://172.25.3.4/",
-            "http://10.255.255.1/",
+            "http://192.168.0.1/",
             "http://169.254.169.254/",
             "http://[::1]/",
             "https://[::ffff:127.0.0.1]/",
@@ -878,7 +878,7 @@ mod tests {
             "https://user:pass@example.org/",
             "http://127.1/",
             "https://[::1]/",
-            "https://10.255.255.1/",
+            "https://192.168.0.1/",
         ] {
             let response = redirect_popup(Url::parse(address).unwrap(), |_| {
                 panic!("unexpected navigation to {address}")
@@ -911,7 +911,7 @@ mod tests {
             "http://tauri.localhost/",
             "https://user:pass@example.org/",
             "http://127.1/",
-            "http://10.255.255.1/",
+            "http://192.168.0.1/",
         ] {
             let current = Url::parse(address).unwrap();
             assert!(open_current_url(&current, |_| panic!("unexpected open: {address}")).is_err());

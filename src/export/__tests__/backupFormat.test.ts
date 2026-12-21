@@ -8,18 +8,28 @@ import { computeContentBounds, generateSvg } from '../vectorExport';
 
 const sourceBytes = new TextEncoder().encode('Source document');
 
-async function makeBackup(kind: 'pdf' | 'docx', readingState: InkDocument['readingState'], content: InkSelection = emptySelection) {
+async function makeBackup(kind: 'pdf' | 'docx', readingState: InkDocument['readingState'], content: InkSelection = emptySelection,
+  syncState: InkDocument['syncState'] = 'unsynced', coverBlobSha256?: string | null) {
   const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', sourceBytes));
   const sourceSha256 = Array.from(hash, (byte) => byte.toString(16).padStart(2, '0')).join('');
   const document: InkDocument = {
     id: 'source', title: 'Source', kind, sourceSha256, readingState,
-    folderId: null, tags: [], starred: false, pinned: false, trashedAt: null, coverDataUrl: null,
-    pageCount: 1, syncState: 'unsynced', createdAt: 1, updatedAt: 1, lastOpenedAt: 0,
+    folderId: null, tags: [], starred: false, pinned: false, trashedAt: null, coverDataUrl: null, coverBlobSha256,
+    pageCount: 1, syncState, createdAt: 1, updatedAt: 1, lastOpenedAt: 0,
   };
   return makeInkOSPackage({ document, content, layers: [], sourceBytes });
 }
 
+it.each(['a'.repeat(64), null, undefined])('round-trips optional cover metadata %s without requiring cover bytes', async (hash) => {
+  const backup = await makeBackup('pdf', defaultReadingState, emptySelection, 'synced', hash);
+  expect((await readInkOSPackage(backup)).document.coverBlobSha256).toBe(hash);
+});
+
 describe('backup reading state', () => {
+  it.each(['local-only', 'cloud-only', 'pinned-offline'] as const)('round-trips a %s document', async (syncState) => {
+    const restored = await readInkOSPackage(await makeBackup('pdf', defaultReadingState, emptySelection, syncState));
+    expect(restored.document.syncState).toBe(syncState);
+  });
   it.each([['pdf', 145], ['docx', 0], ['pdf', MAX_PDF_MARGIN_PX]] as const)(
     'round-trips a %s margin of %s pixels', async (kind, marginPx) => {
       const readingState = { ...defaultReadingState, marginPx };
@@ -35,7 +45,7 @@ describe('backup reading state', () => {
 
   it.each([-1, MAX_PDF_MARGIN_PX + 1, NaN])('rejects an invalid margin of %s', async (marginPx) => {
     const backup = await makeBackup('pdf', { ...defaultReadingState, marginPx });
-    await expect(readInkOSPackage(backup)).rejects.toThrow('无效的 InkOS 1.0 备份');
+    await expect(readInkOSPackage(backup)).rejects.toThrow('无效的 .inkos 1.0 备份');
   });
 });
 

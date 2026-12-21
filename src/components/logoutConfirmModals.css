@@ -1,0 +1,117 @@
+.ink-logout-dialog,
+.ink-session-revoked-gate {
+  --lg-modal-bg: light-dark(rgb(249 251 254 / 93%), rgb(29 31 37 / 96%));
+  --lg-prominent-bg: var(--fv-accent-fill);
+  --lg-prominent-fg: var(--fv-accent-text-on);
+  --ink-text-secondary: light-dark(#48505d, #d6dae4);
+}
+
+.ink-logout-dialog .ink-dialog-body {
+  display: grid;
+  gap: 12px;
+  padding-block: 22px 14px;
+}
+
+.ink-logout-heading {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--ink-text-primary);
+  font-size: 17px;
+  line-height: 1.4;
+}
+
+.ink-logout-heading svg,
+.ink-session-revoked-card svg {
+  flex: none;
+  color: var(--info);
+}
+
+.ink-logout-dialog p,
+.ink-session-revoked-card p {
+  margin: 0;
+  color: var(--ink-text-secondary);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.ink-logout-dialog .ink-logout-error {
+  color: color-mix(in srgb, var(--danger) 68%, var(--ink-text-primary));
+}
+
+.ink-logout-status {
+  font-variant-numeric: tabular-nums;
+}
+
+.ink-logout-progress {
+  appearance: none;
+  width: 100%;
+  height: 6px;
+  overflow: hidden;
+  border: 0;
+  border-radius: 9999px;
+  background: color-mix(in srgb, var(--ink-text-primary) 12%, transparent);
+  accent-color: var(--info);
+}
+
+.ink-logout-progress::-webkit-progress-bar { background: transparent; }
+.ink-logout-progress::-webkit-progress-value { background: var(--info); }
+.ink-logout-progress::-moz-progress-bar { background: var(--info); }
+
+.ink-logout-actions,
+.ink-logout-option {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+
+.ink-logout-option {
+  gap: 5px;
+  padding-block: 2px 6px;
+}
+
+.ink-logout-option p {
+  padding-inline: 6px;
+  font-size: 12px;
+}
+
+.ink-logout-actions .lg-pill-button {
+  height: auto !important;
+  min-height: 36px;
+  line-height: 1.35;
+  white-space: normal !important;
+}
+
+.ink-logout-actions .lg-pill-button.is-lg { min-height: 40px; }
+.ink-logout-actions .lg-btn-prominent { font-weight: 600; }
+
+.ink-session-revoked-gate {
+  position: fixed;
+  z-index: 90;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  overflow: auto;
+  padding: 20px;
+  background: #edf0f5;
+  background: light-dark(#edf0f5, #101116);
+}
+
+.ink-session-revoked-card {
+  display: grid;
+  justify-items: center;
+  gap: 12px;
+  width: min(100%, 380px);
+  padding: 32px 22px 26px;
+  border-radius: var(--r-modal, 22px);
+  text-align: center;
+}
+
+.ink-session-revoked-card h1 {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 650;
+  line-height: 1.25;
+}
+
+.ink-session-revoked-card .lg-pill-button { margin-top: 6px; }

@@ -3,12 +3,14 @@ import { create } from 'zustand';
 export type TransferDirection = 'upload' | 'download';
 export type TransferChannel = 'edge' | 'range' | 'direct';
 export type TransferStatus = 'queued' | 'active' | 'done' | 'error';
+export type TransferErrorCode = 'FILE_TOO_LARGE' | 'QUOTA_EXCEEDED' | 'INVALID_BLOB';
 
 export interface TransferItem {
   id: string;
   sha256?: string;
   documentId?: string;
   workspaceId?: string;
+  resourceId?: string;
   name: string;
   direction: TransferDirection;
   channel: TransferChannel;
@@ -17,6 +19,9 @@ export interface TransferItem {
   speedBps: number;
   status: TransferStatus;
   error?: string;
+  errorCode?: TransferErrorCode;
+  terminal?: boolean;
+  makeLocalOnly?: () => void | Promise<void>;
   startedAt: number;
   updatedAt: number;
   backgroundCache?: boolean;
@@ -41,7 +46,8 @@ interface TransferState {
   startTransfer(input: TransferInput): string;
   updateTransferProgress(id: string, patch: Progress): void;
   completeTransfer(id: string): void;
-  failTransfer(id: string, error: string, retry?: TransferItem['retry']): void;
+  failTransfer(id: string, error: string, retry?: TransferItem['retry'],
+    details?: Pick<TransferItem, 'errorCode' | 'terminal' | 'makeLocalOnly'>): void;
   removeTransfer(id: string): void;
   clearFinishedTransfers(): void;
   markSynced(timestamp?: number): void;
@@ -93,7 +99,8 @@ export const useTransferStore = create<TransferState>()((set) => {
       let id = input.id;
       set((state) => {
         const previous = input.sha256 ? Object.values(state.items).find((item) =>
-          item.sha256 === input.sha256 && item.direction === input.direction) : undefined;
+          item.sha256 === input.sha256 && item.direction === input.direction && (input.direction === 'download' ||
+            item.workspaceId === input.workspaceId && item.documentId === input.documentId && item.resourceId === input.resourceId)) : undefined;
         // A live attempt keeps its own ID so late callbacks cannot affect its replacement.
         if (previous && !isPending(previous)) id = previous.id;
         const items = { ...state.items };
@@ -126,11 +133,11 @@ export const useTransferStore = create<TransferState>()((set) => {
     completeTransfer(id) {
       samples.delete(id);
       update(id, (item, now) => ({ ...item, status: 'done', loadedBytes: Math.max(item.loadedBytes, item.totalBytes),
-        speedBps: 0, error: undefined, retry: undefined, updatedAt: now }));
+        speedBps: 0, error: undefined, retry: undefined, terminal: undefined, errorCode: undefined, makeLocalOnly: undefined, updatedAt: now }));
     },
-    failTransfer(id, error, retry) {
+    failTransfer(id, error, retry, details) {
       samples.delete(id);
-      update(id, (item, now) => ({ ...item, status: 'error', speedBps: 0, error, retry, updatedAt: now }));
+      update(id, (item, now) => ({ ...item, status: 'error', speedBps: 0, error, retry, ...details, updatedAt: now }));
     },
     removeTransfer(id) {
       samples.delete(id);

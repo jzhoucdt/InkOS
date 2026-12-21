@@ -2,8 +2,10 @@
 
 import asyncio
 import base64
+from collections import defaultdict, deque
 from collections.abc import Callable
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
+from functools import partial
 import gzip
 import hashlib
 import hmac
@@ -11,12 +13,15 @@ import json
 import logging
 import os
 from pathlib import Path
+import re
 import secrets
 from shutil import rmtree
 import subprocess
 import sys
 import tempfile
 import time
+from threading import Lock
+from urllib.parse import urlsplit
 import zlib
 from typing import Annotated, Any, Literal
 from uuid import uuid4
@@ -26,7 +31,7 @@ import httpx
 import orjson
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
@@ -40,9 +45,17 @@ except ModuleNotFoundError as exc:
     from sidecar import ocr_worker
 
 from . import pptx_converter
+from .config import API_VERSION, SERVER_VERSION
+from .access_guard import (
+    AccessError, AccessGuard, AccessTransport, SlidingWindowRateLimiter, configured_max_upload_bytes, raw_user_id,
+)
+from .auth.captcha import register_captcha_routes
 from .auth.oidc import register_oidc_routes
 from .api.acl import register_acl_routes
+from .api.collab import register_collab_routes
+from .collab_canvas import CanvasRuleError, canvas_authorship, canvas_privacy
 from .services.acl_service import AclService, PermissionDeniedError, TreeAclService, UserIdentity
+from .services.collab_policy import can_fork_export, share_role
 from .services.mcp_tokens import register_token_routes, verify_mcp_token
 from .services.sync_service import ConflictError, SyncService, resolve_target
 from .blob_transfer import (
@@ -50,19 +63,31 @@ from .blob_transfer import (
     MAX_BLOB_BYTES,
     BlobTransfer,
     ChunkedUploadStore,
-    receive_blob_file,
+    GuardedUploads,
+    run_media_gc,
 )
 from .compute.queue import ComputeJobQueue, build_compute_queue_from_env
 from .compute.router import register_compute_routes
-from .db import SHARE_ANNOTATIONS, OperationConflictError, SNAPSHOT_COLLECTION, Database, SnapshotConflict
+from .db import SHARE_ANNOTATIONS, OperationConflictError, SNAPSHOT_COLLECTION, Database, SeatLimitError, SnapshotConflict
 from .p2p_signaling import P2PSignalingHub, register_p2p_routes
 from .share_rooms import SHARE_SESSION_HEADER, SHARE_TOKEN_HEADER, ShareRoomHub, register_share_routes
 from .snapshot_json import CHUNK_SIZE, SnapshotPayload, copy_span, json_members
+from .cloud_storage_db import serialized_blob_references
 from .snapshot_store import InvalidSnapshotId, SnapshotStore
 from .storage import MediaStorage, create_storage
 
 Id = Annotated[str, Field(min_length=1, max_length=512)]
 Sha256 = Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
+
+
+def _configured_blob_cap() -> int:
+    if not any(os.getenv(name) for name in (
+        "MAX_UPLOAD_BYTES", "INKOS_MAX_FILE_BYTES", "INKOS_DEFAULT_MAX_FILE_BYTES",
+    )):
+        return MAX_BLOB_BYTES
+    return configured_max_upload_bytes()
+
+
 Timestamp = Annotated[int, Field(ge=0, le=9_007_199_254_740_991)]
 Collection = Literal[
     "documents", "folders", "strokes", "notes", "clips", "images", "docRefs", "pageFrames",
@@ -96,11 +121,16 @@ class BlobUpload(BaseModel):
 
 
 class PresignBlob(BaseModel):
-    size: int = Field(ge=0, le=MAX_BLOB_BYTES)
+    size: int = Field(ge=0)
     content_type: str = Field(default="application/octet-stream", max_length=255, pattern=r"^[ -~]+$")
     content_md5: str | None = Field(default=None, max_length=64)
     filename: str | None = Field(default=None, max_length=512)
     multipart_threshold: int = Field(default=16 * 1024 * 1024, ge=0)
+    supports_unsigned_multipart: bool = False
+
+
+class BlobUploadUrl(PresignBlob):
+    sha256: Sha256
 
 
 class UploadedPart(BaseModel):
@@ -109,10 +139,22 @@ class UploadedPart(BaseModel):
 
 
 class CommitBlob(BaseModel):
-    size: int = Field(ge=0, le=MAX_BLOB_BYTES)
+    size: int = Field(ge=0)
     session_id: str | None = Field(default=None, min_length=1, max_length=128)
     upload_id: str | None = Field(default=None, max_length=4096)
     parts: list[UploadedPart] = Field(default_factory=list, max_length=10000)
+
+
+class TrashPurge(BaseModel):
+    workspace_ids: list[str] | None = None
+    all: bool = False
+
+
+class PreferencesPatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    inkos_startup_behavior: Literal["restore_last", "always_bookshelf"] | None = None
+    inkos_default_sync_mode: Literal["cloud", "local"] | None = None
 
 
 class OcrRequest(BaseModel):
@@ -134,7 +176,7 @@ class Operation(BaseModel):
     documentId: Id
     collection: Collection
     entityId: Id
-    action: Literal["put", "delete"]
+    action: Literal["put", "delete", "patch"]
     value: dict[str, Any] | None = None
     timestamp: Timestamp
     baseVersion: Timestamp | None = None
@@ -144,6 +186,11 @@ class Operation(BaseModel):
     def validate_value(self):
         if self.action == "put" and (self.value is None or self.value.get("id") != self.entityId):
             raise ValueError("A put operation must contain a value with the same entity ID")
+        if self.action == "patch":
+            if (self.collection != "strokes" or self.value is None
+                    or self.value.get("id") != self.entityId
+                    or "points" in self.value or "compactPoints" in self.value):
+                raise ValueError("A stroke patch must contain metadata for the same stroke ID")
         if self.action == "delete" and self.value is not None:
             raise ValueError("A delete operation does not accept a value")
         return self
@@ -294,6 +341,15 @@ def create_app(
     compute_queue: ComputeJobQueue | None = None,
     pptx_transport: httpx.AsyncBaseTransport | None = None,
     oidc_transport: httpx.BaseTransport | None = None,
+    lifeos_id_transport: httpx.BaseTransport | None = None,
+    access_transport: AccessTransport | None = None,
+    baidu_transport: httpx.AsyncBaseTransport | httpx.BaseTransport | None = None,
+    webdav_transport: httpx.AsyncBaseTransport | httpx.BaseTransport | None = None,
+    access_cache_ttl_seconds: float | None = None,
+    internal_service_token: str | None = None,
+    member_lookup: Callable[[str], Any] | None = None,
+    sso_cookie_name: str | None = None,
+    ocr_clock: Callable[[], float] = time.monotonic,
     blob_dir: Path | None = None,
     media_storage: MediaStorage | None = None,
     snapshot_dir: Path | str | None = None,
@@ -306,6 +362,17 @@ def create_app(
     db = database or getattr(acl_service, "db", None) or Database(snapshot_dir=snapshot_dir)
     acl = acl_service if acl_service is not None else TreeAclService(db, allow_unregistered=True)
     hub = room_hub_class()
+    mcp_app = None
+    mcp_session_manager = None
+    try:
+        from mcp.ink_mcp_http import create_mounted_mcp_app
+
+        mcp_app = create_mounted_mcp_app(
+            share_room_hub=hub, token_verifier=lambda raw_token: verify_mcp_token(raw_token, db, acl),
+        )
+        mcp_session_manager = mcp_app.state.session_manager
+    except ImportError as exc:
+        logger.warning("MCP HTTP support is unavailable because optional MCP dependencies could not be imported: %s", exc)
     sync = sync_service_class(db, acl, hub)
     if database is not None and snapshot_dir is not None:
         db.snapshot_store = SnapshotStore(snapshot_dir)
@@ -322,13 +389,26 @@ def create_app(
         else:
             blob_dir = Path(db.path).parent / "blobs"
     blob_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    db.blob_dir = blob_dir
     storage = media_storage or create_storage(blob_dir, db.snapshot_store.root)
     db.snapshot_store.media = storage
     blobs = BlobTransfer(db, storage, blob_dir)
     upload_store = ChunkedUploadStore(
         blob_dir / ".uploads",
-        max_blob_bytes=MAX_BLOB_BYTES,
+        max_blob_bytes=_configured_blob_cap(),
         ttl_seconds=DEFAULT_UPLOAD_TTL_SECONDS if upload_ttl_seconds is None else upload_ttl_seconds,
+    )
+    if internal_service_token is None:
+        internal_service_token = os.getenv("INTERNAL_SERVICE_TOKEN", "").strip()
+    access_guard = AccessGuard(db, internal_token=internal_service_token, transport=access_transport,
+                               ttl_seconds=access_cache_ttl_seconds)
+    uploads = GuardedUploads(db, access_guard, upload_store, blob_dir)
+    ocr_limiter = SlidingWindowRateLimiter(clock=ocr_clock)
+    ocr_owner_exempt = os.getenv("INKOS_OCR_OWNER_EXEMPT", "true").lower() in {"1", "true", "yes"}
+    collect = partial(
+        run_media_gc, db, blobs,
+        grace_hours=float(os.getenv("INKOS_MEDIA_GC_GRACE_HOURS", "24")),
+        trash_retention_days=int(os.getenv("INKOS_TRASH_RETENTION_DAYS", "30")),
     )
     ocr_lock = asyncio.Lock()
     compute_queue = compute_queue or build_compute_queue_from_env()
@@ -336,6 +416,8 @@ def create_app(
     pending_operations: dict[str, int] = {}
     if require_auth is None:
         require_auth = os.environ.get("INKOS_REQUIRE_AUTH", "").lower() in {"1", "true", "yes"}
+    if os.getenv("HOST", "127.0.0.1").strip().lower() not in {"127.0.0.1", "localhost", "::1"} and not require_auth:
+        logger.warning("Security warning: server is listening beyond localhost while INKOS_REQUIRE_AUTH is disabled")
     if ocr_secret is None:
         ocr_secret = os.environ.get("INKOS_OCR_SECRET", "").strip()
     allowed_origins = [
@@ -353,11 +435,11 @@ def create_app(
             try:
                 await asyncio.wait_for(stop.wait(), timeout=3600)
             except asyncio.TimeoutError:
-                for collect in (db.gc_snapshots, blobs.cleanup_expired):
-                    try:
-                        await run_in_threadpool(collect)
-                    except Exception as exc:
-                        logger.warning("Media cleanup failed: %s", type(exc).__name__)
+                try:
+                    await run_in_threadpool(collect)
+                    await run_in_threadpool(upload_store.cleanup_expired)
+                except Exception as exc:
+                    logger.warning("Media cleanup failed: %s", type(exc).__name__)
 
     async def watch_mcp_writes(stop):
         while not stop.is_set():
@@ -380,18 +462,21 @@ def create_app(
                     await run_in_threadpool(ocr_worker.load_engine, ocr_worker.PRIMARY_FORMULA_ENGINE)
                 except Exception as exc:
                     logger.warning("OCR prewarm failed: %s", exc)
-            stop = asyncio.Event()
-            collector = asyncio.create_task(collect_media(stop))
-            watcher = asyncio.create_task(watch_mcp_writes(stop)) if isinstance(hub, ShareRoomHub) else None
-            try:
-                yield
-            finally:
-                share_service.event_loop = None
-                stop.set()
-                if watcher:
-                    await watcher
-                await compute_queue.close()
-                await collector
+            async with AsyncExitStack() as stack:
+                if mcp_session_manager is not None:
+                    await stack.enter_async_context(mcp_session_manager.run())
+                stop = asyncio.Event()
+                collector = asyncio.create_task(collect_media(stop))
+                watcher = asyncio.create_task(watch_mcp_writes(stop)) if isinstance(hub, ShareRoomHub) else None
+                try:
+                    yield
+                finally:
+                    share_service.event_loop = None
+                    stop.set()
+                    if watcher:
+                        await watcher
+                    await compute_queue.close()
+                    await collector
         finally:
             db.close()
             if media_storage is None and hasattr(blobs.primary, "close"):
@@ -405,10 +490,37 @@ def create_app(
     app.state.sync_service = sync
     app.state.room_hub = hub
     app.state.verify_mcp_token = lambda raw_token: verify_mcp_token(raw_token, db, acl)
+    auth_attempts: dict[str, deque[float]] = defaultdict(deque)
+    auth_attempts_lock = Lock()
+
+    def check_auth_rate_limit(request: Request) -> None:
+        try:
+            limit = max(1, int(os.getenv("INKOS_AUTH_RATE_LIMIT", "20")))
+        except ValueError:
+            limit = 20
+        client_ip = request.client.host if request.client else "unknown"
+        now = time.monotonic()
+        with auth_attempts_lock:
+            attempts = auth_attempts[client_ip]
+            while attempts and attempts[0] <= now - 60:
+                attempts.popleft()
+            if len(attempts) >= limit:
+                retry_after = max(1, int(attempts[0] + 60 - now + 0.999))
+                raise HTTPException(429, {"code": "AUTH_RATE_LIMITED", "detail": "Too many authentication attempts"},
+                                    headers={"Retry-After": str(retry_after)})
+            attempts.append(now)
+
+    @app.exception_handler(AccessError)
+    async def access_error(_request, exc):
+        return JSONResponse(exc.body, status_code=exc.status, headers=exc.headers)
 
     @app.exception_handler(PermissionDeniedError)
     async def permission_denied(request, exc):
         return JSONResponse({"detail": str(exc)}, status_code=403)
+
+    @app.exception_handler(CanvasRuleError)
+    async def canvas_rule_error(_request, exc):
+        return JSONResponse({"code": exc.code, "detail": str(exc)}, status_code=403)
 
     @app.exception_handler(ConflictError)
     async def version_conflict(request, exc):
@@ -423,6 +535,12 @@ def create_app(
     app.state.media_storage = storage
     app.state.snapshot_dir = db.snapshot_store.root
     app.state.upload_store = upload_store
+    app.state.run_media_gc = collect
+    app.state.access_guard = access_guard
+    app.state.receive_guarded_blob = uploads.receive
+    app.state.init_chunked_upload = uploads.init
+    app.state.put_chunked_upload_part = uploads.put_chunk
+    app.state.complete_chunked_upload = uploads.complete
     app.state.p2p_hub = p2p_hub if p2p_hub is not None else P2PSignalingHub()
     app.add_middleware(
         CORSMiddleware,
@@ -432,9 +550,10 @@ def create_app(
         allow_headers=[
             "Authorization", "Content-Type", "Range", "X-InkOS-OCR-Secret", "X-Filename",
             SHARE_TOKEN_HEADER, SHARE_SESSION_HEADER, "X-Client-Request-Id", "Content-Encoding",
+            "X-Requested-With",
         ],
         expose_headers=[
-            "X-InkOS-Converter", "Content-Disposition", "Accept-Ranges", "Content-Range", "ETag", "Retry-After",
+            "X-InkOS-Converter", "X-InkOS-Error-Code", "Content-Disposition", "Accept-Ranges", "Content-Range", "ETag", "Retry-After",
         ],
     )
 
@@ -451,18 +570,34 @@ def create_app(
         return account_id
 
     def resolve_explicit_owner(request: Request) -> str | None:
-        return resolve_session(bearer_token(request.headers.get("Authorization"))) or resolve_session(
-            request.cookies.get("inkos_session"),
-        )
+        authorization = request.headers.get("Authorization")
+        if authorization is not None:
+            return resolve_session(bearer_token(authorization))
+        if sso_cookie_name and sso_cookie_name in request.cookies:
+            return resolve_session(request.cookies[sso_cookie_name])
+        return resolve_session(request.cookies.get("inkos_session"))
 
     def resolve_request_owner(request: Request) -> str:
         authorization = request.headers.get("Authorization")
+        if authorization is None and sso_cookie_name and sso_cookie_name in request.cookies:
+            account = resolve_session(request.cookies[sso_cookie_name])
+            if account:
+                return account
         if authorization is None and SHARE_TOKEN_HEADER in request.headers:
             authorization = ""
         return resolve_owner(authorization)
 
-    def owner(request: Request) -> str:
-        return resolve_request_owner(request)
+    async def owner(request: Request) -> str:
+        account = await run_in_threadpool(resolve_request_owner, request)
+        request.state.account_access = await access_guard.require(account)
+        return account
+
+    async def authenticated(request: Request) -> str:
+        account = await run_in_threadpool(resolve_explicit_owner, request)
+        if account is None:
+            raise HTTPException(401, "Authentication required", headers={"WWW-Authenticate": "Bearer"})
+        request.state.account_access = await access_guard.require(account)
+        return account
 
     def resolve_owner(authorization: Annotated[str | None, Header()] = None) -> str:
         if authorization is None and not require_auth:
@@ -475,12 +610,78 @@ def create_app(
     app.state.resolve_owner = resolve_owner
     app.state.resolve_request_owner = resolve_request_owner
     app.state.resolve_explicit_owner = resolve_explicit_owner
+    app.state.authorize_request = owner
+
+    app.state.allowed_origins = tuple(allowed_origins)
+
+    def _origin(value: str | None) -> str | None:
+        if not value or value.strip() == "null":
+            return None
+        try:
+            parsed = urlsplit(value.strip())
+            if not parsed.scheme or not parsed.hostname or parsed.username is not None or parsed.password is not None:
+                return None
+            scheme = parsed.scheme.lower()
+            hostname = parsed.hostname.lower()
+            port = parsed.port
+        except ValueError:
+            return None
+        default_port = (scheme == "http" and port == 80) or (scheme == "https" and port == 443)
+        host = f"[{hostname}]" if ":" in hostname else hostname
+        return f"{scheme}://{host}" + (f":{port}" if port is not None and not default_port else "")
+
+    def _trusted_browser_origin(value: str | None, request: Request) -> bool:
+        candidate = _origin(value)
+        if candidate is None:
+            return False
+        if candidate == _origin(str(request.base_url)):
+            return True
+        if candidate in {_origin(origin) for origin in allowed_origins}:
+            return True
+        return bool(re.fullmatch(r"https?://(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?", candidate))
+
+    @app.middleware("http")
+    async def cookie_csrf_protection(request: Request, call_next):
+        state_changing = request.method.upper() in {"POST", "PUT", "PATCH", "DELETE"}
+        authorization = request.headers.get("authorization", "")
+        bearer_authenticated = authorization.partition(" ")[0].lower() == "bearer"
+        has_session_cookie = bool(
+            request.cookies.get("inkos_session")
+            or (sso_cookie_name and request.cookies.get(sso_cookie_name))
+        )
+        if state_changing and has_session_cookie and not bearer_authenticated:
+            if await run_in_threadpool(resolve_explicit_owner, request) is not None:
+                origin = request.headers.get("origin")
+                referer = request.headers.get("referer")
+                fetch_site = request.headers.get("sec-fetch-site", "").strip().lower()
+                invalid_origin = origin is not None and not _trusted_browser_origin(origin, request)
+                invalid_referer = referer is not None and not _trusted_browser_origin(referer, request)
+                cross_site = fetch_site == "cross-site"
+                matching_origin = origin is not None and not invalid_origin
+                matching_referer = referer is not None and not invalid_referer
+                requested_with = bool(request.headers.get("x-requested-with", "").strip())
+                fetch_with_header = fetch_site in {"same-origin", "same-site"} and requested_with
+                if (invalid_origin or invalid_referer or cross_site
+                        or not (matching_origin or matching_referer or fetch_with_header)):
+                    return JSONResponse({
+                        "code": "CSRF_ORIGIN_MISMATCH",
+                        "detail": "Cookie-authenticated request origin is not trusted",
+                    }, status_code=403)
+        return await call_next(request)
+
+    async def authorize_explicit_request(request: Request) -> None:
+        account = await run_in_threadpool(resolve_explicit_owner, request)
+        if account is not None:
+            await access_guard.require(account)
+
+    app.state.authorize_explicit_request = authorize_explicit_request
 
     def resolve_ws_owner(websocket: WebSocket) -> str | None:
         account = (
             resolve_session(bearer_token(websocket.headers.get("Authorization")))
             or resolve_session(websocket.query_params.get("token"))
             or resolve_session(websocket.cookies.get("inkos_session"))
+            or resolve_session(websocket.cookies.get(sso_cookie_name) if sso_cookie_name else None)
         )
         if account or require_auth or not websocket.url.path.startswith("/api/shares/"):
             return account
@@ -488,10 +689,25 @@ def create_app(
             return "local"
         return None
 
-    def resolve_p2p_ws_owner(websocket: WebSocket) -> str | None:
+    async def resolve_share_ws_owner(websocket: WebSocket) -> str | None:
+        account = await run_in_threadpool(resolve_ws_owner, websocket)
+        if account:
+            try:
+                websocket.state.account_access = await access_guard.require(account)
+            except AccessError as exc:
+                raise HTTPException(exc.status, exc.body["detail"]) from exc
+        return account
+
+    async def resolve_p2p_ws_owner(websocket: WebSocket) -> str | None:
         authorization = websocket.headers.get("Authorization")
         token = bearer_token(authorization) if authorization is not None else websocket.query_params.get("token")
-        return resolve_session(token)
+        account = await run_in_threadpool(resolve_session, token)
+        if account:
+            try:
+                await access_guard.require(account)
+            except AccessError:
+                return None
+        return account
 
     register_p2p_routes(app, owner, resolve_ws_owner=resolve_p2p_ws_owner)
 
@@ -518,20 +734,38 @@ def create_app(
         ):
             raise HTTPException(403, "Invalid OCR secret")
 
-    def resolve_core_ocr_owner(
-        request: Request,
-        x_inkos_ocr_secret: Annotated[str | None, Header(alias="X-InkOS-OCR-Secret")] = None,
-    ) -> str:
-        if SHARE_TOKEN_HEADER in request.headers:
-            account = resolve_ocr_owner(request)
-            if request.state.share_authenticated:
-                return account
-            require_ocr_secret(x_inkos_ocr_secret)
-            return account
-        require_ocr_secret(x_inkos_ocr_secret)
-        return resolve_request_owner(request)
+    async def authorize_ocr(request: Request, *, recognize=True, require_secret=False, allow_internal=False) -> str:
+        supplied = request.headers.get("X-InkOS-OCR-Secret")
+        has_share = SHARE_TOKEN_HEADER in request.headers
+        if require_secret and not has_share:
+            require_ocr_secret(supplied)
+        if (allow_internal and ocr_secret and not has_share
+                and "Authorization" not in request.headers and "inkos_session" not in request.cookies
+                and hmac.compare_digest((supplied or "").encode(), ocr_secret.encode())):
+            return "local"
+        account = await run_in_threadpool(resolve_ocr_owner, request)
+        if require_secret and has_share and not request.state.share_authenticated:
+            require_ocr_secret(supplied)
+        access = await access_guard.require(account, ocr=recognize)
+        if recognize and not request.state.share_authenticated and (access.role != "owner" or not ocr_owner_exempt):
+            ocr_limiter.check(raw_user_id(account))
+        return account
 
-    register_compute_routes(app, compute_queue, resolve_core_ocr_owner, owner, require_ocr_secret)
+    async def resolve_core_ocr_owner(request: Request) -> str:
+        return await authorize_ocr(request, require_secret=True, allow_internal=True)
+
+    async def authorize_compute_job(request: Request) -> str:
+        return await authorize_ocr(request, recognize=False, require_secret=True)
+
+    async def authorize_compute_ocr(request: Request) -> str:
+        return await authorize_ocr(request, require_secret=True)
+
+    async def authorize_recognition(request: Request) -> str:
+        return await authorize_ocr(request, allow_internal=True)
+
+    app.state.authorize_ocr = authorize_recognition
+    register_compute_routes(app, compute_queue, authorize_compute_job, owner, require_ocr_secret,
+                            authorize_ocr_submission=authorize_compute_ocr)
 
     def issue_token(account_id):
         token = secrets.token_urlsafe(32)
@@ -541,20 +775,29 @@ def create_app(
         return {"access_token": token, "token_type": "bearer", "expires_at": expires_at}
 
     register_oidc_routes(app, db, issue_token, oidc_transport)
+    register_captcha_routes(app, lifeos_id_transport)
     register_acl_routes(app, db, acl, owner)
     register_token_routes(app, db, acl, owner)
+    register_collab_routes(app, db, acl, owner, authenticated, access_guard, member_lookup=member_lookup)
+    from .integrations.routes import register_integration_routes
+    register_integration_routes(app, db, owner, authenticated, access_guard,
+                                baidu_transport=baidu_transport, webdav_transport=webdav_transport,
+                                sso_cookie_name=sso_cookie_name)
 
-    def internal_actor(request: Request):
+    async def internal_actor(request: Request):
         token = bearer_token(request.headers.get("Authorization"))
         if not token:
             raise HTTPException(401, "Bearer token required")
-        account = resolve_session(token)
+        account = await run_in_threadpool(resolve_session, token)
         if account:
+            await access_guard.require(account)
             return UserIdentity(account)
         try:
-            return app.state.verify_mcp_token(token)
+            identity = await run_in_threadpool(app.state.verify_mcp_token, token)
         except PermissionDeniedError as exc:
             raise HTTPException(401, "Invalid or expired token") from exc
+        await access_guard.require(identity.user_id)
+        return identity
 
     @app.post("/api/internal/sync/apply")
     def internal_apply(body: OperationBatch | Operation, actor: UserIdentity = Depends(internal_actor)):
@@ -568,26 +811,157 @@ def create_app(
     @app.get("/health")
     @app.get("/api/health")
     def health():
-        return {"status": "ok"}
+        result = {"status": "ok", "server_version": SERVER_VERSION, "api_version": API_VERSION}
+        canonical_origin = os.getenv("INKOS_CANONICAL_ORIGIN", "").strip()
+        if canonical_origin:
+            result["canonical_origin"] = canonical_origin
+        return result
+
+    @app.get("/api/auth/config")
+    def auth_config():
+        signup_mode = os.getenv("INKOS_SIGNUP_MODE", "open").strip().lower()
+        if signup_mode not in {"open", "closed"}:
+            signup_mode = "open"
+        result = {
+            "auth_mode": "password", "require_auth": bool(require_auth), "signup_mode": signup_mode,
+            "needs_setup": db.count_accounts() == 0,
+            "oidc_enabled": bool(os.getenv("OIDC_ISSUER", "").strip() and os.getenv("OIDC_CLIENT_ID", "").strip()),
+            "server_version": SERVER_VERSION, "api_version": API_VERSION,
+        }
+        canonical_origin = os.getenv("INKOS_CANONICAL_ORIGIN", "").strip()
+        if canonical_origin:
+            result["canonical_origin"] = canonical_origin
+        return result
+
+    def require_internal_token(
+        supplied: Annotated[str | None, Header(alias="X-Internal-Token")] = None,
+    ) -> None:
+        if not internal_service_token or not hmac.compare_digest(
+            (supplied or "").encode(), internal_service_token.encode(),
+        ):
+            raise AccessError(403, "FORBIDDEN", "Invalid internal token")
+
+    @app.get("/api/internal/storage/usage/{user_id}", dependencies=[Depends(require_internal_token)])
+    def internal_storage_usage(user_id: Id):
+        return db.internal_storage_usage(user_id)
+
+    @app.post("/api/internal/users/{user_id}/purge-inkos", dependencies=[Depends(require_internal_token)])
+    def purge_inkos(user_id: Id):
+        def cleanup_upload(row):
+            if row["storage_backend"] == "chunked":
+                return
+            try:
+                blobs.delete_staged_upload(row)
+            except Exception as exc:
+                logger.warning("Staged blob cleanup failed: %s", type(exc).__name__)
+
+        result = db.purge_inkos(user_id, cleanup_upload=cleanup_upload)
+        raw_id = raw_user_id(user_id)
+        for account in (raw_id, f"dailyos:{raw_id}"):
+            upload_store.discard_account(account)
+        access_guard.invalidate(raw_id)
+        return result
+
+    @app.get("/api/storage/summary")
+    def storage_summary(request: Request, account: Annotated[str, Depends(owner)]):
+        access = request.state.account_access
+        summary = db.owner_storage_summary(account)
+        return {
+            "quota_bytes": access.quota_bytes,
+            "unlimited": access.quota_bytes is None,
+            "used_bytes": summary["inkos_used_bytes"] + access.dailyos_used_bytes,
+            "dailyos_used_bytes": access.dailyos_used_bytes,
+            "max_file_bytes": access_guard.max_file_bytes(access, _configured_blob_cap()),
+            **summary,
+        }
+
+    @app.post("/api/workspaces/{workspace_id:path}/evict-cloud")
+    async def evict_cloud(workspace_id: Id, account: Annotated[str, Depends(owner)]):
+        result = await run_in_threadpool(db.evict_workspace, account, workspace_id)
+        await share_service.close_workspace_rooms(account, workspace_id)
+        access_guard.invalidate(account)
+        return result
+
+    @app.post("/api/trash/purge")
+    async def purge_trash(body: TrashPurge, account: Annotated[str, Depends(owner)]):
+        result = await run_in_threadpool(db.purge_trash, account, body.workspace_ids, all=body.all)
+        for workspace in result["purged_workspace_ids"]:
+            await share_service.close_workspace_rooms(account, workspace)
+        access_guard.invalidate(account)
+        return result
+
+    @app.get("/api/preferences")
+    def get_preferences(account: Annotated[str, Depends(owner)]):
+        return db.get_preferences(account)
+
+    @app.patch("/api/preferences")
+    def patch_preferences(body: PreferencesPatch, account: Annotated[str, Depends(owner)]):
+        result = db.patch_preferences(account, body.model_dump(exclude_none=True))
+        access_guard.invalidate(account)
+        return result
 
     @app.post("/api/auth/register", status_code=201)
-    def register(credentials: Credentials):
+    def register(credentials: Credentials, request: Request):
+        check_auth_rate_limit(request)
+        if len(credentials.password) < 8:
+            raise HTTPException(422, "Password must be at least 8 characters")
+        if os.getenv("INKOS_SIGNUP_MODE", "open").strip().lower() == "closed" and db.count_accounts() > 0:
+            return JSONResponse({"code": "SIGNUP_DISABLED", "detail": "Registration is closed"}, status_code=403)
         username = credentials.username.strip().casefold()
         if not username:
             raise HTTPException(422, "A username is required")
         salt = secrets.token_bytes(16)
         account_id = uuid4().hex
-        if not db.add_account(account_id, username, salt, password_digest(credentials.password, salt)):
+        try:
+            created = db.add_account(account_id, username, salt, password_digest(credentials.password, salt))
+        except SeatLimitError as exc:
+            raise HTTPException(403, {
+                "code": "SEAT_LIMIT_REACHED", "detail": "Seat limit reached",
+                "seat_limit": exc.seat_limit, "active_seats": exc.active_seats,
+            }) from exc
+        if not created:
             raise HTTPException(409, "Username already registered")
         return issue_token(account_id)
 
     @app.post("/api/auth/login")
-    def login(credentials: Credentials):
+    def login(credentials: Credentials, request: Request):
+        check_auth_rate_limit(request)
         account = db.get_account(credentials.username.strip().casefold())
         digest = password_digest(credentials.password, account["salt"] if account else b"\0" * 16)
         if account is None or not hmac.compare_digest(account["password_hash"], digest):
             raise HTTPException(401, "Invalid username or password")
         return issue_token(account["id"])
+
+    @app.post("/api/auth/change-password")
+    def change_password(body: dict[str, Any], account: Annotated[str, Depends(authenticated)],
+                        authorization: Annotated[str | None, Header()] = None):
+        current_password = body.get("currentPassword", body.get("current_password"))
+        new_password = body.get("newPassword", body.get("new_password"))
+        if not isinstance(new_password, str) or len(new_password) < 8:
+            raise HTTPException(422, "New password must be at least 8 characters")
+        row = db.get_account_by_id(account)
+        if (row is None or not isinstance(current_password, str)
+                or not hmac.compare_digest(row["password_hash"], password_digest(current_password, row["salt"]))):
+            raise HTTPException(401, "Current password is incorrect")
+        token = bearer_token(authorization)
+        salt = secrets.token_bytes(16)
+        db.update_account_password(account, salt, password_digest(new_password, salt),
+                                   keep_token_hash=token_digest(token) if token else None)
+        return {"ok": True}
+
+    @app.get("/api/auth/sessions")
+    def auth_sessions(account: Annotated[str, Depends(authenticated)], authorization: Annotated[str | None, Header()] = None):
+        current = bearer_token(authorization)
+        current_hash = token_digest(current) if current else None
+        return {"sessions": [{"tokenHash": row["token_hash"], "expiresAt": row["expires_at"],
+                              "current": row["token_hash"] == current_hash}
+                             for row in db.list_sessions(account, int(time.time()))]}
+
+    @app.delete("/api/auth/sessions/{token_hash}")
+    def revoke_auth_session(token_hash: str, account: Annotated[str, Depends(authenticated)]):
+        if not db.delete_account_session(account, token_hash):
+            raise HTTPException(404, "Session not found")
+        return {"ok": True}
 
     @app.get("/api/auth/me")
     def me(account: Annotated[str, Depends(owner)]):
@@ -698,30 +1072,63 @@ def create_app(
         existing = db.existing_blobs(account, hashes)
         return {"present": [key for key in hashes if key in existing], "missing": [key for key in hashes if key not in existing]}
 
+    def plan_blob_upload(account, sha256, body, access):
+        with db.blob_write(account, sha256):
+            access_guard.check_upload(account, sha256, body.size, access, max_blob_bytes=_configured_blob_cap())
+            return blobs.presign(account, sha256, body)
+
+    @app.post("/api/blobs/upload-url")
+    def blob_upload_url(body: BlobUploadUrl, request: Request, account: Annotated[str, Depends(owner)]):
+        return plan_blob_upload(account, body.sha256, body, request.state.account_access)
+
     @app.post("/api/blobs/{sha256}/presign-upload")
-    def presign_blob(sha256: Sha256, body: PresignBlob, account: Annotated[str, Depends(owner)]):
-        return blobs.presign(account, sha256, body)
+    def presign_blob(sha256: Sha256, body: PresignBlob, request: Request, account: Annotated[str, Depends(owner)]):
+        return plan_blob_upload(account, sha256, body, request.state.account_access)
 
     @app.post("/api/blobs/{sha256}/commit")
-    def commit_blob(sha256: Sha256, body: CommitBlob, account: Annotated[str, Depends(owner)]):
-        return blobs.commit(account, sha256, body)
+    def commit_blob(sha256: Sha256, body: CommitBlob, request: Request, account: Annotated[str, Depends(owner)]):
+        result = blobs.commit(account, sha256, body, lambda: access_guard.check_upload(
+            account, sha256, body.size, request.state.account_access, max_blob_bytes=_configured_blob_cap(),
+        ))
+        access_guard.invalidate(account)
+        return result
 
     @app.put("/api/blobs/{sha256}")
     async def put_blob(sha256: Sha256, request: Request, account: Annotated[str, Depends(owner)]):
-        source = await receive_blob_file(request.stream(), blob_dir, sha256, max_blob_bytes=MAX_BLOB_BYTES)
-        try:
-            stored = await run_in_threadpool(blobs.store_file, account, sha256, source)
-        finally:
-            source.unlink(missing_ok=True)
-        return {"sha256": sha256, "stored": stored}
+        return await uploads.receive(request, account, sha256, max_blob_bytes=_configured_blob_cap(),
+                                     store_file=blobs.store_file)
 
-    def resolve_blob_owner(sha256: Sha256, request: Request) -> str:
-        return owner_or_share(request, lambda: share_service.authorize_share_blob(request, sha256))
+    async def resolve_blob_owner(sha256: Sha256, request: Request) -> str:
+        def find_owner():
+            token = request.headers.get(SHARE_TOKEN_HEADER)
+            try:
+                account = resolve_request_owner(request)
+            except HTTPException:
+                if not token:
+                    raise
+            else:
+                if not token or db.existing_blobs(account, (sha256,)):
+                    request.state.share_authenticated = False
+                    return account
+            share = share_service.authorize_share_blob(request, sha256)
+            return share.get("blob_owner", share["owner"])
+
+        source = await run_in_threadpool(find_owner)
+        if request.state.share_authenticated:
+            await authorize_explicit_request(request)
+        else:
+            await access_guard.require(source)
+        return source
 
     @app.get("/api/blobs/{sha256}/url")
-    def blob_url(sha256: Sha256, account: Annotated[str, Depends(resolve_blob_owner)],
+    def blob_url(sha256: Sha256, request: Request, account: Annotated[str, Depends(resolve_blob_owner)],
                  ttl: Annotated[int, Query(ge=1, le=604800)] = 1800,
                  purpose: Literal["pdf_range", "export", "thumbnail"] = "pdf_range"):
+        share = getattr(request.state, "share_policy", None)
+        if purpose == "export" and share and share.get("link_access") is not None:
+            role = share_role(db, share, request.state.share_viewer)
+            if not can_fork_export(share, role):
+                raise AccessError(403, "FORK_EXPORT_DISABLED", "Saving copies and exporting are disabled")
         return JSONResponse(blobs.download(account, sha256, ttl, purpose), headers={"Cache-Control": "private, no-store"})
 
     @app.head("/api/blobs/{sha256}")
@@ -735,31 +1142,41 @@ def create_app(
         return blobs.response(sha256, request, account)
 
     @app.post("/api/blobs/uploads")
-    def init_blob_upload(body: BlobUpload, account: Annotated[str, Depends(owner)]):
-        return upload_store.init_upload(
-            account, body.sha256, body.totalSize, body.chunkSize, body.contentType,
-            blob_exists=bool(db.existing_blobs(account, [body.sha256])),
-        )
+    def init_blob_upload(body: BlobUpload, request: Request, account: Annotated[str, Depends(owner)]):
+        return uploads.init(account, body, request.state.account_access, max_blob_bytes=_configured_blob_cap())
 
     @app.put("/api/blobs/uploads/{upload_id}/chunks/{index}")
     async def put_blob_chunk(upload_id: str, index: int, request: Request, account: Annotated[str, Depends(owner)]):
-        return await upload_store.put_chunk(
-            account, upload_id, index, request.stream(),
-            blob_owned=lambda digest: bool(db.existing_blobs(account, [digest])),
-        )
+        return await uploads.put_chunk(account, upload_id, index, request.stream())
 
     @app.post("/api/blobs/uploads/{upload_id}/complete")
-    def complete_blob_upload(upload_id: str, account: Annotated[str, Depends(owner)]):
-        sha256 = upload_store.get_upload_sha256(account, upload_id)
-        return upload_store.complete_upload(
-            account, upload_id, target_dir=blob_dir,
-            on_complete=lambda source, _size: blobs.store_file(account, sha256, source),
-            blob_owned=lambda digest: bool(db.existing_blobs(account, [digest])),
-        )
+    def complete_blob_upload(upload_id: str, request: Request, account: Annotated[str, Depends(owner)]):
+        return uploads.complete(account, upload_id, request.state.account_access, max_blob_bytes=_configured_blob_cap(),
+                                store_file=blobs.store_file)
 
     @app.get("/api/documents")
     def list_documents(account: Annotated[str, Depends(owner)]):
-        return db.list_metadata(account)
+        return viewer_canvas(account).filter_snapshot(db.list_metadata(account), account)
+
+    def viewer_canvas(source, workspace_id=None):
+        with db.transaction(consistent_read=True) as run:
+            return canvas_privacy(db, run, source, workspace_id)
+
+    def workspace_reader(account, workspace_id):
+        with db.transaction(consistent_read=True) as run:
+            node = db.get_acl_node("workspace", workspace_id, run=run)
+            if node is None:
+                return account, None
+            acl.assert_can_read(UserIdentity(account), "workspace", workspace_id, run=run)
+            return db.workspace_owner(run, workspace_id, account), workspace_id
+
+    def document_reader(account, doc_id):
+        with db.transaction(consistent_read=True) as run:
+            kind, key, workspace_id = resolve_target(db, run, {"collection": "documents", "entityId": doc_id})
+            if workspace_id:
+                acl.assert_can_read(UserIdentity(account), kind, key, run=run)
+                return db.workspace_owner(run, workspace_id, account), workspace_id
+            return account, None
 
     def put_metadata(account, collection, entity_id, body):
         action = "delete" if body.get("deleted") is True else "put"
@@ -784,6 +1201,7 @@ def create_app(
     @app.post("/api/sync/ops")
     async def push_operations(
         body: OperationBatch,
+        request: Request,
         account: Annotated[str, Depends(owner)],
         client_request_id: Annotated[str | None, Header(alias="X-Client-Request-Id")] = None,
     ):
@@ -803,7 +1221,8 @@ def create_app(
         if count:
             pending_operations[account] = pending
         try:
-            cursors = await run_in_threadpool(sync.apply_batch, operations, UserIdentity(account))
+            actor = UserIdentity(account, author_name=request.state.account_access.display_name)
+            cursors = await run_in_threadpool(sync.apply_batch, operations, actor)
         except ConflictError:
             raise
         except ValueError as exc:
@@ -861,7 +1280,8 @@ def create_app(
         until: Annotated[int | None, Query(ge=0, le=9_007_199_254_740_991)] = None,
         workspaceId: Id | None = None,
     ):
-        window = db.read_cursor_window(account)
+        source, namespace = workspace_reader(account, workspaceId) if workspaceId else (account, None)
+        window = db.read_cursor_window(source)
         # since = 0 表示全新设备/无本地状态，走全量拉取，不算过期；只有携带了
         # 非零本地游标又落到已保留区间之外时，才判为游标间隙并要求重放。
         if since > 0 and since < window["oldestRetainedCursor"]:
@@ -877,21 +1297,22 @@ def create_app(
         end = until
         if workspaceId is not None:
             end = min(until, window["headCursor"]) if until is not None else window["headCursor"]
-        namespace = None
-        if workspaceId and db.get_acl_node("workspace", workspaceId):
-            acl.assert_can_read(UserIdentity(account), "workspace", workspaceId)
-            namespace = workspaceId
         operations, has_more = db.read_operations(
-            account, since, limit, until=end, workspace_id=workspaceId, namespace_id=namespace,
+            source, since, limit, until=end, workspace_id=workspaceId, namespace_id=namespace,
         )
         cursor = operations[-1]["cursor"] if operations else since
         if operations:
             with db.transaction(consistent_read=True) as run:
+                privacy = canvas_privacy(db, run, source, workspaceId)
+                share = db.current_workspace_share(source, workspaceId, run=run) if workspaceId else None
+                if share and share.get("link_access") is not None:
+                    operations = canvas_authorship(db, run, source, workspaceId, operations)
                 visible = []
                 for op in operations:
                     kind, key, _ = resolve_target(db, run, op)
                     if acl.resolve_effective_role(account, kind, key, run=run):
-                        visible.append(op)
+                        if filtered := privacy.filter_op(op, account):
+                            visible.append(filtered)
                 operations = visible
         if end is not None and workspaceId is not None and not has_more:
             cursor = max(since, end)
@@ -907,25 +1328,28 @@ def create_app(
 
     @app.get("/api/sync/bootstrap-metadata")
     def bootstrap_metadata(request: Request, account: Annotated[str, Depends(owner)], encoding: str | None = None):
-        return _bootstrap_response(db.read_bootstrap_metadata(account), request.headers.get("accept-encoding", ""), encoding)
+        payload = viewer_canvas(account).filter_snapshot(db.read_bootstrap_metadata(account), account)
+        return _bootstrap_response(payload, request.headers.get("accept-encoding", ""), encoding)
 
     @app.get("/api/sync/workspace/{workspace_id}")
     def read_workspace(workspace_id: Id, request: Request, account: Annotated[str, Depends(owner)],
                        mode: str = "bundle", encoding: str | None = None):
+        source_owner, _ = workspace_reader(account, workspace_id)
+        privacy = viewer_canvas(source_owner, workspace_id)
         if mode == "meta":
-            metadata = db.workspace_snapshot_meta(account, workspace_id)
+            metadata = db.workspace_snapshot_meta(source_owner, workspace_id, allow_raw=not privacy.has_private)
             if metadata is None:
                 raise HTTPException(404, "Workspace not found")
             return JSONResponse(metadata, headers={"Cache-Control": "private, no-store"})
         accept_encoding = request.headers.get("accept-encoding", "")
-        if mode == "snapshot" and (encoding == "gzip" or _accepts_gzip(accept_encoding)):
-            payload, path = db.read_workspace_bootstrap_raw(account, workspace_id)
+        if mode == "snapshot" and not privacy.has_private and (encoding == "gzip" or _accepts_gzip(accept_encoding)):
+            payload, path = db.read_workspace_bootstrap_raw(source_owner, workspace_id)
             if path is not None:
                 try:
                     source = path.open("rb")
                 except OSError:
                     # Snapshot pruning can race the metadata lookup.
-                    payload = db.read_workspace_bootstrap(account, workspace_id)
+                    payload = db.read_workspace_bootstrap(source_owner, workspace_id)
                 else:
                     # Remove the closing braces and start the payload field. The
                     # on-disk gzip member already contains the complete JSON value.
@@ -944,21 +1368,26 @@ def create_app(
                         background=BackgroundTask(source.close),
                     )
         elif mode == "snapshot":
-            payload = db.read_workspace_bootstrap(account, workspace_id)
+            payload = db.read_workspace_bootstrap(source_owner, workspace_id)
         else:
-            payload = db.read_workspace_bundle(account, workspace_id)
+            payload = db.read_workspace_bundle(source_owner, workspace_id)
         if payload is None:
             raise HTTPException(404, "Workspace not found")
-        return _bootstrap_response(payload, accept_encoding, encoding)
+        return _bootstrap_response(privacy.filter_snapshot(payload, account), accept_encoding, encoding)
 
     @app.get("/api/sync/workspace/{workspace_id}/snapshots/{snapshot_id}/download")
     def download_snapshot(workspace_id: Id, snapshot_id: Id, account: Annotated[str, Depends(owner)]):
+        source, _ = workspace_reader(account, workspace_id)
         try:
-            data = db.download_snapshot(account, workspace_id, snapshot_id)
+            data, checked_public = db.download_snapshot(source, workspace_id, snapshot_id, check_privacy=True)
         except FileNotFoundError:
             data = None
         if data is None:
             raise HTTPException(404, "Snapshot not found")
+        privacy = viewer_canvas(source, workspace_id)
+        if not checked_public or privacy.has_private:
+            payload = json.loads(gzip.decompress(data))
+            data = gzip.compress(_compact_json_line(privacy.filter_snapshot(payload, account)), mtime=0)
         return Response(data, media_type="application/gzip", headers={"Cache-Control": "private, no-store"})
 
     @app.get("/api/sync/workspace/{workspace_id}/stream")
@@ -971,9 +1400,12 @@ def create_app(
         batchSize: Annotated[int, Query(ge=50, le=2000)] = 400,
         encoding: str | None = None,
     ):
-        envelope = db.read_workspace_bootstrap(account, workspace_id)
+        source, namespace = workspace_reader(account, workspace_id)
+        envelope = db.read_workspace_bootstrap(source, workspace_id)
         if envelope is None:
             raise HTTPException(404, "Workspace not found")
+        privacy = viewer_canvas(source, workspace_id)
+        envelope = privacy.filter_snapshot(envelope, account)
         head_cursor = envelope["cursor"]
         document_ids = envelope["documentIds"]
         mode = envelope["mode"]
@@ -1035,13 +1467,16 @@ def create_app(
                                            for entity_id, version in chunk]}
             if mode == "snapshot" and snapshot_cursor < head_cursor:
                 cursor = snapshot_cursor
+                scope = {"workspace_id": workspace_id}
+                if namespace:
+                    scope["namespace_id"] = namespace
                 while cursor < head_cursor:
-                    operations, has_more = db.read_operations(
-                        account, cursor, 1000, until=head_cursor, workspace_id=workspace_id,
-                    )
+                    operations, has_more = db.read_operations(source, cursor, 1000, until=head_cursor, **scope)
                     if operations:
-                        yield {"type": "ops", "operations": operations}
                         cursor = operations[-1]["cursor"]
+                        visible = [filtered for op in operations if (filtered := privacy.filter_op(op, account))]
+                        if visible:
+                            yield {"type": "ops", "operations": visible}
                     if not has_more:
                         break
             yield {"type": "done", "cursor": head_cursor, "snapshotCursor": snapshot_cursor,
@@ -1116,9 +1551,12 @@ def create_app(
     def _persist_snapshot(account: str, doc_id: str, source, response):
         with tempfile.TemporaryFile() as extras:
             spans = {}
+            blob_refs = set()
             has_extras = False
             try:
-                for key, key_span, span, first in json_members(source):
+                for key, key_span, span, first in json_members(
+                    source, inspect=lambda data: blob_refs.update(serialized_blob_references(data)),
+                ):
                     if key in ("id", "createdAt", "state"):
                         spans[key] = (span, first)
                     else:
@@ -1143,7 +1581,7 @@ def create_app(
             except ValueError as exc:
                 raise HTTPException(422, f"Invalid snapshot payload: {exc}") from exc
 
-            payload = SnapshotPayload(source, spans["state"][0], extras if has_extras else None)
+            payload = SnapshotPayload(source, spans["state"][0], extras if has_extras else None, blob_refs)
             db.put_snapshot_stream(
                 account, doc_id, body.id or uuid4().hex,
                 body.createdAt if body.createdAt is not None else millis(), payload, response,
@@ -1174,7 +1612,9 @@ def create_app(
 
     @app.get("/api/documents/{doc_id}/snapshots")
     def list_snapshots(doc_id: Id, account: Annotated[str, Depends(owner)]):
-        return {"snapshots": db.list_snapshots(account, doc_id)}
+        source, workspace = document_reader(account, doc_id)
+        payload = {"snapshots": db.list_snapshots(source, doc_id)}
+        return viewer_canvas(source, workspace).filter_snapshot(payload, account)
 
     @app.exception_handler(InvalidSnapshotId)
     async def invalid_snapshot_id(_request: Request, exc: InvalidSnapshotId):
@@ -1189,7 +1629,10 @@ def create_app(
         account: Annotated[str, Depends(owner)], workspaceId: str | None = None,
         docId: str | None = None, includePayload: bool = False,
     ):
-        return {"snapshots": db.list_workspace_snapshots(account, workspaceId or docId, include_payload=includePayload)}
+        workspace = workspaceId or docId
+        source, _ = workspace_reader(account, workspace) if workspace else (account, None)
+        payload = {"snapshots": db.list_workspace_snapshots(source, workspace, include_payload=includePayload)}
+        return viewer_canvas(source, workspace).filter_snapshot(payload, account)
 
     @app.post("/api/snapshots", status_code=201)
     def save_workspace_snapshot(body: WorkspaceSnapshot, account: Annotated[str, Depends(owner)]):
@@ -1203,10 +1646,11 @@ def create_app(
     def get_workspace_snapshot(
         snapshot_id: str, account: Annotated[str, Depends(owner)], workspaceId: str | None = None,
     ):
-        snapshot = db.get_workspace_snapshot(account, snapshot_id, workspaceId)
+        source, _ = workspace_reader(account, workspaceId) if workspaceId else (account, None)
+        snapshot = db.get_workspace_snapshot(source, snapshot_id, workspaceId)
         if snapshot is None:
             raise HTTPException(404, "Snapshot not found")
-        return snapshot
+        return viewer_canvas(source, workspaceId or snapshot["workspaceId"]).filter_snapshot(snapshot, account)
 
     @app.delete("/api/snapshots/{snapshot_id:path}")
     def delete_workspace_snapshot(
@@ -1217,9 +1661,34 @@ def create_app(
         return {"deleted": True, "id": snapshot_id}
 
     share_service = register_share_routes(
-        app, db, owner, resolve_ws_owner=resolve_ws_owner, blob_response=blobs.response, operation_model=Operation,
+        app, db, owner, resolve_ws_owner=resolve_share_ws_owner, blob_response=blobs.response, operation_model=Operation,
         hub=hub, sync_service=sync,
     )
+    static_dir_value = os.environ.get("INKOS_STATIC_DIR", "").strip()
+    if static_dir_value:
+        static_root = Path(static_dir_value).resolve()
+        static_index = static_root / "index.html"
+        if static_root.is_dir() and static_index.is_file():
+            @app.api_route("/{static_path:path}", methods=["GET", "HEAD"], include_in_schema=False)
+            def serve_static(static_path: str, request: Request):
+                request_path = request.url.path
+                if (request_path == "/api" or request_path.startswith(("/api/", "/mcp", "/ws"))
+                        or request_path == "/health"):
+                    raise HTTPException(404, "Not found")
+                relative_path = static_path.lstrip("/")
+                candidate = (static_root / relative_path).resolve()
+                try:
+                    candidate.relative_to(static_root)
+                except ValueError:
+                    raise HTTPException(404, "Not found") from None
+                if candidate.is_dir():
+                    candidate = candidate / "index.html"
+                if not candidate.is_file():
+                    candidate = static_index
+                return FileResponse(candidate)
+    if mcp_app is not None:
+        app.add_route("/mcp", mcp_app, methods=["GET", "POST", "DELETE"])
+        app.mount("/mcp", mcp_app)
     return app
 
 

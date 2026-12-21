@@ -15,24 +15,27 @@ export function collabStyle(color?: string) {
 }
 
 export function CollaboratorInitial({ participant }: { participant: CollabParticipant }) {
-  return <span className="collab-initial" style={collabStyle(participant.color)} aria-hidden="true">
-    {Array.from(participant.nickname.trim())[0]?.toLocaleUpperCase() || '·'}
+  const nickname = typeof participant?.nickname === 'string' ? participant.nickname.trim() : '';
+  return <span className="collab-initial" style={collabStyle(participant?.color)} aria-hidden="true">
+    {Array.from(nickname)[0]?.toLocaleUpperCase() || '·'}
   </span>;
 }
 
 export function CollabPresence({ workspaceId }: { workspaceId?: string }) {
   const roomWorkspaceId = useCollabStore((state) => state.workspaceId);
-  const participants = useCollabStore((state) => state.participants);
+  const roomParticipants = useCollabStore((state) => state.participants);
   const selfClientId = useCollabStore((state) => state.selfClientId);
   const followingId = useCollabStore((state) => state.followingClientId);
   const setFollowingId = useCollabStore((state) => state.setFollowingClientId);
+  const participants = roomParticipants.filter((participant) =>
+    participant && typeof participant === 'object' && typeof participant.clientId === 'string');
   if ((workspaceId && roomWorkspaceId !== workspaceId) || !participants.length) return null;
 
   const visibleCount = participants.length > 4 ? 3 : 4;
   const overflow = participants.slice(visibleCount);
 
   function avatar(participant: CollabParticipant, expanded = false) {
-    const { clientId, nickname } = participant;
+    const { clientId, nickname = '' } = participant;
     const self = clientId === selfClientId;
     const tooltip = followingId === clientId ? `正在跟随 ${nickname} · 点击退出` : `点击跟随 ${nickname}`;
     const label = `${nickname} · ${collaboratorRole(participant)}${self ? '（你）' : ''}`;
@@ -70,7 +73,7 @@ export function CollabPresence({ workspaceId }: { workspaceId?: string }) {
 // Render once outside the toolbar's separate desktop and overflow avatar strips.
 export function CollabFollowStatus({ workspaceId }: { workspaceId: string }) {
   const active = useCollabStore((state) => state.workspaceId === workspaceId);
-  const followed = useCollabStore((state) => state.participants.find((peer) => peer.clientId === state.followingClientId));
+  const followed = useCollabStore((state) => state.participants.find((peer) => peer?.clientId === state.followingClientId));
   const paused = useCollabStore((state) => state.followPaused);
   const spotlight = useCollabStore((state) => state.spotlight);
   const followerCount = useCollabStore((state) => state.followers.length);

@@ -81,6 +81,27 @@ describe('pending sync operation coalescing', () => {
     await expect(compactPendingSyncOps(db.syncOps)).resolves.toBe(2);
     expect(await db.syncOps.toArray()).toEqual([...unrelated, newer]);
   });
+
+  it('skips the queue scan after a clean pass and scans again after a new write', async () => {
+    db = new InkOSDB(`pending-sync-${crypto.randomUUID()}`);
+    await db.open();
+    await db.syncOps.put(createSyncOperation('notes', 'doc-1', 'note-1', { id: 'note-1' }, 1));
+    const count = vi.spyOn(db.syncOps, 'count');
+    const orderBy = vi.spyOn(db.syncOps, 'orderBy');
+
+    await compactPendingSyncOps(db.syncOps, db.kv);
+    expect(count).toHaveBeenCalledTimes(1);
+    expect(orderBy).toHaveBeenCalledTimes(1);
+
+    await compactPendingSyncOps(db.syncOps, db.kv);
+    expect(count).toHaveBeenCalledTimes(1);
+    expect(orderBy).toHaveBeenCalledTimes(1);
+
+    await db.syncOps.put(createSyncOperation('notes', 'doc-1', 'note-2', { id: 'note-2' }, 2));
+    await compactPendingSyncOps(db.syncOps, db.kv);
+    expect(count).toHaveBeenCalledTimes(2);
+    expect(orderBy).toHaveBeenCalledTimes(2);
+  });
 });
 
 it('retains old delete tombstones before newer puts on overflow', async () => {

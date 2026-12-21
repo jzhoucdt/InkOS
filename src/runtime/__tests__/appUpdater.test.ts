@@ -4,6 +4,9 @@ import {
   APP_VERSION,
   checkDesktopUpdate,
   compareSemver,
+  evaluateSelfHostedCompatibility,
+  fetchRemoteServerVersion,
+  isTrustedReleaseUrl,
   dismissUpdate,
   getDesktopUpdaterConfig,
   installDesktopUpdate,
@@ -77,14 +80,21 @@ describe('release sources', () => {
     };
     expect(parseReleaseManifest(release)).toEqual({
       version: '0.2.1', notes: release.notes, pubDate: release.pub_date,
-      url: installerUrl, signature: 'example-signature', sha256: digest,
+      url: installerUrl, signature: 'example-signature', sha256: digest, minServerVersion: null,
     });
   });
 
   it('normalizes a flat manifest and accepts an unsigned release with a digest', () => {
     expect(parseReleaseManifest({ version: '0.2.1', url: installerUrl, sha256: digest })).toEqual({
-      version: '0.2.1', url: installerUrl, notes: null, pubDate: null, signature: null, sha256: digest,
+      version: '0.2.1', url: installerUrl, notes: null, pubDate: null, signature: null, sha256: digest, minServerVersion: null,
     });
+  });
+
+  it('parses a trimmed minimum server version from either manifest field', () => {
+    expect(parseReleaseManifest({ version: '0.2.1', url: installerUrl, sha256: digest, min_server_version: ' v0.9.0 ' }))
+      .toMatchObject({ minServerVersion: '0.9.0' });
+    expect(parseReleaseManifest({ version: '0.2.1', url: installerUrl, sha256: digest, minServerVersion: 'latest' }))
+      .toMatchObject({ minServerVersion: null });
   });
 
   it('prefers a valid NSIS URL to the generic platform and uses the root digest when necessary', () => {
@@ -108,9 +118,31 @@ describe('release sources', () => {
   });
 });
 
+describe('self-hosted server compatibility', () => {
+  it.each([
+    ['local', '0.9.0', null, false, null],
+    ['cloud', '0.9.0', null, false, null],
+    ['self-hosted', '0.9.0', '0.9.1', false, null],
+    ['self-hosted', '0.9.0', '0.8.3', true, 'server-too-old'],
+    ['self-hosted', '0.9.0', null, true, 'server-version-unknown'],
+  ] as const)('%s mode with remote server %s', (syncMode, minimum, remote, blocked, reason) => {
+    expect(evaluateSelfHostedCompatibility({ syncMode, minServerVersion: minimum, remoteServerVersion: remote }))
+      .toMatchObject({ blocked, reason });
+  });
+
+  it('reads the health versions and treats a legacy response as unknown', async () => {
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ status: 'ok', server_version: '0.9.1', api_version: '1' }) }) as typeof fetch;
+    await expect(fetchRemoteServerVersion('https://server.example/')).resolves.toEqual({ serverVersion: '0.9.1', apiVersion: '1' });
+    globalThis.fetch = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ status: 'ok' }) }) as typeof fetch;
+    await expect(fetchRemoteServerVersion('https://old.example')).resolves.toEqual({ serverVersion: null, apiVersion: null });
+    globalThis.fetch = originalFetch;
+  });
+});
+
 describe('updater preferences', () => {
-  it('defaults to startup checks and persists a custom endpoint and toggle', () => {
-    expect(loadUpdaterPrefs()).toEqual({ autoCheck: true, customEndpoint: '' });
+  it('keeps startup checks opt-in and persists a custom endpoint and toggle', () => {
+    expect(loadUpdaterPrefs()).toEqual({ autoCheck: false, customEndpoint: '' });
     const preferences = { autoCheck: false, customEndpoint: endpoint };
     saveUpdaterPrefs(preferences);
     expect(loadUpdaterPrefs()).toEqual(preferences);
@@ -119,7 +151,7 @@ describe('updater preferences', () => {
   it('loads defaults when storage is unavailable', () => {
     const read = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw new Error('storage unavailable'); });
     try {
-      expect(loadUpdaterPrefs()).toEqual({ autoCheck: true, customEndpoint: '' });
+      expect(loadUpdaterPrefs()).toEqual({ autoCheck: false, customEndpoint: '' });
       expect(isUpdateDismissed('0.2.1')).toBe(false);
     } finally {
       read.mockRestore();
@@ -133,6 +165,33 @@ describe('updater preferences', () => {
     expect(isUpdateDismissed('0.2.2')).toBe(false);
     dismissUpdate('0.2.2');
     expect(isUpdateDismissed('0.2.1')).toBe(true);
+  });
+});
+
+describe('trusted updater release URLs', () => {
+  it.each([
+    'https://dl.folven.cn/folven-canvas/latest.json',
+    'https://dl.folven.cn/inkos/latest.json',
+    'https://github.com/jzhoucdt/folven-canvas/releases/latest/download/latest.json',
+    'https://github.com/jzhoucdt/InkOS/releases/latest/download/latest.json',
+  ])('trusts release URL %s', (url) => {
+    expect(isTrustedReleaseUrl(url)).toBe(true);
+  });
+
+  it('trusts updater CDN under the configured cloud registrable root', () => {
+    expect(isTrustedReleaseUrl('https://dl.example.zj.cn/inkos/latest.json', 'https://canvas.example.zj.cn')).toBe(true);
+    expect(isTrustedReleaseUrl('https://dl.example.zj.cn/folven-canvas/latest.json', 'https://canvas.example.zj.cn')).toBe(true);
+  });
+
+  it.each([
+    'https://dl.folven.cn/other/latest.json',
+    'https://github.com/jzhoucdt/folven-canvas/raw/main/latest.json',
+    'https://evil.example/inkos/latest.json',
+    'http://dl.folven.cn/inkos/latest.json',
+    'https://user:pass@dl.folven.cn/inkos/latest.json',
+    'https://dl.example.zj.cn/inkos/latest.json',
+  ])('rejects untrusted release URL %s', (url) => {
+    expect(isTrustedReleaseUrl(url)).toBe(false);
   });
 });
 
@@ -171,48 +230,20 @@ describe('native updater bridge', () => {
     await expect(installDesktopUpdate(update, { customEndpoint: endpoint, onProgress })).resolves.toBe('restarting');
 
     expect(listen).toHaveBeenCalledWith('inkos://updater-progress', expect.any(Function));
-    expect(invoke).toHaveBeenCalledExactlyOnceWith('install_update', { endpoint });
+    expect(invoke).toHaveBeenCalledExactlyOnceWith('install_update', { endpoint, version: update.version });
     expect(onProgress).toHaveBeenCalledExactlyOnceWith(progress);
     expect(unlisten).toHaveBeenCalledTimes(1);
   });
 
-  it('passes the release SHA-256 to the native fallback after a signed update failure', async () => {
-    invoke.mockRejectedValueOnce('签名更新不可用').mockResolvedValueOnce('installer.exe');
-
-    await expect(installDesktopUpdate(update)).resolves.toBe('installer-started');
-
-    expect(invoke.mock.calls).toEqual([
-      ['install_update', { endpoint: undefined }],
-      ['download_and_run_installer', { url: installerUrl, filename: 'InkOS_0.2.1_x64.exe', expectedSha256: digest }],
-    ]);
-    expect(unlisten).toHaveBeenCalledTimes(1);
-  });
-
-  it.each(['InkOS%20Setup.msi', 'COM0.release.msi', `${'a'.repeat(125)}.msi`])('derives a safe installer filename from %s', async (basename) => {
-    const url = `https://example.com/releases/${basename}?release=0.2.1`;
-    invoke.mockRejectedValueOnce('签名更新不可用').mockResolvedValueOnce('InkOS-setup.msi');
-
-    await installDesktopUpdate({ ...update, url });
-
-    expect(invoke).toHaveBeenLastCalledWith('download_and_run_installer', {
-      url, filename: 'InkOS-setup.msi', expectedSha256: digest,
-    });
-  });
-
-  it.each([undefined, null, 'invalid-digest'])('requires a valid digest for fallback', async (sha256) => {
+  it('propagates a signed update failure without running a manifest-provided installer', async () => {
     const error = new Error('签名更新不可用');
     invoke.mockRejectedValueOnce(error);
 
-    await expect(installDesktopUpdate({ ...update, sha256 })).rejects.toBe(error);
+    await expect(installDesktopUpdate({
+      version: update.version, url: 'https://other.example.test/setup.msi', sha256: digest,
+    }, { customEndpoint: endpoint })).rejects.toBe(error);
 
-    expect(invoke).toHaveBeenCalledTimes(1);
-    expect(unlisten).toHaveBeenCalledTimes(1);
-  });
-
-  it('propagates a fallback error and releases the listener', async () => {
-    invoke.mockRejectedValueOnce('签名更新不可用').mockRejectedValueOnce('SHA-256 校验失败');
-
-    await expect(installDesktopUpdate(update)).rejects.toBe('SHA-256 校验失败');
+    expect(invoke).toHaveBeenCalledExactlyOnceWith('install_update', { endpoint, version: update.version });
     expect(unlisten).toHaveBeenCalledTimes(1);
   });
 

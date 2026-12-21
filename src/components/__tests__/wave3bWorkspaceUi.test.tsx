@@ -118,6 +118,7 @@ describe('Wave 3B workspace UI', () => {
   let addedDialogMethods: string[];
 
   beforeEach(async () => {
+    document.documentElement.lang = 'zh-CN';
     useInkStore.setState(useInkStore.getInitialState(), true);
     await inkDb.open();
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
@@ -184,11 +185,11 @@ describe('Wave 3B workspace UI', () => {
     });
   }
 
-  it('commits a pen stroke before showing the non-blocking cloud pill and prevents fresh ink until catch-up finishes', async () => {
+  it('keeps pen input active during local hydration and cloud catch-up', async () => {
     const board = newDocument('board', '云端笔记', 'pen-preview');
     await seedWorkspace(board);
     const initial = useInkStore.getInitialState();
-    useInkStore.setState({ activeTabId: board.id, activeTool: 'gel',
+    useInkStore.setState({ activeTabId: board.id, hydratingWorkspaceIds: [board.id], activeTool: 'gel',
       activeBrushPreset: initial.brushSlots.find(({ kind }) => kind === 'gel')! });
     await render(<StudyWorkspaceView doc={board} documents={[board]} />);
     const canvas = mount.querySelector<HTMLElement>('.ink-canvas')!;
@@ -211,12 +212,20 @@ describe('Wave 3B workspace UI', () => {
     expect(strokes()).toHaveLength(1);
     expect(pill()?.textContent).toContain('正在同步云端更新');
     expect(pill()?.getAttribute('data-phase')).toBe('CATCHING_UP');
-    await act(() => { point('pointerdown', 100); point('pointerup', 108); });
-    expect(strokes()).toHaveLength(1);
-    await act(() => preview.finish());
-    expect(pill()).toBeNull();
-    await act(() => { point('pointerdown', 110); point('pointerup', 140); });
+    expect(canvas.classList.contains('ink-pan')).toBe(false);
+    await act(() => { point('pointerdown', 100); point('pointermove', 120); point('pointerup', 140); });
     expect(strokes()).toHaveLength(2);
+    expect(canvas.classList.contains('ink-pan')).toBe(false);
+    const local = strokes()[1];
+    act(() => useInkStore.setState((state) => ({ strokesByTarget: {
+      ...state.strokesByTarget,
+      [local.targetId]: [...(state.strokesByTarget[local.targetId] ?? []), { ...local, id: 'remote-incoming' }],
+    } })));
+    await act(() => preview.finish());
+    expect(pill()?.getAttribute('data-phase')).toBe('FADE_IN_NEW');
+    await act(() => { point('pointerdown', 150); point('pointermove', 170); point('pointerup', 190); });
+    expect(strokes()).toHaveLength(4);
+    expect(canvas.classList.contains('ink-pan')).toBe(false);
   });
 
   it('keeps the new workspace action outside the scrolling quick PDF tab list', async () => {
@@ -273,7 +282,7 @@ describe('Wave 3B workspace UI', () => {
     await render(<LibraryView filter={{ kind: 'all' }} onFilter={noop} onOpen={noop}
       onExport={noop} onSync={noop} onCloudAuth={noop} />);
 
-    expect(mount.textContent).toContain('创建你的第一个专题工作区');
+    expect(mount.textContent).toContain('欢迎。你的数据存在本地');
     expect(mount.textContent).not.toContain('无限白板');
     expect(useInkStore.getState().documents).toEqual([]);
     expect(await inkDb.documents.count()).toBe(0);
@@ -834,7 +843,7 @@ describe('Wave 3B workspace UI', () => {
   it('imports folders on the shelf, a workspace card, and the dock without adding tabs in bulk', async () => {
     await act(() => root.render(<App />));
     await act(() => vi.waitFor(() => expect(useInkStore.getState().libraryReady).toBe(true), { interval: 5 }));
-    expect(mount.textContent).toContain('创建你的第一个专题工作区');
+    expect(mount.textContent).toContain('欢迎。你的数据存在本地');
     vi.stubGlobal('crypto', { getRandomValues: crypto.getRandomValues.bind(crypto) });
     const waitForSummary = (message: string) => vi.waitFor(async () => {
       await act(async () => { await new Promise((resolve) => setTimeout(resolve, 10)); });
@@ -847,7 +856,7 @@ describe('Wave 3B workspace UI', () => {
       mount.querySelector('.ink-app main main')!.dispatchEvent(dragEvent('drop', folderDrop.transfer));
       for (const capture of folderDrop.captures) expect(capture).toHaveBeenCalledOnce();
     });
-    await waitForSummary('已导入 2 篇文献至 2 个分组');
+    await waitForSummary('已导入 2 份资料至 2 个文件夹');
     const { activeTabId, documents } = useInkStore.getState();
     const workspace = documents.find(({ id }) => id === activeTabId)!;
     expect(workspace.title).toBe('导入文献');
@@ -860,7 +869,7 @@ describe('Wave 3B workspace UI', () => {
     const tabsBefore = mount.querySelectorAll('[data-dock-tab-id]').length;
     const dockDrop = folderTransfer(['补录', new File(['third'], '补录.pdf')]);
     await act(() => dock.dispatchEvent(dragEvent('drop', dockDrop.transfer)));
-    await waitForSummary('已导入 1 篇文献至 1 个分组');
+    await waitForSummary('已导入 1 份资料至 1 个文件夹');
     expect(mount.querySelectorAll('[data-dock-tab-id]')).toHaveLength(tabsBefore);
 
     const header = mount.querySelector('.workspace-explorer-header')!;
@@ -877,14 +886,15 @@ describe('Wave 3B workspace UI', () => {
     Object.defineProperty(note, 'webkitRelativePath', { value: '文件夹选择/说明.txt' });
     Object.defineProperty(folderInput, 'files', { value: [picked, note] });
     await act(() => folderInput.dispatchEvent(new Event('change', { bubbles: true })));
-    await waitForSummary('已导入 1 篇文献至 1 个分组（跳过 1 个非文档）');
+    await waitForSummary('已导入 1 份资料至 1 个文件夹（跳过 1 个不支持的文件）');
     expect(mount.querySelector('.workspace-explorer [aria-label="文件夹选择"]')).not.toBeNull();
+    expect(mount.querySelector('.workspace-explorer [aria-label="文件夹选择"] [aria-label="子目录"]')).not.toBeNull();
 
     await act(() => showLibrary());
     const card = mount.querySelector('.ink-library-workspace-card')!;
     const cardDrop = folderTransfer(['精读核心', first]);
     await act(() => card.dispatchEvent(dragEvent('drop', cardDrop.transfer)));
-    await waitForSummary('未导入新文献（跳过 1 篇重复文献）');
+    await waitForSummary('未导入新资料（跳过 1 份重复资料）');
     expect(useInkStore.getState().documents.filter(({ parentWorkspaceId }) => !parentWorkspaceId)).toHaveLength(1);
     expect(useInkStore.getState().activeTabId).toBeNull();
     await act(() => button('关闭导入结果').click());

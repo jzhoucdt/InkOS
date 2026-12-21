@@ -52,7 +52,7 @@
   border-radius: 50%;
   background: var(--accent);
   box-shadow: 0 0 0 0 var(--accent-ring);
-  animation: ink-selection-pulse 1.8s ease-out infinite;
+  animation: ink-selection-pulse 1.8s ease-out 2;
 }
 @keyframes ink-selection-pulse {
   0% { box-shadow: 0 0 0 0 var(--accent-ring); }

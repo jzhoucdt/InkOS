@@ -158,7 +158,7 @@
   position: relative;
   border: 0;
   box-shadow: none;
-  background: var(--ink-surface);
+  background: var(--mat-l0-fill);
   container-type: inline-size;
 }
 
@@ -203,13 +203,6 @@
   min-width: 0;
   flex: 0 1 auto;
   padding: 3px;
-}
-
-.pane-tab-capsule.is-single { opacity: 0.8; }
-.study-pane:hover .pane-tab-capsule.is-single,
-.study-pane:focus-within .pane-tab-capsule.is-single { opacity: 1; }
-.study-pane[data-focused='true'] .pane-tab-capsule.lg-control {
-  border-color: var(--ink-hairline-strong);
 }
 
 .study-dock-tab-list {
@@ -343,11 +336,7 @@
   width: max-content;
   gap: 2px;
   padding: 1px 3px;
-  opacity: 0.8;
 }
-
-.study-pane:hover .study-dock-actions,
-.study-pane:focus-within .study-dock-actions { opacity: 1; }
 
 .study-pane > .companion-notes-header {
   position: absolute;
@@ -834,8 +823,6 @@
 
 .study-handoff-dismiss:hover { border-color: var(--ink-text-secondary); color: var(--ink-text-primary); }
 
-html.dark .pane-tab-capsule.lg-control,
-html.dark .study-dock-actions.lg-control,
 html.dark .dock-divider-ratio.lg-control,
 html.dark .study-pane-drop-label.lg-control,
 html.dark .study-pane > .companion-notes-header,
@@ -846,8 +833,6 @@ html.dark .study-handoff-pill.lg-control {
   color: rgba(245, 245, 247, 0.86);
 }
 
-html.dark .pane-tab-capsule.is-single,
-html.dark .study-dock-actions,
 html.dark .study-dock-tab-popout {
   opacity: 1;
 }

@@ -140,11 +140,6 @@ html.dark .study-pane .pdf-workspace {
   top: calc(var(--pane-chrome-top, 8px) + 36px);
 }
 
-.study-pane .pdf-clip-mode-banner + .pdf-scroll-stage,
-.study-quick-pdf .pdf-clip-mode-banner + .pdf-scroll-stage {
-  margin-top: calc(var(--pane-chrome-top, 8px) + 72px);
-}
-
 .pdf-clip-mode-banner :is(.pdf-link-mode-btn, .pdf-clip-mode-hint) {
   display: inline-flex;
   align-items: center;
@@ -248,8 +243,11 @@ button.pdf-center-cursor-pill:is(:hover, :focus-visible) { color: var(--accent);
 .pdf-quick-jump.lg-control {
   position: absolute;
   z-index: 8;
-  right: 12px;
-  bottom: 12px;
+  left: 50%;
+  right: auto;
+  bottom: 14px;
+  transform: translateX(calc(-50% + var(--pdf-jump-dodge-x, 0px)));
+  transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1);
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -265,7 +263,15 @@ button.pdf-center-cursor-pill:is(:hover, :focus-visible) { color: var(--accent);
 
 /* Preserve the page control's inset above the dock only in bottom-edge panes. */
 :is(.study-dock-frame[data-bottom-edge], .ink-popout-workspace, .study-quick-pdf) .pdf-quick-jump {
-  bottom: calc(12px + var(--pen-dock-clearance, 0px));
+  bottom: calc(14px + var(--pen-dock-clearance, 0px));
+}
+
+.pdf-quick-jump.lg-control[data-dodging-live="true"] {
+  transition-duration: 120ms;
+}
+
+.pdf-quick-jump.lg-control[data-dodge-immediate="true"] {
+  transition: none;
 }
 
 .pdf-quick-jump form {
@@ -712,4 +718,6 @@ html.dark .pdf-reader-zoom {
 
 @media (prefers-reduced-motion: reduce) {
   .pdf-page-pulse { animation: pdf-pulse 0.9s ease-out; }
+  .pdf-quick-jump.lg-control,
+  .pdf-quick-jump.lg-control[data-dodging-live="true"] { transition: none; }
 }

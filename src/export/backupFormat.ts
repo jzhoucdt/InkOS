@@ -68,7 +68,7 @@ function isValidHex(raw: unknown): boolean {
 
 function isPaper(value: unknown): value is PaperConfig {
   return isRecord(value) && ['blank', 'ruled', 'dot-ruled', 'dot', 'grid', 'engineering', 'isometric', 'cornell'].includes(String(value.pattern))
-    && ['kokuyo', 'cream', 'white', 'mist', 'sage', 'ice', 'blush', 'kraft', 'dark', 'chalkboard', 'blueprint', 'sepia', 'soft-gray'].includes(String(value.tone))
+    && ['auto', 'kokuyo', 'cream', 'white', 'mist', 'sage', 'ice', 'blush', 'kraft', 'dark', 'chalkboard', 'blueprint', 'sepia', 'soft-gray'].includes(String(value.tone))
     && typeof value.spacing === 'number' && Number.isFinite(value.spacing) && value.spacing > 0
     && typeof value.opacity === 'number' && value.opacity >= 0 && value.opacity <= 1
     && (value.customBgColor === undefined || isValidHex(value.customBgColor))
@@ -81,7 +81,8 @@ function isDocument(value: unknown): value is InkDocument {
     || !(value.folderId === null || typeof value.folderId === 'string') || !Array.isArray(value.tags) || !value.tags.every((tag) => typeof tag === 'string')
     || typeof value.starred !== 'boolean' || typeof value.pinned !== 'boolean' || !(value.trashedAt === null || Number.isFinite(value.trashedAt))
     || !(value.coverDataUrl === null || (typeof value.coverDataUrl === 'string' && /^data:image\/(?:png|webp|jpeg);base64,/i.test(value.coverDataUrl)))
-    || !['synced', 'syncing', 'unsynced', 'error'].includes(String(value.syncState))
+    || (value.coverBlobSha256 != null && !isHash(value.coverBlobSha256))
+    || !['local-only', 'synced', 'cloud-only', 'pinned-offline', 'syncing', 'unsynced', 'error'].includes(String(value.syncState))
     || (value.sourceSha256 !== null && !isHash(value.sourceSha256))
     || (value.kind !== 'board' && !isHash(value.sourceSha256))
     || !Number.isSafeInteger(value.pageCount) || (value.pageCount as number) < 0 || (value.pageCount as number) > 100_000 || !Number.isFinite(value.createdAt)
@@ -132,6 +133,13 @@ function isLink(value: unknown): value is SpatialLink {
     && (value.kind === 'link' || value.kind === 'clip') && isAnchor(value.from) && isAnchor(value.to);
 }
 
+function isExternalDriveSource(value: unknown): boolean {
+  return isRecord(value) && (value.provider === 'baidu' || value.provider === 'webdav')
+    && typeof value.path === 'string' && value.path.length > 0
+    && [value.fsId, value.connectionId, value.label].every((field) => field === undefined || typeof field === 'string')
+    && (value.size === undefined || (typeof value.size === 'number' && Number.isFinite(value.size) && value.size >= 0));
+}
+
 function validateWorkspace({ document, childDocs, content, spatialLinks }: WorkspaceTransfer) {
   const documents = new Map([document, ...childDocs].map((doc) => [doc.id, doc]));
   const config = document.workspace;
@@ -141,6 +149,7 @@ function validateWorkspace({ document, childDocs, content, spatialLinks }: Works
     || (config.dockRoot !== undefined && !isDockNode(config.dockRoot))
     || config.resources.some((resource) => {
       if (!isRecord(resource) || typeof resource.id !== 'string' || typeof resource.label !== 'string') return true;
+      if (resource.externalSource !== undefined) return resource.kind !== 'video' || !isExternalDriveSource(resource.externalSource);
       if (resource.kind === 'pdf' || resource.kind === 'docx') return documents.get(resource.docId ?? resource.id)?.kind !== resource.kind;
       if (resource.kind === 'blockdoc') {
         return !Array.isArray(resource.blockDoc?.blocks) || !Array.isArray(resource.blockDoc.quoteCards);
@@ -172,8 +181,10 @@ function sourcePaths({ document, childDocs }: WorkspaceTransfer) {
     if (!isHash(hash)) throw new Error(`《${doc.title}》缺少原始文档文件`);
     if (!paths.has(hash)) paths.set(hash, `sources/${hash}.${doc.kind}`);
   }
-  for (const { kind, blobId } of document.workspace?.resources ?? []) {
-    if ((kind === 'image' || kind === 'video') && blobId && !paths.has(blobId)) paths.set(blobId, `sources/${blobId}.${kind}`);
+  for (const { kind, blobId, externalSource } of document.workspace?.resources ?? []) {
+    if (!externalSource && (kind === 'image' || kind === 'video') && blobId && !paths.has(blobId)) {
+      paths.set(blobId, `sources/${blobId}.${kind}`);
+    }
   }
   return paths;
 }
@@ -198,7 +209,7 @@ async function readWorkspacePackage(zip: JSZip, manifest: Record<string, unknown
   const { rootDoc: document, childDocs, spatialLinks } = manifest;
   const content = validateSelection(manifest);
   if (!isDocument(document) || !Array.isArray(childDocs) || !childDocs.every(isDocument)
-    || !Array.isArray(spatialLinks) || !spatialLinks.every(isLink) || !content) throw new Error('无效的 InkOS 2.0 备份');
+    || !Array.isArray(spatialLinks) || !spatialLinks.every(isLink) || !content) throw new Error('无效的 .inkos 2.0 备份');
   const workspace = { document, childDocs, content, spatialLinks };
   validateWorkspace(workspace);
   const sources = new Map<string, Uint8Array<ArrayBuffer>>();
@@ -224,7 +235,7 @@ export async function readInkOSPackage(input: Blob | ArrayBuffer | Uint8Array): 
   if (!isRecord(manifest) || manifest.schemaVersion !== '1.0' || !isDocument(manifest.document)
     || !isLayers(manifest.layers) || (manifest.paper !== undefined && !isPaper(manifest.paper))
     || !Array.isArray(manifest.frames) || !Array.isArray(manifest.clusters) || manifest.sourceSha256 !== manifest.document.sourceSha256) {
-    throw new Error('无效的 InkOS 1.0 备份');
+    throw new Error('无效的 .inkos 1.0 备份');
   }
   const { document, layers, paper, frames, clusters } = manifest;
   const content = validateSelection(manifest);

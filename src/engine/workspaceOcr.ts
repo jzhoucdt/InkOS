@@ -31,7 +31,7 @@ function endsWithHandwrittenEquals(group: Stroke[], bbox: BBox): boolean {
 
 function sameStrokeGeometry(left: Stroke, right: Stroke): boolean {
   return left.id === right.id && left.targetId === right.targetId && left.layerId === right.layerId
-    && left.updatedAt === right.updatedAt && left.createdAt === right.createdAt && left.dirty === right.dirty
+    && left.createdAt === right.createdAt && left.dirty === right.dirty
     && left.pointerType === right.pointerType && left.pressureGamma === right.pressureGamma
     && left.points === right.points && left.bbox === right.bbox && left.brush === right.brush
     && left.shape === right.shape && left.rulerSnap === right.rulerSnap;

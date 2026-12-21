@@ -2,7 +2,8 @@ import 'fake-indexeddb/auto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { suiteConfig } from '../../config/suiteConfig';
 import { inkDb } from '../../db/inkDb';
-import { flushLibrary, hashSource, newDocument, updateReadingState } from '../../store/library';
+import { addBoard, addResourceToWorkspace, flushLibrary, hashSource, newDocument, setWorkspaceResourceLocalSource,
+  updateDocument, updateReadingState } from '../../store/library';
 import { defaultReadingState, defaultWorkspaceSettings, initialLibrary } from '../../store/libraryState';
 import { AUTO_SNAPSHOT_MAX_COUNT, captureWorkspaceSnapshot, deleteWorkspaceSnapshot } from '../../store/timeMachine';
 import { useTransferStore } from '../../store/transferStore';
@@ -10,13 +11,16 @@ import { useInkStore } from '../../store/useInkStore';
 import { resolveStudyWorkspace } from '../../store/workspaceModel';
 import type { CanvasImage, PdfClipCard } from '../../types/ink';
 import { REQUEST_TIMEOUT_MS } from '../requestTimeout';
+import { getDeviceRecord, getLocalDeviceId } from '../deviceSyncState';
+import { uploadBlobSmart } from '../smartBlobUpload';
+import { AUTO_CLOUD_MEDIA_MAX_BYTES, MAX_CLOUD_BLOB_BYTES } from '../transferConstants';
 import { SESSION_STATE_TIMEOUT_MS } from '../syncClient';
 import {
   createSyncClient, createSyncOperation, normalizeSyncUrl, SyncHttpError,
   type DiskSnapshot, type RemoteOperation, type SyncOperation,
 } from '../syncClient';
 import { assertWorkspaceSyncAccount, downloadDocumentBlob, prepareOwnerRoomOperation, syncWorkspace,
-  type WorkspaceSnapshot } from '../workspaceSync';
+  BlobUploadError, waitForBlobRetry, type WorkspaceSnapshot } from '../workspaceSync';
 
 const config = { serverUrl: 'https://sync.example.test', authToken: 'test-session', accountId: 'test-account' };
 const contents = 'source PDF bytes';
@@ -27,6 +31,33 @@ const image: CanvasImage = { id: 'image', targetId: 'board:study', x: 0, y: 0, w
 const clip: PdfClipCard = {
   ...image, id: 'clip', sourceDocId: 'book', sourcePage: 2, sourceRect: { minX: 0, minY: 0, maxX: 10, maxY: 10 },
 };
+
+describe('blob rate-limit retry delay', () => {
+  it('honors Retry-After with a 1s floor and 60s ceiling, and uses exponential fallback', async () => {
+    vi.useFakeTimers();
+    const floor = waitForBlobRetry(1, undefined, 50, true);
+    await vi.advanceTimersByTimeAsync(999);
+    let floorDone = false;
+    void floor.then(() => { floorDone = true; });
+    await Promise.resolve();
+    expect(floorDone).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await floor;
+
+    const ceiling = waitForBlobRetry(5, undefined, 120_000, true);
+    await vi.advanceTimersByTimeAsync(60_000);
+    await ceiling;
+    const fallback = waitForBlobRetry(2, undefined, undefined, true);
+    await vi.advanceTimersByTimeAsync(1_999);
+    let fallbackDone = false;
+    void fallback.then(() => { fallbackDone = true; });
+    await Promise.resolve();
+    expect(fallbackDone).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await fallback;
+    vi.useRealTimers();
+  });
+});
 
 function snapshotMetadata({ id, workspaceId, kind, label, createdAt, summary }: DiskSnapshot) {
   return { id, workspaceId, kind, label, createdAt, summary, byteSize: 512, storageBacked: true };
@@ -216,6 +247,88 @@ describe('cloud sync', () => {
     expect(prepared.value).toMatchObject({ thumbnailPacks });
   });
 
+  it('publishes a cover blob before its first document push and skips its upload on later metadata edits', async () => {
+    const bytes = Uint8Array.from(atob('UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEAAUAmJaQAA3AA/v3AgAA='), (char) => char.charCodeAt(0));
+    const sha256 = await hashSource(bytes.buffer);
+    const blob = new Blob([bytes], { type: 'image/webp' });
+    const doc = { ...newDocument('board', 'Study Notes', 'study'), coverDataUrl: imageDataUrl, coverBlobSha256: sha256 };
+    await inkDb.documents.put(doc);
+    await inkDb.blobs.put({ sha256, blob });
+    useInkStore.setState({ documents: [doc] });
+    const server = api();
+    const fallback = server.fetchMock.getMockImplementation()!;
+    const actions: string[] = [];
+    server.fetchMock.mockImplementation(async (input, init) => {
+      const path = new URL(input).pathname;
+      if (path === '/api/blobs/check') {
+        return Response.json(actions.includes('upload') ? { present: [sha256], missing: [] } : { present: [], missing: [sha256] });
+      }
+      if (path === `/api/blobs/${sha256}/presign-upload`) {
+        expect(JSON.parse(String(init?.body)).content_type).toBe('image/webp');
+        return Response.json({ direct: false });
+      }
+      if (path === `/api/blobs/${sha256}`) {
+        if (init?.method === 'HEAD') return new Response(null, { status: 404 });
+        expect(init?.method).toBe('PUT');
+        expect(init?.body).toMatchObject({ type: 'image/webp', size: blob.size });
+        actions.push('upload');
+        return new Response(null, { status: 204 });
+      }
+      if (path === '/api/sync/ops' && init?.method === 'POST') actions.push('push');
+      return fallback(input, init);
+    });
+
+    await syncWorkspace(config);
+    await updateDocument(doc.id, { title: 'Renamed study notes' });
+    await syncWorkspace(config);
+    expect(actions).toEqual(['upload', 'push', 'push']);
+    const values = server.pushed.filter(({ collection }) => collection === 'documents').map(({ value }) => value);
+    expect(values).toEqual([doc.title, 'Renamed study notes'].map((title) => expect.objectContaining({
+      title, coverDataUrl: null, coverBlobSha256: sha256,
+    })));
+    expect((await inkDb.documents.get(doc.id))?.coverDataUrl).toBe(imageDataUrl);
+
+    const otherHash = 'b'.repeat(64);
+    server.remote(createSyncOperation('documents', doc.id, doc.id, { ...doc, coverDataUrl: null, coverBlobSha256: otherHash },
+      Date.now() + 60_000));
+    await syncWorkspace(config);
+    expect(await inkDb.documents.get(doc.id)).toMatchObject({ coverBlobSha256: otherHash, coverDataUrl: null });
+  });
+
+  it('retries a transient blob upload failure and only then prepares its dependent document operation', async () => {
+    const hash = await hashSource(await source.arrayBuffer());
+    const doc = { ...newDocument('pdf', 'Retry paper', 'retry-paper'), sourceSha256: hash };
+    await inkDb.documents.put(doc);
+    await inkDb.blobs.put({ sha256: hash, blob: source });
+    let puts = 0;
+    vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => {
+      if (input.endsWith('/api/blobs/check')) return Response.json({ present: [], missing: JSON.parse(String(init?.body)).hashes });
+      if (init?.method === 'HEAD' || input.endsWith('/presign-upload')) return new Response(null, { status: 404 });
+      if (init?.method === 'PUT') return ++puts === 1 ? new Response('temporary failure', { status: 503 }) : new Response(null, { status: 204 });
+      throw new Error(`Unexpected request ${input}`);
+    }));
+    const prepared = await prepareOwnerRoomOperation(config, createSyncOperation('documents', doc.id, doc.id, doc));
+    expect(puts).toBe(2);
+    expect(prepared.value).toMatchObject({ id: doc.id });
+  });
+
+  it('fails closed for a terminal entity image upload and retains the dependent image operation', async () => {
+    const hash = await hashSource(await source.arrayBuffer());
+    await inkDb.blobs.put({ sha256: hash, blob: source });
+    const operation = createSyncOperation('images', 'image-owner', 'image-with-blob', { ...image, imageSha256: hash });
+    let puts = 0;
+    vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => {
+      if (input.endsWith('/api/blobs/check')) return Response.json({ present: [], missing: JSON.parse(String(init?.body)).hashes });
+      if (init?.method === 'HEAD' || input.endsWith('/presign-upload')) return new Response(null, { status: 404 });
+      if (init?.method === 'PUT') { puts++; return new Response('rejected', { status: 403 }); }
+      throw new Error(`Unexpected request ${input}`);
+    }));
+    await expect(prepareOwnerRoomOperation(config, operation)).rejects.toMatchObject({
+      name: 'BlobUploadError', retryable: false, failedBlobs: [expect.objectContaining({ sha256: hash })],
+    });
+    expect(puts).toBe(1);
+  });
+
   it('pulls shelf metadata and vector annotations without fetching a document blob', async () => {
     const hash = await hashSource(await source.arrayBuffer());
     const cloud = api();
@@ -237,8 +350,9 @@ describe('cloud sync', () => {
     expect(await syncWorkspace(config)).toEqual({ cursor: 7, changed: true });
     expect(await inkDb.documents.get(book.id)).toMatchObject({ sourceSha256: hash, folderId: 'folder' });
     expect(await inkDb.documents.get(docx.id)).toMatchObject({ kind: 'docx', sourceSha256: hash });
-    expect(await inkDb.folders.get(folder.id)).toEqual(folder);
-    expect(await inkDb.strokes.get(sampleStroke.id)).toEqual(sampleStroke);
+    expect(await inkDb.folders.get(folder.id)).toEqual({ ...folder, ownerAccountId: config.accountId });
+    expect(await inkDb.strokes.get(sampleStroke.id)).toMatchObject(sampleStroke);
+    expect((await inkDb.strokes.get(sampleStroke.id))?.points).toEqual([]);
     expect(await inkDb.notes.get('notes')).toMatchObject({ targetId: sampleStroke.targetId });
     expect(await inkDb.clips.get('clips')).toMatchObject({ targetId: sampleStroke.targetId });
     expect(await inkDb.images.get('images')).toMatchObject({ targetId: sampleStroke.targetId });
@@ -469,6 +583,170 @@ describe('cloud sync', () => {
     expect(uploaded).toBe(true);
   });
 
+  it('aborts a member upload immediately on trash, skips stale work after reload, and resumes on restore', async () => {
+    const cloud = api();
+    useInkStore.setState({ workspaceSettings: { ...defaultWorkspaceSettings, ...config } });
+    const root = newDocument('board', 'Workspace', 'trash-upload-root');
+    const hash = await hashSource(await source.arrayBuffer());
+    const child = { ...newDocument('pdf', 'PDF', 'trash-upload-child'), sourceSha256: hash, parentWorkspaceId: root.id };
+    await inkDb.documents.bulkPut([root, child]);
+    await inkDb.blobs.put({ sha256: hash, blob: source });
+    useInkStore.setState({ documents: [root, child] });
+    await syncWorkspace(config);
+    await updateDocument(child.id, { title: 'Pending revision' });
+
+    const fallback = cloud.fetchMock.getMockImplementation()!;
+    let uploadingSignal: AbortSignal | undefined;
+    let stall = true;
+    const puts = vi.fn();
+    const checks = vi.fn();
+    cloud.fetchMock.mockImplementation(async (url, init) => {
+      if (url.endsWith('/api/blobs/check')) {
+        checks(JSON.parse(String(init?.body)).hashes);
+        return Response.json({ present: [], missing: [hash] });
+      }
+      if (url.includes(`/api/blobs/${hash}`)) {
+        if (init?.method !== 'PUT') return new Response(null, { status: 404 });
+        puts();
+        if (!stall) return Response.json({ sha256: hash });
+        uploadingSignal = init.signal ?? undefined;
+        return new Promise((_, reject) => uploadingSignal!.addEventListener('abort', () => reject(uploadingSignal!.reason), { once: true }));
+      }
+      return fallback(url, init);
+    });
+    const running = syncWorkspace(config);
+    await vi.waitFor(() => expect(uploadingSignal).toBeDefined());
+    expect(Object.values(useTransferStore.getState().items)).toEqual([expect.objectContaining({
+      workspaceId: root.id, documentId: child.id, status: 'active',
+    })]);
+    const queued = uploadBlobSmart(config, { sha256: hash, workspaceId: root.id, documentId: child.id, blob: source });
+    const trashedAt = Date.now();
+    const trashing = updateDocument(root.id, { trashedAt });
+    expect(uploadingSignal?.aborted).toBe(true);
+    expect(useTransferStore.getState().items).toEqual({});
+    await Promise.all([trashing, running]);
+    await expect(queued).resolves.toMatchObject({ skipped: true });
+    expect(useTransferStore.getState().items).toEqual({});
+    const stableChecks = checks.mock.calls.length;
+
+    useInkStore.setState({ documents: [] });
+    await syncWorkspace(config);
+    await syncWorkspace(config);
+    await expect(uploadBlobSmart(config, { sha256: hash, documentId: child.id, blob: source })).resolves.toMatchObject({ skipped: true });
+    expect(checks).toHaveBeenCalledTimes(stableChecks);
+    expect(puts).toHaveBeenCalledTimes(1);
+    expect(cloud.pushed).toContainEqual(expect.objectContaining({ entityId: root.id, value: expect.objectContaining({ trashedAt }) }));
+    expect(cloud.pushed).not.toContainEqual(expect.objectContaining({ value: expect.objectContaining({ title: 'Pending revision' }) }));
+
+    useInkStore.setState({ documents: await inkDb.documents.toArray() });
+    stall = false;
+    await updateDocument(root.id, { trashedAt: null });
+    await syncWorkspace(config);
+    expect(puts).toHaveBeenCalledTimes(2);
+    expect(cloud.pushed).toContainEqual(expect.objectContaining({ value: expect.objectContaining({ title: 'Pending revision' }) }));
+    expect(Object.values(useTransferStore.getState().items)).toEqual([expect.objectContaining({ status: 'done' })]);
+  });
+
+  it('defaults a 50 MiB video to local-only and uploads it only after explicit opt-in', async () => {
+    const cloud = api();
+    const root = await addBoard('Video sources');
+    const small = await addResourceToWorkspace(root.id, { kind: 'video', title: 'small.mp4', blob: new File(['small'], 'small.mp4', { type: 'video/mp4' }) });
+    const largeBlob = new File([new Uint8Array(AUTO_CLOUD_MEDIA_MAX_BYTES)], 'large.mp4', { type: 'video/mp4' });
+    const large = await addResourceToWorkspace(root.id, { kind: 'video', title: largeBlob.name, blob: largeBlob });
+    const oversized = new File(['oversize'], 'oversize.png', { type: 'image/png' });
+    Object.defineProperty(oversized, 'size', { value: MAX_CLOUD_BLOB_BYTES + 1 });
+    const largeImage = await addResourceToWorkspace(root.id, { kind: 'image', title: oversized.name, blob: oversized });
+    expect(large).toMatchObject({ sourceLocalOnly: true, sourceBytes: AUTO_CLOUD_MEDIA_MAX_BYTES });
+    expect(small.sourceLocalOnly).toBeUndefined();
+    expect(largeImage).toMatchObject({ sourceLocalOnly: true, sourceBytes: MAX_CLOUD_BLOB_BYTES + 1 });
+    await expect(setWorkspaceResourceLocalSource(root.id, largeImage.id, false)).rejects.toThrow('超过单文件 500 MB');
+
+    const fallback = cloud.fetchMock.getMockImplementation()!;
+    const requested = new Set<string>();
+    const uploaded = new Set<string>();
+    cloud.fetchMock.mockImplementation(async (url, init) => {
+      if (url.endsWith('/api/blobs/check')) {
+        const { hashes } = JSON.parse(String(init?.body)) as { hashes: string[] };
+        hashes.forEach((hash) => requested.add(hash));
+        return Response.json({ present: hashes.filter((hash) => uploaded.has(hash)), missing: hashes.filter((hash) => !uploaded.has(hash)) });
+      }
+      if (url.includes('/api/blobs/')) {
+        if (init?.method !== 'PUT') return new Response(null, { status: 404 });
+        uploaded.add(url.split('/').at(-1)!);
+        return Response.json({ stored: true });
+      }
+      return fallback(url, init);
+    });
+    await syncWorkspace(config);
+    expect([...requested]).toEqual([small.blobId]);
+    expect([...uploaded]).toEqual([small.blobId]);
+    expect(JSON.stringify(cloud.pushed)).not.toContain(large.blobId);
+    expect((await inkDb.documents.get(root.id))?.workspace?.resources).toContainEqual(expect.objectContaining({ id: large.id, sourceLocalOnly: true }));
+    await setWorkspaceResourceLocalSource(root.id, large.id, false);
+    await syncWorkspace(config);
+    expect([...uploaded]).toEqual([small.blobId, large.blobId]);
+    expect(JSON.stringify(cloud.pushed)).toContain(large.blobId);
+  }, 15_000);
+
+  it.each([
+    [413, { code: 'FILE_TOO_LARGE', max_file_bytes: MAX_CLOUD_BLOB_BYTES, file_bytes: 636905472, detail: 'Too large' }, 'FILE_TOO_LARGE', '超过单文件 500 MB 上限'],
+    [413, { code: 'QUOTA_EXCEEDED', detail: 'Storage full' }, 'QUOTA_EXCEEDED', '云空间已满'],
+    [422, { detail: 'Checksum mismatch' }, 'INVALID_BLOB', '文件格式或大小校验失败'],
+  ] as const)('fails closed on terminal HTTP %i %j and keeps dependent operations queued', async (status, errorBody, code, message) => {
+    const cloud = api();
+    const root = await addBoard('Videos');
+    const bad = await addResourceToWorkspace(root.id, { kind: 'video', title: 'bad.mp4', blob: new Blob(['bad']) });
+    const good = await addResourceToWorkspace(root.id, { kind: 'video', title: 'good.mp4', blob: new Blob(['good']) });
+    await inkDb.syncOps.put(createSyncOperation('notes', root.id, 'note', { id: 'note', targetId: `board:${root.id}` }));
+    const fallback = cloud.fetchMock.getMockImplementation()!;
+    const put = vi.fn((hash: string) => hash === bad.blobId ? Response.json(errorBody, { status }) : Response.json({ stored: true }));
+    cloud.fetchMock.mockImplementation(async (url, init) => {
+      if (url.endsWith('/api/blobs/check')) return Response.json({ present: [], missing: JSON.parse(String(init?.body)).hashes });
+      if (url.includes('/api/blobs/')) return init?.method === 'PUT' ? put(url.split('/').at(-1)!) : new Response(null, { status: 404 });
+      return fallback(url, init);
+    });
+    const onProgress = vi.fn();
+    await expect(syncWorkspace(config, undefined, { onProgress })).rejects.toBeInstanceOf(BlobUploadError);
+    expect(put.mock.calls).toEqual([[bad.blobId]]);
+    expect(cloud.pushed).toEqual([]);
+    expect(await inkDb.syncOps.count()).toBeGreaterThan(0);
+    expect(onProgress).toHaveBeenLastCalledWith(expect.objectContaining({ stage: 'failed' }));
+    expect(getDeviceRecord(getLocalDeviceId()!)).toMatchObject({ status: 'error', pendingCount: expect.any(Number),
+      failureReason: expect.stringContaining('云端文件上传未完成') });
+
+    useTransferStore.getState().resetTransferStore();
+    await updateDocument(root.id, { title: 'Retry sync after reload' });
+    await expect(syncWorkspace(config)).rejects.toBeInstanceOf(BlobUploadError);
+    expect(put.mock.calls.filter(([hash]) => hash === bad.blobId)).toHaveLength(1);
+    const failed = Object.values(useTransferStore.getState().items).find((item) => item.sha256 === bad.blobId)!;
+    expect(failed).toMatchObject({ status: 'error', terminal: true, errorCode: code, error: message, makeLocalOnly: expect.any(Function) });
+    expect(Boolean(failed.retry)).toBe(code === 'QUOTA_EXCEEDED');
+    await failed.makeLocalOnly?.();
+    expect(useTransferStore.getState().items[failed.id]).toBeUndefined();
+    expect((await inkDb.documents.get(root.id))?.workspace?.resources).toContainEqual(expect.objectContaining({ id: bad.id, sourceLocalOnly: true }));
+    await syncWorkspace(config);
+    expect(put.mock.calls.filter(([hash]) => hash === bad.blobId)).toHaveLength(1);
+    expect(put.mock.calls.filter(([hash]) => hash === good.blobId)).toHaveLength(1);
+    expect(JSON.stringify(cloud.pushed.at(-1))).not.toContain(bad.blobId);
+  });
+
+  it.each([402, 403, 426])('propagates HTTP %i action details through BlobUploadError', async (status) => {
+    const cloud = api();
+    const root = await addBoard(`Access ${status}`);
+    await addResourceToWorkspace(root.id, { kind: 'video', title: 'blocked.mp4', blob: new Blob(['blocked']) });
+    const fallback = cloud.fetchMock.getMockImplementation()!;
+    cloud.fetchMock.mockImplementation(async (url, init) => {
+      if (url.endsWith('/api/blobs/check')) return Response.json({ present: [], missing: JSON.parse(String(init?.body)).hashes });
+      if (url.includes('/api/blobs/')) return Response.json({ detail: { code: 'CLOUD_ACCESS_REQUIRED', detail: 'Billing gate',
+        action_url: 'https://folven.cn/plans', action_label: 'Plans' } }, { status });
+      return fallback(url, init);
+    });
+    const error = await syncWorkspace(config).catch((value: unknown) => value);
+    expect(error).toBeInstanceOf(BlobUploadError);
+    expect(error).toMatchObject({ retryable: false, httpError: { status, detail: 'Billing gate',
+      actionUrl: 'https://folven.cn/plans', actionLabel: 'Plans' } });
+  });
+
   it('streams progress to concurrent callers, verifies the digest and caches the shared download', async () => {
     const hash = await hashSource(await source.arrayBuffer());
     const bytes = new TextEncoder().encode(contents);
@@ -545,6 +823,7 @@ describe('cloud sync', () => {
   });
 
   it('pushes a cloud-only book reading state and applies newer reading state on a second device', async () => {
+    useInkStore.setState({ workspaceSettings: { ...defaultWorkspaceSettings, ...config } });
     const hash = await hashSource(await source.arrayBuffer());
     const cloud = api();
     const book = { ...newDocument('pdf', 'Book', 'book'), sourceSha256: hash, updatedAt: 9 };
@@ -575,18 +854,19 @@ describe('cloud sync', () => {
     expect((await inkDb.documents.get(book.id))?.readingState).toMatchObject({ page: 10, zoom: 1.7, scrollY: 330 });
   });
 
-  it('blocks a different account from syncing a previously linked local workspace', async () => {
+  it('lets a different account sync without sending the first account’s cached workspace', async () => {
     const cloud = api();
     await syncWorkspace(config);
     const other = { ...config, authToken: 'other-session', accountId: 'other-account' };
-    const local = newDocument('board', 'Account private board', 'account-board');
+    const local = { ...newDocument('board', 'Account private board', 'account-board'), ownerAccountId: config.accountId };
     await inkDb.documents.put(local);
     await inkDb.syncOps.put(createSyncOperation('documents', local.id, local.id, local));
-    await expect(assertWorkspaceSyncAccount(other)).rejects.toThrow('原账户');
-    await expect(syncWorkspace(other)).rejects.toThrow('原账户');
-    await expect(syncWorkspace({ serverUrl: config.serverUrl })).rejects.toThrow('原账户');
-    expect(cloud.fetchMock).toHaveBeenCalledTimes(4);
+    await expect(assertWorkspaceSyncAccount(other)).resolves.toBeUndefined();
+    await expect(syncWorkspace(other)).resolves.toMatchObject({ cursor: 0 });
+    await expect(syncWorkspace({ serverUrl: config.serverUrl })).resolves.toMatchObject({ cursor: 0 });
+    expect(cloud.pushed).not.toContainEqual(expect.objectContaining({ documentId: local.id }));
     expect(await inkDb.syncOps.count()).toBe(1);
+    expect(await inkDb.documents.get(local.id)).toEqual(local);
   });
 
   it('migrates a legacy session cursor and version to the stable account scope', async () => {
@@ -636,7 +916,7 @@ describe('cloud sync', () => {
       // v0.2.11：会话状态放宽到 30s（快照上传级），不再与 15s 请求窗口同步掐断。
       await vi.advanceTimersByTimeAsync(SESSION_STATE_TIMEOUT_MS);
       await Promise.all([auth, state]);
-      expect(fetcher.mock.calls[3][1].signal).toBeUndefined();
+      expect(fetcher.mock.calls[3][1].signal?.aborted).toBe(false);
       finishBlob(new Response('pdf bytes'));
       expect(await (await download).text()).toBe('pdf bytes');
     } finally {
