@@ -14,6 +14,8 @@ services:
       INKOS_BLOB_DIR: ${INKOS_BLOB_DIR:-/data/blobs}
       INKOS_STATIC_DIR: ${INKOS_STATIC_DIR:-/app/dist}
       INKOS_UVICORN_WORKERS: ${INKOS_UVICORN_WORKERS:-1}
+      INKOS_ROOM_MAX_PARTICIPANTS: ${INKOS_ROOM_MAX_PARTICIPANTS:-32}
+      INKOS_REALTIME_REDIS_URL: ${INKOS_REALTIME_REDIS_URL:-}
     volumes:
       - inkos-data:/data
     restart: unless-stopped

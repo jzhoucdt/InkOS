@@ -1,4 +1,4 @@
-"""Account-scoped WebRTC signaling for clients connected to one server process."""
+"""Account-scoped WebRTC signaling with optional multi-worker pub/sub fanout."""
 
 import asyncio
 from collections import deque
@@ -14,6 +14,8 @@ from anyio import create_task_group
 from fastapi import Depends, FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field, JsonValue, TypeAdapter, ValidationError
 from starlette.concurrency import run_in_threadpool
+
+from .realtime_broker import InMemoryRealtimeBroker, P2P_CHANNEL, RealtimeBroker
 
 DeviceId = Annotated[str, Field(min_length=1, max_length=128)]
 Sha256 = Annotated[str, Field(min_length=64, max_length=64, pattern=r"^[0-9a-f]{64}$")]
@@ -71,6 +73,7 @@ class P2PSignalingHub:
         max_available_blobs_per_device: int = 10_000,
         signal_ttl_seconds: float = 60.0,
         clock: Callable[[], float] = time.monotonic,
+        broker: RealtimeBroker | None = None,
     ):
         self.presence_ttl_seconds = presence_ttl_seconds
         self.max_signal_bytes = max_signal_bytes
@@ -79,9 +82,75 @@ class P2PSignalingHub:
         self.max_available_blobs_per_device = max_available_blobs_per_device
         self.signal_ttl_seconds = signal_ttl_seconds
         self.clock = clock
+        self.broker: RealtimeBroker = broker if broker is not None else InMemoryRealtimeBroker()
         self._accounts: dict[str, _Account] = {}
         self._waiters: dict[tuple[str, str], _PollWaiters] = {}
         self._next_sweep = float("-inf")
+        self._unsubscribe_broker: Callable[[], None] | None = None
+        if self.broker.is_shared:
+            self._unsubscribe_broker = self.broker.subscribe(P2P_CHANNEL, self._handle_broker_event)
+
+    def _handle_broker_event(self, event: dict[str, Any]) -> None:
+        kind = event.get("kind")
+        if kind == "p2p_presence":
+            self._apply_remote_presence(event)
+        elif kind == "p2p_signal":
+            self._apply_remote_signal(event)
+
+    def _apply_remote_presence(self, event: dict[str, Any]) -> None:
+        account = event.get("account")
+        device_id = event.get("deviceId")
+        if not isinstance(account, str) or not isinstance(device_id, str):
+            return
+        now = self.clock()
+        state = self._current_account(account, now)
+        if state is None:
+            state = _Account()
+        peer = state.peers.get(device_id)
+        if peer is None and len(state.peers) >= self.max_devices_per_account:
+            return
+        if peer is not None and event.get("preserveMetadata"):
+            peer.last_seen = now
+        else:
+            label = event.get("label")
+            capabilities = event.get("capabilities")
+            available_blobs = event.get("availableBlobs")
+            state.peers[device_id] = _Peer(
+                label if isinstance(label, str) else None,
+                [item for item in capabilities if isinstance(item, str)] if isinstance(capabilities, list) else [],
+                frozenset(item for item in available_blobs if isinstance(item, str))
+                if isinstance(available_blobs, list) else frozenset(),
+                now,
+            )
+        self._accounts[account] = state
+
+    def _apply_remote_signal(self, event: dict[str, Any]) -> None:
+        account = event.get("account")
+        message_id = event.get("messageId")
+        message = event.get("message")
+        recipients = event.get("recipients")
+        if (not isinstance(account, str) or not isinstance(message_id, str)
+                or not isinstance(message, dict) or not isinstance(recipients, list)):
+            return
+        now = self.clock()
+        state = self._current_account(account, now)
+        if state is None:
+            state = _Account()
+            self._accounts[account] = state
+        for device_id in recipients:
+            if not isinstance(device_id, str):
+                continue
+            queue = state.inboxes.get(device_id)
+            if len(queue or ()) >= self.max_queue_per_device:
+                continue
+            if queue is not None and any(item.get("messageId") == message_id for _, item in queue):
+                continue
+            if queue is None:
+                queue = state.inboxes[device_id] = deque()
+            queue.append((now, {**message, "toDeviceId": device_id, "messageId": message_id}))
+            waiters = self._waiters.get((account, device_id))
+            if waiters is not None:
+                waiters.event.set()
 
     def _prune_account(self, account: str, now: float) -> _Account | None:
         state = self._accounts.get(account)
@@ -146,6 +215,16 @@ class P2PSignalingHub:
         if len(body.availableBlobs) > self.max_available_blobs_per_device:
             raise HTTPException(422, "Device advertises too many blobs")
         state = self._upsert_peer(account, body)
+        if self.broker.is_shared:
+            self.broker.publish_soon(P2P_CHANNEL, {
+                "kind": "p2p_presence",
+                "account": account,
+                "deviceId": body.deviceId,
+                "label": body.label,
+                "capabilities": list(body.capabilities),
+                "availableBlobs": list(body.availableBlobs),
+                "preserveMetadata": False,
+            })
         result = {
             "deviceId": body.deviceId,
             "ttlSeconds": self.presence_ttl_seconds,
@@ -163,6 +242,16 @@ class P2PSignalingHub:
 
     def connect(self, account: str, device_id: str) -> None:
         self._upsert_peer(account, PresenceMessage(deviceId=device_id), preserve_metadata=True)
+        if self.broker.is_shared:
+            self.broker.publish_soon(P2P_CHANNEL, {
+                "kind": "p2p_presence",
+                "account": account,
+                "deviceId": device_id,
+                "label": None,
+                "capabilities": [],
+                "availableBlobs": [],
+                "preserveMetadata": True,
+            })
 
     def signal(self, account: str, body: SignalMessage) -> dict[str, Any]:
         message = body.model_dump()
@@ -201,6 +290,14 @@ class P2PSignalingHub:
                 waiters = self._waiters.get((account, device_id))
                 if waiters is not None:
                     waiters.event.set()
+        if self.broker.is_shared and recipients:
+            self.broker.publish_soon(P2P_CHANNEL, {
+                "kind": "p2p_signal",
+                "account": account,
+                "messageId": message_id,
+                "message": message,
+                "recipients": list(recipients),
+            })
         return {"delivered": len(recipients), "recipients": recipients, "messageId": message_id}
 
     def _drain(self, state: _Account | None, key: tuple[str, str]) -> list[dict[str, Any]]:
