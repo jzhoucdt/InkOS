@@ -8,7 +8,6 @@ from hashlib import sha256
 import gzip
 import json
 import logging
-import os
 from threading import Lock
 import time
 
@@ -22,7 +21,7 @@ from .db import SHARE_ANNOTATIONS
 from .env import get_env
 from .headers import FOLVEN_SHARE_SESSION_HEADER, LEGACY_SHARE_SESSION_HEADER
 from .share_rooms import (
-    SHARE_SESSION_HEADER, ShareService, WorkspaceScope, _bootstrap_share, build_workspace_bootstrap,
+    ShareService, WorkspaceScope, _bootstrap_share, build_workspace_bootstrap,
     validate_share_operation,
 )
 

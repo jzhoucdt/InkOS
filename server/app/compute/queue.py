@@ -3,7 +3,6 @@
 import asyncio
 from collections import deque
 from collections.abc import Awaitable, Callable
-import os
 
 from ..env import get_env, get_env_bool
 import time

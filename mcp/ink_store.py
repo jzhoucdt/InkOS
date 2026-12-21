@@ -22,13 +22,12 @@ from server.app.services.sync_service import SyncService, resolve_target
 from server.app.stroke_codec import expand_stroke_value
 from server.app.transcription import stroke_fingerprint
 
+from .env import get_env
+
 
 request_actor: ContextVar[UserIdentity | None] = ContextVar("mcp_actor", default=None)
 request_hub = ContextVar("mcp_room_hub", default=None)
 DEFAULT_DB = Path(__file__).resolve().parents[1] / "server" / ".data" / "inkos.sqlite3"
-
-
-from .env import get_env
 
 
 def database_url():

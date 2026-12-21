@@ -84,7 +84,7 @@ from .headers import (
     has_dual_header,
 )
 from .p2p_signaling import P2PSignalingHub, register_p2p_routes
-from .share_rooms import SHARE_SESSION_HEADER, SHARE_TOKEN_HEADER, ShareRoomHub, register_share_routes
+from .share_rooms import ShareRoomHub, register_share_routes
 from .snapshot_json import CHUNK_SIZE, SnapshotPayload, copy_span, json_members
 from .cloud_storage_db import serialized_blob_references
 from .snapshot_store import InvalidSnapshotId, SnapshotStore

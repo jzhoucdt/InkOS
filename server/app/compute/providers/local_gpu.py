@@ -2,7 +2,6 @@
 
 import asyncio
 import math
-import os
 
 import httpx
 

@@ -3,7 +3,6 @@
 import base64
 from dataclasses import dataclass, field
 import hashlib
-import os
 import re
 from typing import Protocol, runtime_checkable
 from urllib.parse import quote

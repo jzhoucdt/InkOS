@@ -2,7 +2,6 @@
 
 from contextlib import closing, contextmanager
 import json
-import os
 from pathlib import Path
 from typing import Annotated
 from uuid import uuid4
