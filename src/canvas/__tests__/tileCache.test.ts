@@ -154,12 +154,14 @@ describe('static ink tiles', () => {
     }
 
     const firstBitmap = blits[0][0];
+    vi.mocked(drawStroke).mockClear();
     const panned = { ...camera, x: camera.x + .04 };
     cache.paint(ctx as unknown as CanvasRenderingContext2D, panned, dpr, camera.zoom, vi.fn());
 
     expect(ctx.drawImage.mock.calls[2][0]).toBe(firstBitmap);
-    expect(firstBitmap.context.clearRect).toHaveBeenCalledOnce();
-    expect(firstBitmap.context.setTransform.mock.lastCall?.[4] - blits[2][1]).toBeCloseTo(panned.x * dpr, 12);
+    expect(firstBitmap.context.clearRect).not.toHaveBeenCalled();
+    expect(drawStroke).not.toHaveBeenCalled();
+    expect(firstBitmap.context.setTransform.mock.lastCall?.[4] + blits[2][5] - blits[2][1]).toBeCloseTo(panned.x * dpr, 12);
   });
 
   it('invalidates both tile bounds of a moved stroke and keeps an unrelated bitmap', () => {
@@ -371,5 +373,210 @@ describe('static ink tiles', () => {
 
     expect(vi.mocked(drawStroke).mock.calls.slice(-2).map(([, stroke]) => stroke.id)).toEqual(['upper', 'lower']);
     expect(cache.renderStats().repaintPixels).toBeGreaterThan(0);
+  });
+
+  it.each([1.25, 1.5])('reuses cached tiles with seamless integer edges across fractional pans at DPR %s', (dpr) => {
+    vi.stubGlobal('OffscreenCanvas', TestOffscreenCanvas);
+    const cache = new InkTileCache();
+    const ctx = makeContext();
+    ctx.canvas.width = 1200;
+    const base = makeStroke();
+    const translucent = { ...base, id: 'highlighter', brush: { ...base.brush, kind: 'highlighter' as const, opacity: .4 } };
+    setContent(cache, [base, translucent]);
+
+    cache.paint(ctx as unknown as CanvasRenderingContext2D, { x: 0, y: 0, zoom: 1.07 }, dpr, 1.07, vi.fn());
+    const initialBitmaps = ctx.drawImage.mock.calls.map(([bitmap]) => bitmap);
+    expect(initialBitmaps).toHaveLength(2);
+
+    for (let step = 1; step <= 6; step++) {
+      ctx.drawImage.mockClear();
+      vi.mocked(drawStroke).mockClear();
+      const camera = { x: step * .37, y: step * -.29, zoom: 1.07 };
+      cache.paint(ctx as unknown as CanvasRenderingContext2D, camera, dpr, camera.zoom, vi.fn());
+
+      expect(drawStroke).not.toHaveBeenCalled();
+      expect(cache.renderStats().drawStrokeCalls).toBe(0);
+      expect(ctx.drawImage.mock.calls).toHaveLength(2);
+      expect(ctx.drawImage.mock.calls.map(([bitmap]) => bitmap)).toEqual(initialBitmaps);
+      const [leftTile, rightTile] = ctx.drawImage.mock.calls;
+      expect(Number.isInteger(leftTile[5])).toBe(true);
+      expect(Number.isInteger(leftTile[7])).toBe(true);
+      expect(leftTile[5] + leftTile[7]).toBe(rightTile[5]);
+      for (const [bitmap, sx, sy, sw, sh, dx, dy, dw, dh] of ctx.drawImage.mock.calls) {
+        const [, , , , e, f] = bitmap.context.setTransform.mock.calls[0];
+        expect([sw, sh]).toEqual([dw, dh]);
+        expect(e + dx - sx).toBeCloseTo(camera.x * dpr, 10);
+        expect(f + dy - sy).toBeCloseTo(camera.y * dpr, 10);
+      }
+    }
+    cache.clear();
+  });
+
+  it('blits cached tiles and clips direct fallback only to a single missing pending edge tile', async () => {
+    vi.stubGlobal('OffscreenCanvas', TestOffscreenCanvas);
+    const cache = new InkTileCache();
+    const ctx = makeContext();
+    ctx.canvas.width = 1200;
+    const baseline = makeStroke();
+    const leftPoints = baseline.points.map((point) => ({ ...point, x: point.x - 400 }));
+    const leftStroke = { ...baseline, id: 'left', points: leftPoints, bbox: strokeBounds({ ...baseline, points: leftPoints }) };
+    const heavyRight = makeStroke(1801);
+    const rightPoints = heavyRight.points.map((point) => ({ ...point, x: point.x + 150 }));
+    const rightStroke = { ...heavyRight, id: 'right-pending', points: rightPoints,
+      bbox: strokeBounds({ ...heavyRight, points: rightPoints }) };
+    const ready = vi.fn();
+    const layers = new Set(['main']);
+    const hidden = new Set<string>();
+    const apply = (strokes: Stroke[]) => cache.setContent({
+      strokes, index: new StrokeSpatialIndex(strokes),
+      order: new Map(strokes.map((stroke, i) => [stroke.id, i])), layers, hidden, darkPaper: false,
+    });
+
+    apply([leftStroke]);
+    cache.paint(ctx as unknown as CanvasRenderingContext2D, { x: 0, y: 0, zoom: 1 }, 1, 1, ready);
+    expect(ctx.drawImage).toHaveBeenCalledOnce();
+    const cachedLeftBitmap = ctx.drawImage.mock.calls[0][0];
+
+    ctx.drawImage.mockClear();
+    ctx.rect.mockClear();
+    vi.mocked(drawStroke).mockClear();
+
+    apply([leftStroke, rightStroke]);
+    cache.paint(ctx as unknown as CanvasRenderingContext2D, { x: .35, y: 0, zoom: 1 }, 1, 1, ready);
+
+    // Left tile blits from cache; only the pending right tile draws directly and is clipped to its tile rect.
+    expect(ctx.drawImage).toHaveBeenCalledOnce();
+    expect(ctx.drawImage.mock.calls[0][0]).toBe(cachedLeftBitmap);
+    expect(vi.mocked(drawStroke).mock.calls.map(([, stroke]) => stroke.id)).toEqual(['right-pending']);
+    expect(ctx.rect).toHaveBeenCalledWith(512, 0, 512, 512);
+    expect(ctx.clip).toHaveBeenCalled();
+
+    await vi.waitFor(() => expect(ready).toHaveBeenCalledOnce());
+    ctx.drawImage.mockClear();
+    vi.mocked(drawStroke).mockClear();
+
+    cache.paint(ctx as unknown as CanvasRenderingContext2D, { x: .35, y: 0, zoom: 1 }, 1, 1, ready);
+    expect(ctx.drawImage).toHaveBeenCalledTimes(2);
+    cache.clear();
+  });
+
+  it('scale-blits cached tiles during unsettled zoom and re-rasterizes sharp tiles once zoom settles', () => {
+    vi.stubGlobal('OffscreenCanvas', TestOffscreenCanvas);
+    const cache = new InkTileCache();
+    const ctx = makeContext();
+    const base = makeStroke();
+    const points = base.points.map((point) => ({ ...point, x: point.x - 400 }));
+    const stroke = { ...base, id: 'tile0', points, bbox: strokeBounds({ ...base, points }) };
+    setContent(cache, [stroke]);
+
+    cache.paint(ctx as unknown as CanvasRenderingContext2D, { x: 0, y: 0, zoom: 1 }, 1, 1, vi.fn());
+    expect(ctx.drawImage).toHaveBeenCalledOnce();
+    const settledBitmap = ctx.drawImage.mock.calls[0][0];
+
+    for (const zoom of [.85, .65, .45, .3, .25]) {
+      ctx.drawImage.mockClear();
+      vi.mocked(drawStroke).mockClear();
+      cache.paint(ctx as unknown as CanvasRenderingContext2D, { x: 0, y: 0, zoom }, 1, 1, vi.fn());
+
+      expect(drawStroke).not.toHaveBeenCalled();
+      expect(ctx.drawImage).toHaveBeenCalledOnce();
+      const [bitmap, , , sw, sh, , , dw, dh] = ctx.drawImage.mock.calls[0];
+      expect(bitmap).toBe(settledBitmap);
+      expect(sw / dw).toBeCloseTo(1 / zoom, 6);
+      expect(sh / dh).toBeCloseTo(1 / zoom, 6);
+    }
+
+    // Settle at zoom = 0.25 -> re-rasterizes sharp tile at 0.25 scale and blits 1:1.
+    ctx.drawImage.mockClear();
+    vi.mocked(drawStroke).mockClear();
+    cache.paint(ctx as unknown as CanvasRenderingContext2D, { x: 0, y: 0, zoom: .25 }, 1, .25, vi.fn());
+
+    expect(drawStroke).toHaveBeenCalledOnce();
+    expect(ctx.drawImage).toHaveBeenCalledOnce();
+    const [settledSmallBitmap, , , sw, sh, , , dw, dh] = ctx.drawImage.mock.calls[0];
+    expect(settledSmallBitmap).not.toBe(settledBitmap);
+    expect([sw, sh]).toEqual([dw, dh]);
+    expect(settledSmallBitmap.context.setTransform.mock.calls[0].slice(0, 4)).toEqual([.25, 0, 0, .25]);
+    cache.clear();
+  });
+
+  it('buckets geometry LOD below 0.75, caches fallback geometry, and avoids monotonic queryPadding clears', () => {
+    vi.stubGlobal('OffscreenCanvas', TestOffscreenCanvas);
+    const cache = new InkTileCache();
+    const ctx = makeContext();
+    const base = makeStroke(10);
+    const points = base.points.map((point) => ({ ...point, x: point.x - 400 }));
+    const stroke = { ...base, id: 'lod-stroke', points, bbox: strokeBounds({ ...base, points }) };
+    setContent(cache, [stroke]);
+
+    // Unsettled direct fallback at zoom < 0.75 (no cached bitmap yet) should cache geometry within the LOD bucket.
+    cache.paint(ctx as unknown as CanvasRenderingContext2D, { x: 0, y: 0, zoom: .68 }, 1, 1, vi.fn());
+    const firstGeometry = vi.mocked(drawStroke).mock.calls[0]?.[4];
+    expect(firstGeometry).toBeDefined();
+
+    vi.mocked(drawStroke).mockClear();
+    cache.paint(ctx as unknown as CanvasRenderingContext2D, { x: 0, y: 0, zoom: .55 }, 1, 1, vi.fn());
+    const secondGeometry = vi.mocked(drawStroke).mock.calls[0]?.[4];
+    expect(secondGeometry).toBe(firstGeometry);
+
+    // Rasterize at zoom = 1, zoom out to 0.25 and back to 1 without clearing valid tiles or inflating padding permanently.
+    cache.paint(ctx as unknown as CanvasRenderingContext2D, { x: 0, y: 0, zoom: 1 }, 1, 1, vi.fn());
+    const fullZoomBitmap = ctx.drawImage.mock.lastCall![0];
+
+    ctx.drawImage.mockClear();
+    vi.mocked(drawStroke).mockClear();
+    cache.paint(ctx as unknown as CanvasRenderingContext2D, { x: 0, y: 0, zoom: .25 }, 1, 1, vi.fn());
+    expect(drawStroke).not.toHaveBeenCalled();
+    expect(ctx.drawImage.mock.calls[0][0]).toBe(fullZoomBitmap);
+
+    ctx.drawImage.mockClear();
+    vi.mocked(drawStroke).mockClear();
+    cache.paint(ctx as unknown as CanvasRenderingContext2D, { x: 0, y: 0, zoom: 1 }, 1, 1, vi.fn());
+    expect(drawStroke).not.toHaveBeenCalled();
+    expect(ctx.drawImage.mock.calls[0][0]).toBe(fullZoomBitmap);
+    cache.clear();
+  });
+
+  it('reuses cached tiles on 1000-stroke fractional pan and unsettled zoom-out with zero redundant stroke draws', async () => {
+    vi.stubGlobal('OffscreenCanvas', TestOffscreenCanvas);
+    const cache = new InkTileCache();
+    const ctx = makeContext();
+    ctx.canvas.width = 1000;
+    ctx.canvas.height = 750;
+    const base = makeStroke(6);
+    const strokes = Array.from({ length: 1000 }, (_, i) => {
+      const ox = (i % 40) * 18;
+      const oy = Math.floor(i / 40) * 24;
+      const points = base.points.map((point) => ({ ...point, x: ox + (point.x - 500) * .3, y: oy + (point.y - 30) }));
+      return { ...base, id: `s-${i}`, points, bbox: strokeBounds({ ...base, points }) };
+    });
+    setContent(cache, strokes);
+
+    // Warm up at zoom = 1, DPR = 1.25 (drain async geometry batches until all visible tiles rasterize).
+    const ready = vi.fn();
+    for (let attempt = 0; attempt < 10; attempt++) {
+      ready.mockClear();
+      ctx.drawImage.mockClear();
+      cache.paint(ctx as unknown as CanvasRenderingContext2D, { x: 0, y: 0, zoom: 1 }, 1.25, 1, ready);
+      if (ctx.drawImage.mock.calls.length >= 4) break;
+      await vi.waitFor(() => expect(ready).toHaveBeenCalledOnce());
+    }
+    expect(ctx.drawImage).toHaveBeenCalledTimes(4);
+
+    // Fractional pan within cached tiles -> 0 stroke draws.
+    vi.mocked(drawStroke).mockClear();
+    for (let i = 1; i <= 10; i++) {
+      cache.paint(ctx as unknown as CanvasRenderingContext2D, { x: -i * 1.35, y: -i * .85, zoom: 1 }, 1.25, 1, vi.fn());
+      expect(cache.renderStats().drawStrokeCalls).toBe(0);
+    }
+    expect(drawStroke).not.toHaveBeenCalled();
+
+    // Continuous unsettled zoom-out below 0.75 -> reuses scaled tile bitmaps with 0 stroke draws.
+    for (const zoom of [.9, .75, .65, .5, .35, .25]) {
+      cache.paint(ctx as unknown as CanvasRenderingContext2D, { x: 0, y: 0, zoom }, 1.25, 1, vi.fn());
+      expect(cache.renderStats().drawStrokeCalls).toBe(0);
+    }
+    expect(drawStroke).not.toHaveBeenCalled();
+    cache.clear();
   });
 });

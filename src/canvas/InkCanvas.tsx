@@ -1057,7 +1057,7 @@ function InkCanvasTarget({ targetId, paper: configuredPaper, artboard, initialOr
   }, [stack, tileContent]);
 
   useLayoutEffect(() => {
-    if (Math.max(zoom / rasterZoom.current, rasterZoom.current / zoom) > 1.35) rasterZoom.current = zoom;
+    if (zoom / rasterZoom.current > 2 || rasterZoom.current / zoom > 4) rasterZoom.current = zoom;
     if (zoom === rasterZoom.current) return;
     const timer = window.setTimeout(() => {
       rasterZoom.current = zoom;
