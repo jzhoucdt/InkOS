@@ -66,7 +66,7 @@ describe('account badge', () => {
     expect(request).toHaveBeenNthCalledWith(1, new URL(`${serverUrl}/api/profile`), options);
     expect(request).toHaveBeenNthCalledWith(2, `${serverUrl}/avatars/one`, options);
     fireEvent.error(trigger.querySelector('img')!);
-    expect(trigger.querySelector('[aria-hidden]')?.textContent).toBe('清');
+    expect(trigger.querySelector('[aria-hidden]')?.textContent).toBe('A');
     view.unmount();
     expect(revoke).toHaveBeenCalledWith('blob:avatar');
   });

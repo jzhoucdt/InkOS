@@ -7,22 +7,18 @@ and INKOS_MCP_TOKEN to a user-issued reference token.
 
 from base64 import b64encode
 from collections import defaultdict
-from contextlib import contextmanager
 from copy import deepcopy
-from datetime import date, datetime, time, timedelta, timezone as utc_timezone
 from inspect import Parameter, signature
 import json
 import logging
 from math import isfinite
-import os
 from pathlib import Path
 import re
 import sys
 from typing import Annotated, Literal
 from uuid import uuid4
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, create_model, model_validator, validate_call
+from pydantic import Field, ValidationError, create_model, validate_call
 
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -30,11 +26,14 @@ if not __package__:
 
 from .ink_glyphs import make_strokes
 from .ink_helpers import (
-    AI_LAYER, Box, Coordinate, DATE_PATTERN, DEFAULT_TIMEZONE, EPOCH, Id, Since, ToolArguments, VALIDATION,
-    _check_target, _clusters, _epoch_ms, _link_summary, _new_vector, _ordered_page_ids, _render_target,
-    _scope, _target_details, _time_boundary, _virtual_pages, _visual_strokes, _workspace_links,
-    _workspace_summary, ink_get_workspace_overview, ink_render_page_overview, ink_render_region,
-    parse_since_timestamp, parse_time_range,
+    AI_LAYER, Box, Coordinate, DEFAULT_TIMEZONE, Id, ToolArguments, VALIDATION,
+    _check_target, _clusters, _link_summary, _new_vector, _ordered_page_ids,
+    _scope, _target_details, _virtual_pages, _visual_strokes, _workspace_links,
+    ink_get_workspace_overview as ink_get_workspace_overview,
+    ink_render_page_overview as ink_render_page_overview,
+    ink_render_region as ink_render_region,
+    parse_since_timestamp as parse_since_timestamp,
+    parse_time_range,
 )
 from server.app.services.acl_service import PermissionDeniedError
 from server.app.services.sync_service import ConflictError
@@ -43,15 +42,14 @@ from .tools.content import extract_content, import_content, manage_annotations, 
 from .tools.elements import batch_edit, mutate_elements, query_elements
 from .tools.history import manage_snapshots, query_permissions, revert_batch, workspace_overview
 from .tools.spatial import anchor_to, query_spatial
-from .ink_render import open_pdf_page, overview_extent, pdf_page_size, render, shape_paths
+from .ink_render import shape_paths
 from .ink_store import (
-    append_operations, append_strokes, as_bbox, blob_available, BOX_KEYS, cached_clusters, create_pre_write_snapshot,
-    _document_records,
-    create_workspace_snapshot, database, document_id_for_target, entity_timestamp, find_cluster,
+    append_operations, append_strokes, as_bbox, BOX_KEYS, create_pre_write_snapshot,
+    create_workspace_snapshot, database, document_id_for_target, entity_timestamp,
     latest_entity_operation, list_snapshots, list_workspace_snapshots, list_workspaces, live_entities,
-    make_operation, millis, paper_for_target, parse_target_page, pdf_source_for_target, read_blob, read_session_state,
-    render_strokes, resolve_workspace, save_transcription, spatial_link_deletions, target_category, union_boxes,
-    workspace_entities, workspace_for_target,
+    make_operation, millis, parse_target_page, read_blob, read_session_state,
+    resolve_workspace, save_transcription, spatial_link_deletions, target_category, union_boxes,
+    workspace_entities,
 )
 
 

@@ -661,7 +661,8 @@ def _svg(strokes, transform, width, height, legend, highlight_since, background,
         root.set("xmlns:xlink", "http://www.w3.org/1999/xlink")
         SubElement(root, "image", {"width": str(width), "height": str(height),
                                    "xlink:href": "data:image/png;base64," + composite})
-    number = lambda value: f"{value:.3f}"
+    def number(value):
+        return f"{value:.3f}"
     for stroke, muted in _render_order(strokes, highlight_since):
         parent = root
         for path, size, color, opacity in _segments(stroke):
@@ -979,7 +980,8 @@ def render(strokes: Sequence[Record], box: Bounds, scale: float, *, legend: Sequ
     default_background = PAPER_TONES.get(paper.get("tone"), PAPER_TONES["kokuyo"])[0] if paper else "white"
     background = "white" if pdf_page is not None else _paper_color(paper, "customBgColor", default_background)
     dark = _dark(background)
-    svg_transform = lambda point: ((point[0] - x0) * scale, (point[1] - y0) * scale)
+    def svg_transform(point):
+        return ((point[0] - x0) * scale, (point[1] - y0) * scale)
     composite = bool(pdf_page is not None or clips or images or notes or spatial_badges or layers
                      or paper.get("pattern", "blank") != "blank" or any(
                          stroke.get("shape") or stroke.get("brush", {}).get("kind") in ("highlighter", "neon", "engineering")

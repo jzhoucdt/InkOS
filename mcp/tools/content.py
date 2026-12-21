@@ -339,17 +339,23 @@ def extract_content(canvasTargetId: Id, operation: Literal["text", "ocr", "previ
                 "timestamps": {"firstAt": op.get("timestamp"), "lastAt": op.get("timestamp")}, "spatialRefs": []})
             author["timestamps"]["firstAt"] = min(filter(None, (author["timestamps"]["firstAt"], op.get("timestamp"))), default=None)
             author["timestamps"]["lastAt"] = max(filter(None, (author["timestamps"]["lastAt"], op.get("timestamp"))), default=None)
-            if op["collection"] == "strokes": author["strokeCount"] += 1
+            if op["collection"] == "strokes":
+                author["strokeCount"] += 1
             text = value.get("content") or value.get("text") or (value.get("transcription") or {}).get("text")
-            if text: author["ocrText"].append(text)
+            if text:
+                author["ocrText"].append(text)
             latex = value.get("latex") or (value.get("transcription") or {}).get("latex")
-            if latex: author["mathExpressions"].append(latex)
+            if latex:
+                author["mathExpressions"].append(latex)
             if op["collection"] != "strokes" or value.get("annotationType") or value.get("content"):
                 author["annotations"].append({"elementId": op["entityId"], "kind": op["collection"], "text": text})
             from server.app.services.spatial_index import element_bbox
             box = element_bbox(value)
-            if box: author["spatialRefs"].append({"elementId": op["entityId"], "kind": op["collection"], "pageIndex": None,
-                "bbox": {"x": box["x"], "y": box["y"], "w": box["width"], "h": box["height"]}, "regionLabel": None})
+            if box:
+                author["spatialRefs"].append({
+                    "elementId": op["entityId"], "kind": op["collection"], "pageIndex": None,
+                    "bbox": {"x": box["x"], "y": box["y"], "w": box["width"], "h": box["height"]}, "regionLabel": None,
+                })
         semantic = [{**layer, "authors": list(layer["authors"].values())} for layer in semantic_layers.values()]
         if operation == "text":
             parts = []

@@ -2,7 +2,6 @@
 
 from collections.abc import Callable
 from inspect import isawaitable
-import json
 import re
 import secrets
 import time
