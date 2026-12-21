@@ -218,6 +218,13 @@
   box-shadow: var(--mat-l3-shadow), var(--mat-l3-inner);
 }
 
+/* WCAG 2.2 SC 2.5.8 (Technique C42): minimum 24x24px interactive target */
+.fv-target-24 {
+  min-width: 24px;
+  min-height: 24px;
+  box-sizing: border-box;
+}
+
 /* 无障碍：减少动态效果时关闭 spring 弹性，仅保留透明度过渡 */
 @media (prefers-reduced-motion: reduce) {
   :root {

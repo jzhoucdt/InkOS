@@ -1,4 +1,4 @@
-﻿import { isTauri } from '@tauri-apps/api/core';
+import { isTauri } from '@tauri-apps/api/core';
 import {
   ChevronLeft, ChevronRight, Cloud, Download, ExternalLink, File, FileText, Film, Folder,
   FolderPlus, Image, Info, LoaderCircle, Plus, Presentation, RefreshCw, Search, Trash2, X,
@@ -437,7 +437,7 @@ function DriveBrowser({ config, drive, destination, refresh, disabled, baiduDown
                 <Folder size={17} className="external-drive-file-icon" aria-hidden="true" />
                 <span className="external-drive-ellipsis" title={item.name}>{item.name}</span><ChevronRight size={14} aria-hidden="true" />
               </button> : selectable ? <label className="external-drive-file-row is-selectable">
-                <input className="external-drive-checkbox" type="checkbox" aria-label={`选择 ${item.name}`} disabled={busy}
+                <input className="external-drive-checkbox fv-target-24" type="checkbox" aria-label={`选择 ${item.name}`} disabled={busy}
                   checked={selected.has(item.id)} onChange={() => toggle(item)} />{details}
               </label> : <div className="external-drive-file-row">{details}</div>}
               {item.is_dir && workspaceId && <LiquidPillButton size="sm" variant="ghost" iconOnly className="external-drive-folder-mount"

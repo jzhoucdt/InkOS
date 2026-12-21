@@ -2,6 +2,10 @@
 import { describe, expect, it } from 'vitest';
 import tokensSource from '../tokens.css?raw';
 import opticsSource from '../../ui/glass/glassOptics.css?raw';
+import studyWorkspaceSource from '../../components/studyWorkspace.css?raw';
+import markdownNoteLayerSource from '../../components/markdownNoteLayer.css?raw';
+import spatialLinkSource from '../../components/spatialLink.css?raw';
+import externalDriveModalSource from '../../components/externalDriveModal.css?raw';
 import { MATERIAL_TIER_META, MATERIAL_TIERS, SPRING_DURATIONS, materialClass } from '../../config/designTokens';
 
 const ROOT_VARS = [
@@ -69,5 +73,30 @@ describe('v0.2.7 设计令牌', () => {
       expect(MATERIAL_TIER_META[tier].label.length).toBeGreaterThan(0);
     }
     expect(SPRING_DURATIONS).toEqual({ fast: 110, med: 200, slow: 360 });
+  });
+
+  it('defines .fv-target-24 (WCAG 2.2 SC 2.5.8) and keeps compact controls at >=24px', () => {
+    const target24 = blockBody(tokensSource, '.fv-target-24');
+    expect(target24).toContain('min-width: 24px;');
+    expect(target24).toContain('min-height: 24px;');
+
+    const dockClose = blockBody(studyWorkspaceSource, '\n.study-dock-tab-close {');
+    expect(dockClose).toContain('min-width: 24px;');
+    expect(dockClose).toContain('min-height: 24px;');
+    expect(studyWorkspaceSource).not.toMatch(/\.study-dock-tab-close\s*\{\s*width:\s*15px/);
+    expect(studyWorkspaceSource).not.toMatch(/\.study-pane-icon-btn\s*\{\s*width:\s*22px/);
+
+    const noteSwatch = blockBody(markdownNoteLayerSource, '.ink-note-toolbar .ink-note-swatch {');
+    expect(noteSwatch).toContain('min-width: 24px;');
+    expect(noteSwatch).toContain('min-height: 24px;');
+
+    const badgeAction = blockBody(spatialLinkSource, '.spatial-badge-actions button {');
+    expect(badgeAction).toContain('min-width: 24px;');
+    expect(badgeAction).toContain('min-height: 24px;');
+
+    const driveCheckbox = blockBody(externalDriveModalSource, '.external-drive-checkbox {');
+    expect(driveCheckbox).toContain('min-width: 24px;');
+    expect(driveCheckbox).toContain('min-height: 24px;');
+    expect(externalDriveModalSource).toContain('.external-drive-checkbox:checked::after');
   });
 });

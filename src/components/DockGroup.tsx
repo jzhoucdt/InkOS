@@ -360,7 +360,7 @@ export const DockGroup = memo(function DockGroup({
                 <span className="study-dock-tab-title">{title}</span>
               </button>
               {renderTabActions?.(group.id, tab)}
-              <button type="button" className="study-dock-tab-close" title={`关闭 ${title}`} aria-label={`关闭 ${title}`}
+              <button type="button" className="study-dock-tab-close fv-target-24" title={`关闭 ${title}`} aria-label={`关闭 ${title}`}
                 onClick={() => run(() => closeDockTab(workspaceId, group.id, tab.id))}><X size={13} strokeWidth={1.5} aria-hidden="true" /></button>
             </div>;
           })}
@@ -368,17 +368,17 @@ export const DockGroup = memo(function DockGroup({
         </div>
       </div>
       <div className="workspace-glass study-dock-actions">
-        {onPopout && !browseOnly && activeIndex >= 0 && <button type="button" className="study-pane-icon-btn"
+        {onPopout && !browseOnly && activeIndex >= 0 && <button type="button" className="study-pane-icon-btn fv-target-24"
           title="标签操作" aria-label="标签操作" aria-haspopup="menu" aria-expanded={tabMenu !== null}
           onClick={(event) => {
             const { left, bottom } = event.currentTarget.getBoundingClientRect();
             setTabMenu(tabMenu ? null : { tab: group.tabs[activeIndex], x: left, y: bottom });
           }}><Ellipsis size={16} strokeWidth={1.5} /></button>}
-        <button ref={addButton} type="button" className="study-pane-icon-btn" title="打开标签" aria-label="打开标签"
+        <button ref={addButton} type="button" className="study-pane-icon-btn fv-target-24" title="打开标签" aria-label="打开标签"
           aria-haspopup="menu" aria-expanded={menu} onClick={() => setMenu(!menu)}><Plus size={16} strokeWidth={1.5} /></button>
-        <button type="button" className="study-pane-icon-btn" title="向右拆分" aria-label="向右拆分"
+        <button type="button" className="study-pane-icon-btn fv-target-24" title="向右拆分" aria-label="向右拆分"
           onClick={() => run(() => splitDockGroup(workspaceId, group.id, 'horizontal'))}><Columns2 size={15} strokeWidth={1.5} /></button>
-        <button type="button" className="study-pane-icon-btn" title="向下拆分" aria-label="向下拆分"
+        <button type="button" className="study-pane-icon-btn fv-target-24" title="向下拆分" aria-label="向下拆分"
           onClick={() => run(() => splitDockGroup(workspaceId, group.id, 'vertical'))}><Rows2 size={15} strokeWidth={1.5} /></button>
         {toolbar}
       </div>
