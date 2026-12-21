@@ -16,6 +16,7 @@ from server.app.static_assets import (
     is_immutable_static_asset,
     validate_static_relative_path,
 )
+from server.app.stroke_codec import encode_compact_points
 
 
 def _rpc(client, token=None):
@@ -284,4 +285,47 @@ def test_gzip_middleware_compresses_static_and_skips_binary_range_blobs(tmp_path
         assert range_res.status_code == 206
         assert "content-encoding" not in range_res.headers
         assert len(range_res.content) == 100
+
+
+def test_gzip_middleware_compresses_sync_ops_compact_points(tmp_path):
+    db = Database(f"sqlite:///{tmp_path / 'sync_gzip.db'}")
+    app = create_app(db, require_auth=False, blob_dir=tmp_path / "blobs")
+    points = [
+        {"x": float(i) * 1.5, "y": float(i) * 2.25, "pressure": 0.5, "timestamp": i * 8}
+        for i in range(60)
+    ]
+    compact_points = encode_compact_points(points)
+    operations = [
+        {
+            "opId": f"op-stroke-{idx}",
+            "documentId": "board-1",
+            "collection": "strokes",
+            "entityId": f"stroke-{idx}",
+            "action": "put",
+            "timestamp": 1000 + idx,
+            "value": {
+                "id": f"stroke-{idx}",
+                "targetId": "board:board-1",
+                "compactPoints": compact_points,
+            },
+        }
+        for idx in range(8)
+    ]
+    with TestClient(app) as client:
+        pushed = client.post("/api/sync/ops", json={"operations": operations})
+        assert pushed.status_code == 200, pushed.text
+
+        gzip_res = client.get("/api/sync/ops", headers={"Accept-Encoding": "gzip"})
+        assert gzip_res.status_code == 200
+        assert gzip_res.headers.get("content-encoding") == "gzip"
+        assert "accept-encoding" in gzip_res.headers.get("vary", "").lower()
+        body = gzip_res.json()
+        assert len(body["operations"]) == len(operations)
+        assert body["operations"][0]["value"]["compactPoints"] == compact_points
+
+        identity_res = client.get("/api/sync/ops", headers={"Accept-Encoding": "identity"})
+        assert identity_res.status_code == 200
+        assert "content-encoding" not in identity_res.headers
+        assert identity_res.json() == body
+        assert int(gzip_res.headers["content-length"]) < len(identity_res.content)
 
