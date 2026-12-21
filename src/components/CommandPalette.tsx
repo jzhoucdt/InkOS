@@ -254,7 +254,7 @@ export function CommandPalette({ onClose, actions, onFilter, onJump, activePdf: 
           <p className="m-0 text-[13px] font-medium text-[var(--ink-text-primary)]">{query ? `没有匹配「${query}」的结果` : '输入关键词开始搜索'}</p>
           {!selectingDocRef && <p className="mt-1 text-[12px] text-[var(--ink-text-secondary)]">支持 PDF 正文、Markdown / LaTeX 笔记与离线手写识别结果。</p>}
         </div> : <div className="ink-spotlight-list" ref={listRef} role="listbox" aria-label="结果">
-          <span className="lg-sel-lens lg-sel-lens-nav ink-spotlight-lens" aria-hidden="true">
+          <span className="lg-sel-lens lg-sel-lens-nav ink-spotlight-lens has-refract-backdrop" aria-hidden="true">
             <span className="lg-refract-backdrop" data-refract-bucket="lens" />
           </span>
           {results.map((result, position) => {

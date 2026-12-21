@@ -270,7 +270,7 @@ function GuestWorkspace({ doc, documents, loading, allowedResourceIds, serverUrl
   }
 
   return <div className="ink-app shared-app" data-handedness={handedness}>
-    <header className="shared-toolbar lg-control" aria-label="协作工作区工具栏">
+    <header className="shared-toolbar lg-control has-refract-backdrop" aria-label="协作工作区工具栏">
       <span className="lg-refract-backdrop" data-refract-bucket="pill-lg" aria-hidden="true" />
       <div className="shared-toolbar-title">
         <BookOpen size={17} strokeWidth={1.5} aria-hidden="true" />

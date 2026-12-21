@@ -380,6 +380,24 @@
   .study-dock-actions .study-pane-icon-btn { width: 22px; }
 }
 
+@supports not (container-type: inline-size) {
+  @media (max-width: 760px) {
+    .study-dock-actions {
+      justify-content: flex-end;
+      flex-wrap: wrap;
+      max-width: 64%;
+    }
+  }
+  @media (max-width: 480px) {
+    .study-pane-header { inset-inline: 4px; gap: 4px; }
+    .study-dock-tab { gap: 0; }
+    .study-dock-tab-label > svg { display: none; }
+    .study-dock-tab-close { width: 15px; }
+    .study-dock-actions { gap: 0; padding-inline: 1px; }
+    .study-dock-actions .study-pane-icon-btn { width: 22px; }
+  }
+}
+
 .study-dock-tab[data-insert-before]::before,
 .study-dock-tab-insert-tail {
   width: 2px;

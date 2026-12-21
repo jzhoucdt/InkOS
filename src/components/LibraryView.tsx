@@ -461,11 +461,17 @@ function CardMenu({ label, items, contextPoint, closeContext }: { label: string;
   const close = useCallback(() => { setExpanded(false); closeContext?.(); }, [closeContext]);
   useEffect(() => {
     if (!open) return;
+    const card = root.current?.closest('.ink-library-workspace-card');
+    card?.classList.add('has-card-menu');
     const outside = (event: PointerEvent) => { if (!root.current?.contains(event.target as Node) && !menu.current?.contains(event.target as Node)) close(); };
     const escape = (event: globalThis.KeyboardEvent) => { if (event.key === 'Escape') close(); };
     document.addEventListener('pointerdown', outside);
     document.addEventListener('keydown', escape);
-    return () => { document.removeEventListener('pointerdown', outside); document.removeEventListener('keydown', escape); };
+    return () => {
+      card?.classList.remove('has-card-menu');
+      document.removeEventListener('pointerdown', outside);
+      document.removeEventListener('keydown', escape);
+    };
   }, [open, close]);
   const actions = open && <LiquidSurface ref={menu} tier="modal" bucket="lg-refract-card" role="menu" aria-label={label}
     className={`lib-card-menu${contextPoint ? ' lib-document-context-menu' : ''}`} style={contextPoint ? {
@@ -741,7 +747,7 @@ function SidebarNavButton({ icon: Icon, label, count, active, onClick, dot, dept
   onKeyDown?: (event: ReactKeyboardEvent<HTMLButtonElement>) => void;
 }) {
   const dropping = drop?.['data-drop-active'];
-  return <div className={`lib-nav-row${disclosure ? ' is-folder' : ''}`}>
+  return <div className={`lib-nav-row${disclosure ? ' is-folder' : ''}${trailing && !dropping ? ' has-trailing' : ''}`}>
     {disclosure && (disclosure.hasChildren ? <button type="button" className="lib-folder-chevron"
       style={{ insetInlineStart: 8 + Math.min(depth, 6) * 12 }}
       aria-expanded={!disclosure.collapsed} aria-label={`${disclosure.collapsed ? '展开' : '收起'} ${label}`}
@@ -1185,7 +1191,7 @@ export function LibraryView({ filter, onFilter, onOpen, onExport, onSync, onCanc
         </div>
       </div>
       <div ref={navHostRef} className="lib-sidebar-nav-host">
-        <span ref={navLensRef} className="lib-nav-lens lg-sel-lens lg-sel-lens-nav" aria-hidden="true">
+        <span ref={navLensRef} className="lib-nav-lens lg-sel-lens lg-sel-lens-nav has-refract-backdrop" aria-hidden="true">
           <span className="lg-refract-backdrop" data-refract-bucket="lens" />
         </span>
         <nav className="lib-nav-section" aria-label="智能视图">

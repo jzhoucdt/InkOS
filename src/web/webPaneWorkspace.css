@@ -67,8 +67,7 @@
 
 /* A child webview sits above the DOM. Zero its bounds while app chrome
    covers it so the native view cannot swallow dialog or dock menu input. */
-body:has(dialog[open], [aria-modal="true"], .study-resource-popover, .study-dock-tab-menu)
-  .web-pane-host[data-native] { display: none; }
+body.has-native-pane-overlay .web-pane-host[data-native] { display: none; }
 
 .web-pane-host iframe {
   border: none;

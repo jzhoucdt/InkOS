@@ -163,7 +163,7 @@ export function PaperControls({ target, document, resourceId, scope = document ?
     <div className="mb-3 flex items-center justify-between gap-2">
       <h2 className="!m-0">{scope === 'global' ? '全局默认纸张模板' : target === 'scratchpad' ? '草稿纸背景' : '纸张背景'}</h2>
       {doc && <span className={`rounded-full px-2 py-0.5 text-[11px] ${hasOverride
-        ? 'bg-[var(--accent-soft)] text-[light-dark(#0056a6,#a9d8ff)]' : 'bg-[var(--lg-well-bg)] text-[var(--ink-text-secondary)]'}`}>
+        ? 'bg-[var(--accent-soft)] ink-paper-override-badge' : 'bg-[var(--lg-well-bg)] text-[var(--ink-text-secondary)]'}`}>
         {hasOverride ? resourceId ? '当前画布独立设置' : '当前文档独立设置' : '跟随全局默认'}
       </span>}
     </div>

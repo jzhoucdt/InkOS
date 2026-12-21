@@ -1,15 +1,21 @@
 .ink-dialog.share-workspace-dialog {
-  --lg-modal-bg: light-dark(rgba(250, 251, 253, .92), rgba(28, 30, 35, .95));
-  --ink-text-secondary: light-dark(#484b53, #e0e2e9);
-  --ink-text-muted: light-dark(#565a61, #c9cdd5);
+  --lg-modal-bg: rgba(250, 251, 253, .92);
+  --ink-text-secondary: #484b53;
+  --ink-text-muted: #565a61;
   --share-accent: var(--fv-accent-fill);
   --share-dialog-gutter: clamp(12px, 4vw, calc(24px * var(--ink-ui-scale)));
   --lg-prominent-bg: var(--share-accent);
   --lg-prominent-fg: var(--fv-accent-text-on);
-  --danger: light-dark(#b91c1c, #ff6961);
+  --danger: #b91c1c;
   width: min(calc(560px * var(--ink-ui-scale)), calc(100vw - 24px));
   max-height: calc(100dvh - 32px);
   user-select: text;
+}
+:is(:root.dark, [data-theme="dark"]) .ink-dialog.share-workspace-dialog {
+  --lg-modal-bg: rgba(28, 30, 35, .95);
+  --ink-text-secondary: #e0e2e9;
+  --ink-text-muted: #c9cdd5;
+  --danger: #ff6961;
 }
 
 .share-workspace-dialog :is(.ink-dialog-head, .ink-dialog-body) {
@@ -45,7 +51,7 @@
 }
 
 .share-external-drive-notice {
-  --share-drive-tint: light-dark(#007aff, #70b6ff);
+  --share-drive-tint: #007aff;
   display: flex;
   align-items: flex-start;
   gap: 9px;
@@ -58,6 +64,9 @@
   color: var(--ink-text-secondary);
   font-size: 12px;
   line-height: 1.55;
+}
+:is(:root.dark, [data-theme="dark"]) .share-external-drive-notice {
+  --share-drive-tint: #70b6ff;
 }
 
 .share-external-drive-notice svg {
@@ -334,7 +343,7 @@
 .share-removal-content { gap: 12px; }
 .share-policy-removal-person { display: flex; align-items: center; gap: 10px; color: var(--ink-text-primary); }
 .share-removal-option { display: flex; align-items: flex-start; gap: 10px; padding: 12px; border: 1px solid var(--ink-border); border-radius: 12px; background: var(--lg-well-bg); cursor: pointer; }
-.share-removal-option:has(input:checked) { border-color: color-mix(in srgb, var(--share-accent) 55%, var(--ink-border)); background: color-mix(in srgb, var(--share-accent) 8%, var(--lg-well-bg)); }
+.share-removal-option.is-checked { border-color: color-mix(in srgb, var(--share-accent) 55%, var(--ink-border)); background: color-mix(in srgb, var(--share-accent) 8%, var(--lg-well-bg)); }
 .share-removal-option input { margin-top: 3px; accent-color: var(--share-accent); }
 .share-removal-option span { display: grid; gap: 4px; }
 .share-removal-option strong { color: var(--ink-text-primary); font-size: var(--ink-fs-xs); font-weight: 550; }

@@ -14,14 +14,15 @@ export interface LiquidPillButtonProps extends ButtonHTMLAttributes<HTMLButtonEl
 export function LiquidPillButton({
   variant = 'subtle', size = 'md', iconOnly = false, active = false, bucket, className, children, type = 'button', ...props
 }: LiquidPillButtonProps) {
+  const bucketKey = bucket ? bucket.replace(/^lg-refract-/, '') : undefined;
   const classNames = [
     'lg-control', 'lg-pill-button', variant === 'prominent' && 'lg-btn-prominent',
-    `is-${variant}`, `is-${size}`, iconOnly && 'is-icon-only', active && 'is-active', className,
+    `is-${variant}`, `is-${size}`, iconOnly && 'is-icon-only', active && 'is-active',
+    bucketKey && 'has-refract-backdrop', className,
   ].filter(Boolean).join(' ');
   const dimensions = size === 'sm' ? { height: 28, padding: iconOnly ? 7 : '0 11px', fontSize: 11.5 }
     : size === 'lg' ? { height: 40, padding: iconOnly ? 11 : '0 17px', fontSize: 14 }
       : { height: 34, padding: iconOnly ? 9 : '0 14px', fontSize: 12.5 };
-  const bucketKey = bucket ? bucket.replace(/^lg-refract-/, '') : undefined;
   const buttonStyle: CSSProperties = {
     ...dimensions,
     display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 7,

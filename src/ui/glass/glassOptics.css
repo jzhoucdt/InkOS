@@ -123,7 +123,8 @@ html.is-kbd-nav select:focus-visible {
   border-radius: 16px;
 }
 
-.ink-popover-panel:has(> .ink-popover-panel, > .ink-layer-controls.lg-modal) > .lg-refract-backdrop {
+.ink-popover-panel.has-nested-glass-panel > .lg-refract-backdrop,
+.ink-popover-panel.has-layer-controls > .lg-refract-backdrop {
   display: none;
 }
 
@@ -219,15 +220,15 @@ html.dark .lg-lens::after,
 .settings-rail > .lg-refract-backdrop {
   z-index: 1;
 }
-html[data-optical-tier="full"] .lg-surface:has(> .lg-refract-backdrop),
-html[data-optical-tier="full"] .lg-control:has(> .lg-refract-backdrop),
-html[data-optical-tier="full"] .lg-lens:has(> .lg-refract-backdrop),
-html[data-optical-tier="full"] .lg-modal:has(> .lg-refract-backdrop),
-html[data-optical-tier="full"] .ink-dialog.lg-modal:has(> .lg-refract-backdrop),
-html[data-optical-tier="full"] .ink-popover-panel.lg-popover-glass:has(> .lg-refract-backdrop),
-html[data-optical-tier="full"] .lg-sel-lens:has(> .lg-refract-backdrop),
-html[data-optical-tier="full"] .lg-segmented-lens:has(> .lg-refract-backdrop),
-html[data-optical-tier="full"] .settings-rail:has(> .lg-refract-backdrop) {
+html[data-optical-tier="full"] .lg-surface.has-refract-backdrop,
+html[data-optical-tier="full"] .lg-control.has-refract-backdrop,
+html[data-optical-tier="full"] .lg-lens.has-refract-backdrop,
+html[data-optical-tier="full"] .lg-modal.has-refract-backdrop,
+html[data-optical-tier="full"] .ink-dialog.lg-modal.has-refract-backdrop,
+html[data-optical-tier="full"] .ink-popover-panel.lg-popover-glass.has-refract-backdrop,
+html[data-optical-tier="full"] .lg-sel-lens.has-refract-backdrop,
+html[data-optical-tier="full"] .lg-segmented-lens.has-refract-backdrop,
+html[data-optical-tier="full"] .settings-rail.has-refract-backdrop {
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
 }
@@ -246,7 +247,7 @@ html[data-optical-tier="full"] .lg-refract-backdrop[data-refract-bucket="droplet
   --lg-refract-saturation: 150%;
   opacity: 0;
 }
-html[data-optical-tier="full"] .lg-switch:is(:active, .is-liquid-open, :has(> .lg-switch-input.is-liquid-open)) .lg-refract-backdrop[data-refract-bucket="droplet"],
+html[data-optical-tier="full"] .lg-switch:is(:active, .is-liquid-open) .lg-refract-backdrop[data-refract-bucket="droplet"],
 html[data-optical-tier="full"] .lg-glass-slider.is-liquid-open .lg-refract-backdrop[data-refract-bucket="droplet"] {
   opacity: 1;
 }
@@ -636,14 +637,14 @@ html.dark .lg-switch:is([aria-checked="true"], [data-checked="true"]) {
   touch-action: pan-y;
   z-index: 4;
 }
-.lg-switch:is(:disabled, :has(> input:disabled)) {
+.lg-switch:is(:disabled, .is-disabled) {
   opacity: 0.55;
   cursor: not-allowed;
 }
 .lg-switch-input:disabled {
   cursor: not-allowed;
 }
-html.is-kbd-nav .lg-switch:has(> .lg-switch-input:focus-visible) {
+html.is-kbd-nav .lg-switch:focus-within {
   outline: 2px solid var(--accent-ring);
   outline-offset: 2px;
 }
@@ -681,15 +682,15 @@ html.is-kbd-nav .lg-switch:has(> .lg-switch-input:focus-visible) {
   transition: opacity 140ms ease;
 }
 /* Pressed / Toggling -> 100% clear RGB-refracting + 1.06x magnifying crystal droplet! */
-.lg-switch:is(:active, .is-liquid-open, :has(> .lg-switch-input.is-liquid-open)) .lg-switch-thumb {
+.lg-switch:is(:active, .is-liquid-open) .lg-switch-thumb {
   background: transparent;
   box-shadow: none;
   transform: translate3d(var(--switch-thumb-x, var(--switch-track-thumb-x, 0px)), 0, 0) scale(1.42, 1.32);
 }
-html:is([data-optical-tier="specular"], [data-optical-tier="satin"]) .lg-switch:is(:active, .is-liquid-open, :has(> .lg-switch-input.is-liquid-open)) .lg-switch-thumb {
+html:is([data-optical-tier="specular"], [data-optical-tier="satin"]) .lg-switch:is(:active, .is-liquid-open) .lg-switch-thumb {
   background: rgba(255, 255, 255, 0.32);
 }
-.lg-switch:is(:active, .is-liquid-open, :has(> .lg-switch-input.is-liquid-open)) .lg-switch-thumb::before {
+.lg-switch:is(:active, .is-liquid-open) .lg-switch-thumb::before {
   opacity: 1;
 }
 
@@ -792,7 +793,7 @@ html.dark .lg-slider-track,
 
 .lg-segmented-lens.is-liquid-open::before,
 .lg-sel-lens-tab.is-liquid-open::before,
-.lg-switch:is(.is-liquid-open, :has(> .lg-switch-input.is-liquid-open)) .lg-switch-thumb::before,
+.lg-switch.is-liquid-open .lg-switch-thumb::before,
 .lg-glass-slider.is-liquid-open .lg-slider-thumb::before {
   /* Whisper-delicate optical prism rim on active water droplets ONLY (zero interior darkening!) */
   background: linear-gradient(
@@ -826,7 +827,7 @@ html.dark .lg-slider-track,
   backdrop-filter: blur(var(--mat-l2-blur, 16px)) saturate(var(--mat-l2-saturate, 1)) brightness(var(--mat-l2-brightness, 1));
 }
 
-body:has(.ink-cloud-auth-dialog[data-cloud-captcha])::after {
+body.has-cloud-captcha::after {
   backdrop-filter: blur(2px);
 }
 

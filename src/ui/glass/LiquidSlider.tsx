@@ -86,7 +86,7 @@ export function LiquidSlider({
 
   const percentage = clampPercent(value, min, max) * 100;
   const style = { '--slider-accent': accentColor } as CSSProperties;
-  const classNames = ['lg-glass-slider', isOpen ? 'is-liquid-open' : '', className || ''].filter(Boolean).join(' ');
+  const classNames = ['lg-glass-slider', isOpen ? 'is-liquid-open' : '', disabled ? 'is-disabled' : '', className || ''].filter(Boolean).join(' ');
 
   return (
     <div className={classNames} style={style}>
@@ -129,7 +129,7 @@ export function LiquidSlider({
         .lg-glass-slider.is-liquid-open .lg-slider-thumb { background: transparent; box-shadow: none; }
         .lg-glass-slider.is-liquid-open .lg-slider-thumb::before { padding: 0.95px; }
         .lg-glass-slider input[type="range"]:disabled { cursor: not-allowed; }
-        .lg-glass-slider:has(input:disabled) { opacity: 0.55; }
+        .lg-glass-slider.is-disabled { opacity: 0.55; }
         :is(html[data-optical-tier="specular"], html[data-optical-tier="satin"]) .lg-glass-slider.is-liquid-open .lg-slider-thumb { background: rgba(255,255,255,0.32); box-shadow: none; }
         .lg-slider-track { overflow: hidden; }
       `}</style>

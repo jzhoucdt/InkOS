@@ -443,7 +443,7 @@ export function PdfThumbnailGrid({ pdf, sha256, pages, currentPage, measuredPage
             const isSelected = (importingPages ? importSelectionSet : selected).has(page.id);
             const canDelete = !importingPages && pages.length > 1 && (onDeletePages || (page.paper && onDeleteVirtualPage));
             return <div key={page.id} className="pdf-thumbnail-cell" data-selected={isSelected || undefined}>
-              <button type="button" className="pdf-thumbnail-jump lg-surface" aria-label={importingPages ? `切换第 ${page.number} 页的选择` : `跳到第 ${page.number} 页`}
+              <button type="button" className="pdf-thumbnail-jump lg-surface has-refract-backdrop" aria-label={importingPages ? `切换第 ${page.number} 页的选择` : `跳到第 ${page.number} 页`}
                 aria-current={isCurrent ? 'page' : undefined}
                 draggable={importingPages && !importing ? true : undefined}
                 onDragStart={importingPages && !importing ? (event) => importingPages.startDrag(event.dataTransfer, page.id) : undefined}

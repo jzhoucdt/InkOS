@@ -9,7 +9,7 @@
 .ink-pen-bottom { left: 50%; bottom: var(--pen-dock-inset); transform: translateX(-50%); }
 
 /* The bottom capsule occupies one h-9 tool row plus py-1.5 on both sides. */
-.study-workspace:has(~ .ink-pen-bottom) {
+.study-workspace.has-bottom-pen-dock {
   --pen-dock-clearance: calc(var(--pen-dock-inset) + 3rem);
 }
 .ink-pen-left, .ink-pen-right { top: 50%; transform: translateY(-50%); }

@@ -1148,7 +1148,7 @@ function PdfDocumentViewport({ source, loaded, zoom, setZoom, registerFit, onCli
         {toast.canUndo && <button type="button" onClick={undoPages}>撤销</button>}
       </LiquidSurface>}
       {showQuickJump && <>
-        <div className="pdf-center-cursor" data-scrolling={isScrolling || undefined} aria-hidden={openPageNotes ? undefined : true}>
+        <div className={`pdf-center-cursor${openPageNotes ? ' has-action-button' : ''}`} data-scrolling={isScrolling || undefined} aria-hidden={openPageNotes ? undefined : true}>
           {openPageNotes ? <button type="button" className="lg-control pdf-center-cursor-pill" title="打开随页笔记"
             aria-label={`打开第 ${currentPage} 页随页笔记`} onClick={openPageNotes}>↔ P.{currentPage}</button>
             : <LiquidSurface tier="control" bucket="lg-refract-pill-sm" className="pdf-center-cursor-pill">↔ P.{currentPage}</LiquidSurface>}

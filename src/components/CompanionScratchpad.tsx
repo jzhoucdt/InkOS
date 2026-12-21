@@ -63,10 +63,11 @@ const companionChromeStyles = `
     color: var(--ink-text-primary);
   }
   .companion-notes-header button.scratchpad-page-pin.lg-control.is-pinned:hover {
+    background: var(--lg-control-hover);
     background: color-mix(in srgb, var(--accent-soft), var(--lg-control-hover));
     color: var(--accent);
   }
-  .pdf-workspace:has(> .scratchpad[data-split-direction='stacked']) { flex-direction: column; }
+  .pdf-workspace.has-stacked-scratchpad { flex-direction: column; }
   .pdf-workspace > .scratchpad { border-color: var(--lg-outer-border); }
   .scratchpad > .scratchpad-divider::before { content: none; }
   .scratchpad-divider .scratchpad-divider-pill {
@@ -212,6 +213,13 @@ export function CompanionScratchpad({ docId, documentTitle, pageId, pinnedPageId
   }, [activeTarget, setActiveTarget, targetId]);
 
   // A search hit or a PDF anchor that targets this scratchpad makes it the active canvas, so the pen writes here next.
+  useEffect(() => {
+    const workspace = workspaceRef.current;
+    if (!workspace) return;
+    workspace.classList.toggle('has-stacked-scratchpad', stacked);
+    return () => { workspace.classList.remove('has-stacked-scratchpad'); };
+  }, [stacked, workspaceRef]);
+
   useEffect(() => {
     if (focused) setActiveTarget(targetId);
   }, [focused, searchFocus?.nonce, setActiveTarget, targetId]);

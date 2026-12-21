@@ -19,7 +19,7 @@ export function Dialog({ title, onClose, className = '', children, headless = fa
   }, []);
 
   return (
-    <dialog ref={dialog} className={`ink-dialog ink-material-l3 ${twoMaterial ? 'ink-dialog-two-material' : 'lg-modal'} ${className}`} aria-labelledby={titleId}
+    <dialog ref={dialog} className={`ink-dialog ink-material-l3 ${twoMaterial ? 'ink-dialog-two-material' : 'lg-modal has-refract-backdrop'} ${className}`} aria-labelledby={titleId}
       onCancel={(event) => { event.preventDefault(); onClose(); }}
       onClick={(event) => {
         if (event.target !== event.currentTarget) return;

@@ -212,7 +212,7 @@ export function LiquidSelect<T extends string = string>({
       aria-label={accessibleName} aria-labelledby={ariaLabelledBy} aria-haspopup="listbox" aria-expanded={open}
       aria-controls={open ? listboxId : undefined} aria-activedescendant={open ? activeOptionId : undefined}
       autoFocus={autoFocus} disabled={disabled} data-value={value} data-size={size} data-full-width={fullWidth || undefined}
-      className={['lg-control lg-select-trigger', className].filter(Boolean).join(' ')}
+      className={['lg-control lg-select-trigger has-refract-backdrop', className].filter(Boolean).join(' ')}
       onClick={(event) => {
         if (open) setPortal(null);
         else {

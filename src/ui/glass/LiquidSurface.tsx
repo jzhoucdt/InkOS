@@ -25,7 +25,7 @@ export function LiquidSurface({
     <Tag
       {...props}
       ref={ref}
-      className={[`lg-${tier}`, className].filter(Boolean).join(' ')}
+      className={[`lg-${tier}`, bucketKey && 'has-refract-backdrop', className].filter(Boolean).join(' ')}
       data-glass-tone={darkTone ? 'dark' : props['data-glass-tone']}
       style={surfaceStyle}
     >

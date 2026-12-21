@@ -1,4 +1,4 @@
-﻿import { isTauri } from '@tauri-apps/api/core';
+import { isTauri } from '@tauri-apps/api/core';
 import {
   ChevronLeft, ChevronRight, Cloud, Download, ExternalLink, File, FileText, Film, Folder,
   FolderPlus, Image, Info, LoaderCircle, Plus, Presentation, RefreshCw, Search, Trash2, X,
@@ -436,7 +436,7 @@ function DriveBrowser({ config, drive, destination, refresh, disabled, baiduDown
               {item.is_dir ? <button className="external-drive-file-row is-folder" type="button" disabled={busy} onClick={() => navigate(item.path)}>
                 <Folder size={17} className="external-drive-file-icon" aria-hidden="true" />
                 <span className="external-drive-ellipsis" title={item.name}>{item.name}</span><ChevronRight size={14} aria-hidden="true" />
-              </button> : selectable ? <label className="external-drive-file-row is-selectable">
+              </button> : selectable ? <label className={`external-drive-file-row is-selectable${!busy ? ' is-enabled' : ''}${selected.has(item.id) ? ' is-checked' : ''}`}>
                 <input className="external-drive-checkbox" type="checkbox" aria-label={`选择 ${item.name}`} disabled={busy}
                   checked={selected.has(item.id)} onChange={() => toggle(item)} />{details}
               </label> : <div className="external-drive-file-row">{details}</div>}
@@ -665,7 +665,7 @@ export function ExternalDriveModal({ onClose, ...destination }: ExternalDriveWor
             baiduDownloadBlocked={baiduDownloadBlocked} onClose={onClose} onBusyChange={setTransferBusy} />
         </> : <>
           <div className="external-drive-connections" aria-label="WebDAV 连接">
-            {connections.map((connection) => <LiquidPillButton key={connection.id} size="sm" title={connection.label} disabled={busy}
+            {connections.map((connection) => <LiquidPillButton key={connection.id} size="sm" className="has-ellipsis" title={connection.label} disabled={busy}
               active={!addingConnection && activeConnection?.id === connection.id}
               onClick={() => { setConnectionId(connection.id); setAddingConnection(false); setConfirmDelete(undefined); setFeedback(''); }}>
                 <span className="external-drive-ellipsis">{connection.label}</span>

@@ -587,12 +587,12 @@ function SyncSettings({ onSync, syncStatus, onCloudAuth, externalDriveWorkspace 
     </Section>}
     <Section title="存储偏好">
       <Row label="新文档默认同步策略" desc={mode === 'local' ? '开启云同步后生效' : undefined}
-        className={mode === 'local' ? 'settings-row-deferred' : undefined}>
+        className={mode === 'local' ? 'settings-row-deferred has-cloud-choice' : 'has-cloud-choice'}>
         <LiquidSegmented<'cloud' | 'local'> compact className="settings-cloud-choice" ariaLabel="新文档默认同步策略" value={settings.defaultSyncMode ?? 'local'}
           onChange={(inkos_default_sync_mode) => persistPreference({ inkos_default_sync_mode })}
           options={[{ value: 'cloud', label: '默认自动上传到云端' }, { value: 'local', label: '默认仅保存在本机，按需手动上云' }]} />
       </Row>
-      <Row label="启动时打开">
+      <Row label="启动时打开" className="has-cloud-choice">
         <LiquidSegmented<'restore_last' | 'always_bookshelf'> compact className="settings-cloud-choice" ariaLabel="启动时打开" value={settings.startupBehavior ?? 'restore_last'}
           onChange={(inkos_startup_behavior) => persistPreference({ inkos_startup_behavior })}
           options={[{ value: 'restore_last', label: '恢复上次打开的位置' }, { value: 'always_bookshelf', label: '始终打开书架' }]} />
@@ -824,7 +824,7 @@ export function SettingsModal({ onClose, onCloudAuth, onSync, syncStatus, onAbou
   ];
   return <Dialog title="设置" onClose={onClose} className="ink-settings-dialog" headless twoMaterial>
     <div className="settings-window">
-      <aside className="settings-rail">
+      <aside className="settings-rail has-refract-backdrop">
         <span className="lg-refract-backdrop" data-refract-bucket="sidebar" aria-hidden="true" />
         <div className="settings-rail-title">设置</div>
         <nav ref={nav} className="settings-rail-nav" role="tablist" aria-label="设置分类" aria-orientation="vertical" onKeyDown={(event) => {
@@ -835,7 +835,7 @@ export function SettingsModal({ onClose, onCloudAuth, onSync, syncStatus, onAbou
           setSelected(next);
           buttons.current[next]?.focus();
         }}>
-          <span className="lg-sel-lens lg-sel-lens-prominent" aria-hidden="true">
+          <span className="lg-sel-lens lg-sel-lens-prominent has-refract-backdrop" aria-hidden="true">
             <span className="lg-refract-backdrop" data-refract-bucket="lens" />
           </span>
           {tabs.map(({ label, icon: Icon, color }, index) => <button key={label} ref={(button) => { buttons.current[index] = button; }}

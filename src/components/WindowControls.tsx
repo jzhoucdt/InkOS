@@ -1,6 +1,6 @@
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { Copy, Minus, Square, X } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { isTauriDesktopRuntime } from '../runtime/windowManager';
 import './windowControls.css';
 
@@ -9,9 +9,17 @@ function reportWindowError(error: unknown) {
 }
 
 export function WindowDragRegion() {
-  return isTauriDesktopRuntime()
-    ? <div className="folven-window-drag-region" data-tauri-drag-region aria-hidden="true" />
-    : null;
+  return isTauriDesktopRuntime() ? <NativeWindowDragRegion /> : null;
+}
+
+function NativeWindowDragRegion() {
+  const ref = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const parent = ref.current?.parentElement;
+    parent?.classList.add('has-window-drag-region');
+    return () => { parent?.classList.remove('has-window-drag-region'); };
+  }, []);
+  return <div ref={ref} className="folven-window-drag-region" data-tauri-drag-region aria-hidden="true" />;
 }
 
 export function WindowControls({ className = '' }: { className?: string }) {
@@ -19,9 +27,22 @@ export function WindowControls({ className = '' }: { className?: string }) {
 }
 
 function NativeWindowControls({ className }: { className: string }) {
+  const ref = useRef<HTMLDivElement>(null);
   const [nativeWindow] = useState(getCurrentWindow);
   const [maximized, setMaximized] = useState(false);
   const latestRead = useRef(0);
+  const isWorkspaceControls = className.split(/\s+/).includes('ws-window-controls');
+
+  useLayoutEffect(() => {
+    const parent = ref.current?.parentElement;
+    if (!parent) return;
+    parent.classList.add('has-window-controls');
+    if (isWorkspaceControls) parent.classList.add('has-ws-window-controls');
+    return () => {
+      parent.classList.remove('has-window-controls');
+      if (isWorkspaceControls) parent.classList.remove('has-ws-window-controls');
+    };
+  }, [isWorkspaceControls]);
   const refreshMaximized = useCallback(async () => {
     const read = ++latestRead.current;
     const value = await nativeWindow.isMaximized();
@@ -50,7 +71,7 @@ function NativeWindowControls({ className }: { className: string }) {
   }, [nativeWindow, refreshMaximized]);
 
   const maximizeLabel = maximized ? '还原窗口' : '最大化窗口';
-  return <div className={`folven-window-controls ${className}`} role="group" aria-label="窗口控制">
+  return <div ref={ref} className={`folven-window-controls ${className}`} role="group" aria-label="窗口控制">
     <button type="button" aria-label="最小化窗口" title="最小化窗口"
       onClick={() => void nativeWindow.minimize().catch(reportWindowError)}>
       <Minus size={13} strokeWidth={1.5} aria-hidden="true" />

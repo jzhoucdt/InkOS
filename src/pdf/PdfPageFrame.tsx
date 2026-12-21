@@ -514,7 +514,7 @@ export const PdfPageFrame = memo(function PdfPageFrame({ pdf, docId, sourceSha, 
         if (event.target instanceof HTMLElement && event.target.matches('[data-lazy-ink-placeholder], .pdf-margin-resize-handle')) return;
         onActivate(pageNumber);
       }}>
-      <div className="pdf-page-label">
+      <div className={`pdf-page-label${!readOnly && paper && onUpdateVirtualPagePaper && onDeleteVirtualPage ? ' has-page-actions' : ''}`}>
         <span aria-hidden="true" style={{ pointerEvents: 'none' }}>
           {isActive && '当前页 · '}P.<span className="pdf-page-label-number">{pageNumber}</span>{paper ? ' · 笔记页' : ''}
         </span>
@@ -579,7 +579,7 @@ export const PdfPageFrame = memo(function PdfPageFrame({ pdf, docId, sourceSha, 
         {marginPreview}px
       </LiquidSurface>}
       {((!paper && clipMode && !linkMode) || picking) && baseVisible && <div
-        className={`pdf-clip-overlay${picking ? ' pdf-link-overlay' : ''}`}
+        className={`pdf-clip-overlay${picking ? ' pdf-link-overlay' : ''}${selection ? ' has-clip-selection' : ''}`}
         data-link-pick={picking || undefined}
         style={{ ...contentStyle, touchAction: 'none' }}
         onPointerDown={startClip}

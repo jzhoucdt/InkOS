@@ -3,7 +3,7 @@ import {
   FilePlus2, History, Layers, Maximize2, Minimize2, Minus, MoreHorizontal,
   PanelLeftClose, PanelLeftOpen, PanelsTopLeft, Plus, Redo2, ScanSearch, ScanLine, Search, Settings, Share2, SlidersHorizontal, Trash2, Undo2,
 } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from 'react';
 import { useCollabStore } from '../store/collabStore';
 import { useTransferStore } from '../store/transferStore';
 import { selectCanRedo, selectCanUndo, useInkStore } from '../store/useInkStore';
@@ -281,7 +281,15 @@ export function TopBar({ zoom, onZoomChange, onFit, onOpen, onSettings, onCloudA
 
   const account = <AccountBadge onCloudAuth={onCloudAuth} onSettings={onSettings} onSync={onSync} syncStatus={pdfOpenError?.message ?? syncStatus} />;
 
-  return <header className="ink-top-bar ink-material-l1 relative z-30 flex shrink-0 items-center border-b border-[var(--ink-border)] px-2.5 select-none"
+  const headerRef = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    const app = headerRef.current?.parentElement;
+    if (!app) return;
+    app.classList.toggle('has-workspace-stage-topbar', Boolean(workspaceStage));
+    return () => { app.classList.remove('has-workspace-stage-topbar'); };
+  }, [workspaceStage]);
+
+  return <header ref={headerRef} className={`ink-top-bar ink-material-l1 relative z-30 flex shrink-0 items-center border-b border-[var(--ink-border)] px-2.5 select-none${onConvertQuickPdf ? ' has-convert-quick' : ''}`}
     aria-label="工作区工具栏" data-collab-following={following || undefined}
     data-workspace-stage={workspaceStage ? 'true' : undefined} data-context-paper={canvasPaper || undefined}>
     <WindowDragRegion />

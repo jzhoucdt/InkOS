@@ -301,7 +301,7 @@ export function TransferStatusPill({ pdfOpenError, syncStatus, syncDiagnostic, s
   const syncDetails = <span>{lastSyncText}</span>;
 
   return <div className="ink-popover transfer-pill-anchor" ref={anchor}>
-    <button ref={trigger} type="button" className="lg-control transfer-pill dynamic-status-pill" data-transfer-pill data-transfer-state={state}
+    <button ref={trigger} type="button" className="lg-control transfer-pill dynamic-status-pill has-refract-backdrop" data-transfer-pill data-transfer-state={state}
       data-transfer-tone={tone} data-transfer-channel={activeItem?.channel} title={title} aria-label={`${queueTitle} · ${title}`}
       aria-expanded={open} aria-controls={open ? popoverId : undefined} onClick={() => setOpen(!open)}>
       <span className="lg-refract-backdrop" data-refract-bucket="pill-sm" aria-hidden="true" />

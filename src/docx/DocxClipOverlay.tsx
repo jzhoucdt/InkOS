@@ -60,7 +60,7 @@ export function DocxClipOverlay({ docId, title, page, html, margin, zoom, resolv
       else notify('无法添加摘录，请检查目标图层');
     } catch { notify('无法截取 DOCX 页面'); }
   }
-  return <div className={`pdf-clip-overlay${linking || reboxing ? ' pdf-link-overlay' : ''}`}
+  return <div className={`pdf-clip-overlay${linking || reboxing ? ' pdf-link-overlay' : ''}${selection ? ' has-clip-selection' : ''}`}
     style={{ left: margin, width: DOCX_PAGE_WIDTH * zoom, height: DOCX_PAGE_HEIGHT * zoom, touchAction: 'none' }}
     onPointerDown={(event) => {
       const stylus = useInkStore.getState().stylusSettings;

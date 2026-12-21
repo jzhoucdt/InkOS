@@ -1187,6 +1187,7 @@ function InkCanvasTarget({ targetId, paper: configuredPaper, artboard, initialOr
     dismissMathAnswer();
     activeSideButtonRef.current = null;
     if (nib.current) nib.current.style.visibility = 'hidden';
+    root.current?.classList.remove('has-visible-nib');
     if (sidePill.current) sidePill.current.hidden = true;
   }, [readOnly, dismissMathAnswer, renderActive, selectionIds.length, sendLiveInk, setSelectionIds, setWriting, stopSelectionTracking, targetId]);
   const commitTransform = useCallback((ids: readonly string[], next: SelectionTransform) => {
@@ -1925,9 +1926,11 @@ function InkCanvasTarget({ targetId, paper: configuredPaper, artboard, initialOr
       lastNibSize.current = size;
     }
     style.transform = `translate3d(${p.x - size / 2}px, ${p.y - size / 2}px, 0)`;
-    style.visibility = e.pointerType !== 'touch' && !spaceHeld.current && e.target === root.current &&
+    const visible = e.pointerType !== 'touch' && !spaceHeld.current && e.target === root.current &&
       action !== 'pan' && action !== 'lasso' && action !== 'undo' &&
-      (temporaryBrush || brushKinds.has(tool)) ? 'visible' : 'hidden';
+      Boolean(temporaryBrush || brushKinds.has(tool));
+    style.visibility = visible ? 'visible' : 'hidden';
+    root.current?.classList.toggle('has-visible-nib', visible);
   }
 
   function capturePointer(id: number): void {
@@ -2251,6 +2254,7 @@ function InkCanvasTarget({ targetId, paper: configuredPaper, artboard, initialOr
         activeSideButtonRef.current = null;
         if (sidePill.current) sidePill.current.hidden = true;
         if (nib.current) nib.current.style.visibility = 'hidden';
+        root.current?.classList.remove('has-visible-nib');
       } else {
         const p = event ? local(event) : undefined;
         const { action } = penButton(e.nativeEvent, false, p);
@@ -2493,6 +2497,7 @@ function InkCanvasTarget({ targetId, paper: configuredPaper, artboard, initialOr
       lastPointer.current = null;
       if (motion.current?.pointerId === e.pointerId) motion.current = null;
       if (nib.current) nib.current.style.visibility = 'hidden';
+      root.current?.classList.remove('has-visible-nib');
       if (activeSideButtonRef.current?.pointerId === e.pointerId) {
         activeSideButtonRef.current = null;
         if (sidePill.current) sidePill.current.hidden = true;

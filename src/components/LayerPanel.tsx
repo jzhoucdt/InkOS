@@ -1,5 +1,5 @@
 import { ArrowDown, ArrowUp, Eye, EyeOff, GripVertical, LockKeyhole, LockKeyholeOpen, Pencil, Plus, ShieldCheck, Trash2 } from 'lucide-react';
-import { useId, useRef, useState, type ComponentProps } from 'react';
+import { useId, useLayoutEffect, useRef, useState, type ComponentProps } from 'react';
 import { autoLayerIdForTool, isWritableLayer, resolveImageLayerId, resolveManualLayer, resolveNoteLayerId, resolveStrokeLayerId } from '../store/layers';
 import { AI_AUTHOR_KEY, authorFilterHelper, selectDocumentLayers, useInkStore } from '../store/useInkStore';
 import { documentIdForTarget } from '../sync/syncClient';
@@ -10,12 +10,12 @@ import { LiquidSurface } from '../ui/glass/LiquidSurface';
 const icon = 'h-3.5 w-3.5';
 const rowButton = 'grid h-6 w-6 shrink-0 place-items-center rounded-full text-[var(--ink-text-secondary)] enabled:hover:bg-[var(--lg-well-hover)] enabled:hover:text-[var(--ink-text-primary)] disabled:opacity-30';
 const layerPanelStyles = `
-  .ink-popover-panel:has(> .ink-layer-controls.lg-modal) { display: contents; }
+  .ink-popover-panel.has-layer-controls { display: contents; }
   .ink-layer-controls.lg-modal {
-    --ink-text-secondary: light-dark(#474950, #e0e2e9);
-    --ink-text-muted: light-dark(#63666d, #c9cdd5);
-    --accent: light-dark(#005bbe, #8ecaff);
-    --lg-modal-bg: light-dark(rgba(250, 251, 253, .94), rgba(28, 30, 35, .94));
+    --ink-text-secondary: #474950;
+    --ink-text-muted: #63666d;
+    --accent: #005bbe;
+    --lg-modal-bg: rgba(250, 251, 253, .94);
     box-sizing: border-box;
     width: min(calc(348px * var(--ink-ui-scale, 1)), calc(100vw - 16px));
     min-width: 0;
@@ -24,10 +24,17 @@ const layerPanelStyles = `
     border-radius: 20px;
     white-space: normal;
   }
+  :is(:root.dark, [data-theme="dark"]) .ink-layer-controls.lg-modal {
+    --ink-text-secondary: #e0e2e9;
+    --ink-text-muted: #c9cdd5;
+    --accent: #8ecaff;
+    --lg-modal-bg: rgba(28, 30, 35, .94);
+  }
   .ink-popover-panel > .ink-layer-controls.lg-modal {
     position: absolute;
     z-index: 45;
     top: calc(100% + 8px * var(--ink-ui-scale, 1));
+    max-height: calc(100vh - 60px);
     max-height: calc(100dvh - 60px);
   }
   .ink-layer-authors button { color: var(--accent); }
@@ -39,10 +46,10 @@ const layerPanelStyles = `
     left: 50%;
     transform: translateX(-50%);
   }
-  .ink-topbar-compact-document-tools > .ink-popover-panel:has(.ink-layer-controls) {
+  .ink-topbar-compact-document-tools > .ink-popover-panel.has-layer-controls-descendant {
     width: calc(384px * var(--ink-ui-scale, 1));
   }
-  .ws-compact-context > .ink-popover:has(.ink-layer-controls) { display: contents; }
+  .ws-compact-context > .ink-popover.has-layer-controls { display: contents; }
   .ink-topbar-compact-document-tools .ink-popover-panel .ink-popover-panel > .ink-layer-controls.lg-modal {
     position: relative;
     inset: auto;
@@ -171,7 +178,24 @@ export function LayerPanel({ ownerDocId, resourceKind, targetId }: {
     setDropTarget(undefined);
   };
 
-  return <LiquidSurface as="section" tier="modal" bucket="lg-refract-card" className="ink-layer-controls flex min-h-0 flex-col" data-wheel-zone="layer-panel" data-layer-mode={mode}
+  const panelRef = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    const el = panelRef.current;
+    if (!el) return;
+    const directPanel = el.parentElement?.classList.contains('ink-popover-panel') ? el.parentElement : null;
+    const popover = el.closest('.ink-popover');
+    const compactPanel = el.closest('.ink-topbar-compact-document-tools')?.querySelector(':scope > .ink-popover-panel') ?? null;
+    directPanel?.classList.add('has-layer-controls');
+    popover?.classList.add('has-layer-controls');
+    compactPanel?.classList.add('has-layer-controls-descendant');
+    return () => {
+      directPanel?.classList.remove('has-layer-controls');
+      popover?.classList.remove('has-layer-controls');
+      compactPanel?.classList.remove('has-layer-controls-descendant');
+    };
+  }, []);
+
+  return <LiquidSurface ref={panelRef} as="section" tier="modal" bucket="lg-refract-card" className="ink-layer-controls flex min-h-0 flex-col" data-wheel-zone="layer-panel" data-layer-mode={mode}
     aria-label="图层设置" onKeyDown={(event) => { if (event.key === 'Tab') event.stopPropagation(); }}>
     <style href="inkos-layer-panel" precedence="default">{layerPanelStyles}</style>
     <div className="mb-2.5 flex shrink-0 flex-wrap items-center justify-between gap-1.5">

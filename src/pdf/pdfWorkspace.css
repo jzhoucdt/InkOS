@@ -189,12 +189,12 @@ html.dark .study-pane .pdf-workspace {
   right: 18px;
 }
 
-.pdf-center-cursor[data-scrolling], .pdf-center-cursor:has(button) {
+.pdf-center-cursor[data-scrolling], .pdf-center-cursor.has-action-button {
   opacity: 1;
   transform: translateY(-50%) translateX(0);
 }
 
-.pdf-center-cursor:has(button) {
+.pdf-center-cursor.has-action-button {
   top: max(16px, min(50%, calc(100% - var(--pen-dock-clearance, 0px) - 60px)));
   z-index: 9;
 }
@@ -456,7 +456,7 @@ button.pdf-center-cursor-pill:is(:hover, :focus-visible) { color: var(--accent);
   transition: color 180ms ease, background-color 180ms ease, border-color 180ms ease, padding 180ms ease;
 }
 
-.pdf-page-label:not(:has(.pdf-page-actions)) {
+.pdf-page-label:not(.has-page-actions) {
   left: 50%;
   transform: translateX(-50%);
 }
@@ -551,7 +551,7 @@ button.pdf-center-cursor-pill:is(:hover, :focus-visible) { color: var(--accent);
   white-space: nowrap;
   pointer-events: none;
 }
-.pdf-clip-overlay:has(.pdf-clip-selection) { overflow: hidden; }
+.pdf-clip-overlay.has-clip-selection { overflow: hidden; }
 
 .pdf-page-pulse {
   position: absolute;

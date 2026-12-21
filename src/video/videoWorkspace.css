@@ -351,3 +351,12 @@
 @container (max-width: 400px) {
   .video-actions .video-loop { width: 100%; justify-content: space-evenly; }
 }
+@supports not (container-type: inline-size) {
+  @media (max-width: 720px) {
+    .video-actions .video-capture span { display: none; }
+    .video-actions .video-loop { order: 1; }
+  }
+  @media (max-width: 480px) {
+    .video-actions .video-loop { width: 100%; justify-content: space-evenly; }
+  }
+}

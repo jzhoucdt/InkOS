@@ -217,8 +217,12 @@ button.collab-presence-row[aria-pressed='true'] {
   flex: 0 0 auto;
   border: 1px solid var(--ink-surface);
   border-radius: 50%;
-  background: light-dark(#427960, #79c5a1);
-  box-shadow: 0 0 0 2px light-dark(#4279601c, #79c5a124);
+  background: #427960;
+  box-shadow: 0 0 0 2px #4279601c;
+}
+:is(:root.dark, [data-theme="dark"]) .collab-live-dot {
+  background: #79c5a1;
+  box-shadow: 0 0 0 2px #79c5a124;
 }
 
 .collab-presence-live-dot {

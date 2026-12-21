@@ -1,9 +1,14 @@
 .ink-logout-dialog,
 .ink-session-revoked-gate {
-  --lg-modal-bg: light-dark(rgb(249 251 254 / 93%), rgb(29 31 37 / 96%));
+  --lg-modal-bg: rgb(249 251 254 / 93%);
   --lg-prominent-bg: var(--fv-accent-fill);
   --lg-prominent-fg: var(--fv-accent-text-on);
-  --ink-text-secondary: light-dark(#48505d, #d6dae4);
+  --ink-text-secondary: #48505d;
+}
+:is(:root.dark, [data-theme="dark"]) .ink-logout-dialog,
+:is(:root.dark, [data-theme="dark"]) .ink-session-revoked-gate {
+  --lg-modal-bg: rgb(29 31 37 / 96%);
+  --ink-text-secondary: #d6dae4;
 }
 
 .ink-logout-dialog .ink-dialog-body {
@@ -94,7 +99,9 @@
   overflow: auto;
   padding: 20px;
   background: #edf0f5;
-  background: light-dark(#edf0f5, #101116);
+}
+:is(:root.dark, [data-theme="dark"]) .ink-session-revoked-gate {
+  background: #101116;
 }
 
 .ink-session-revoked-card {

@@ -34,7 +34,7 @@
   .workspace-explorer[data-open] { transition: none; }
 }
 
-.ink-app:not(:has(> .ink-top-bar[data-workspace-stage="true"])) .workspace-explorer,
+.ink-app:not(.has-workspace-stage-topbar) .workspace-explorer,
 .shared-app .workspace-explorer { top: 12px; }
 
 .workspace-explorer-header {

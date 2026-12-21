@@ -26,10 +26,13 @@
 }
 
 .shared-card {
-  --ink-text-muted: light-dark(#565a61, #c9cdd5);
+  --ink-text-muted: #565a61;
   width: min(100%, 440px);
   padding: clamp(24px, 6vw, 40px);
   border-radius: 24px;
+}
+:is(:root.dark, [data-theme="dark"]) .shared-card {
+  --ink-text-muted: #c9cdd5;
 }
 
 .shared-card-brand {

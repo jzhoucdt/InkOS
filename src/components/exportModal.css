@@ -1,13 +1,18 @@
 .ink-export-dialog.ink-dialog {
-  --lg-modal-bg: light-dark(rgba(250, 251, 253, .92), rgba(28, 30, 35, .95));
-  --ink-text-secondary: light-dark(#484b53, #e0e2e9);
-  --ink-text-muted: light-dark(#63666d, #c9cdd5);
+  --lg-modal-bg: rgba(250, 251, 253, .92);
+  --ink-text-secondary: #484b53;
+  --ink-text-muted: #63666d;
   --accent: var(--fv-accent-fill);
   --accent-hover: var(--fv-accent-fill-hover);
   --accent-soft: color-mix(in srgb, var(--accent) 12%, transparent);
   --accent-ring: color-mix(in srgb, var(--accent) 32%, transparent);
   --export-pad: 22px;
   width: min(560px, calc(100vw - 32px));
+}
+:is(:root.dark, [data-theme="dark"]) .ink-export-dialog.ink-dialog {
+  --lg-modal-bg: rgba(28, 30, 35, .95);
+  --ink-text-secondary: #e0e2e9;
+  --ink-text-muted: #c9cdd5;
 }
 
 .ink-export-dialog .ink-dialog-body,

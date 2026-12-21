@@ -85,7 +85,7 @@ export function LiquidSwitch({ id, checked, onChange, label, ariaLabel, disabled
     setIsInteracting(false);
   };
 
-  const trackClasses = ['lg-switch', className].filter(Boolean).join(' ');
+  const trackClasses = ['lg-switch', isOpen && 'is-liquid-open', disabled && 'is-disabled', className].filter(Boolean).join(' ');
   const thumbStyle = { '--switch-thumb-x': checked ? '18px' : '0px' } as CSSProperties;
 
   return (

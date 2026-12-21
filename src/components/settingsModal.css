@@ -176,7 +176,7 @@
 }
 .settings-custom-accent { background: conic-gradient(#FF3B30, #FF9500, #34C759, #007AFF, #FF3B30); }
 .settings-swatch input[type="color"] { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
-.settings-swatch:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
+.settings-swatch:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
 .settings-paper-chip { width: 34px; border-radius: 5px; }
 .settings-paper-chip svg { grid-area: 1 / 1; }
 .settings-paper-color { display: flex; align-items: center; gap: 4px; font-size: var(--ink-fs-xs); }

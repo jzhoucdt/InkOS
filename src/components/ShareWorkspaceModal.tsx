@@ -397,9 +397,9 @@ function WorkspacePolicyModal(props: ShareWorkspaceModalProps & {
         <div className="share-workspace-content share-removal-content">
           <div className="share-policy-removal-person"><span className="share-policy-avatar">{removingDisplay.name.slice(0, 1).toUpperCase()}</span>
             <strong>{removingDisplay.name}</strong></div>
-          <label className="share-removal-option"><input type="radio" name="stroke_policy" value="keep" checked={strokePolicy === 'keep'}
+          <label className={`share-removal-option${strokePolicy === 'keep' ? ' is-checked' : ''}`}><input type="radio" name="stroke_policy" value="keep" checked={strokePolicy === 'keep'}
             onChange={() => setStrokePolicy('keep')} /><span><strong>保留其公共笔迹（默认）</strong><small>保留署名作为共同协作记录，只撤销其访问权限</small></span></label>
-          <label className="share-removal-option"><input type="radio" name="stroke_policy" value="remove" checked={strokePolicy === 'remove'}
+          <label className={`share-removal-option${strokePolicy === 'remove' ? ' is-checked' : ''}`}><input type="radio" name="stroke_policy" value="remove" checked={strokePolicy === 'remove'}
             onChange={() => setStrokePolicy('remove')} /><span><strong>同时清除其公共笔迹</strong><small>从工作区移除该成员创建的全部公共协作笔迹</small></span></label>
           <p className="share-removal-note">该成员创建的仅自己可见私有草稿层不会向房主公开。移除后会自动解绑并保留 7 天，供其导出。</p>
           {error && <p className="share-workspace-error" role="alert">{error}</p>}

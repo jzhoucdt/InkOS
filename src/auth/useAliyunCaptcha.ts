@@ -65,9 +65,11 @@ function suspendDialog(dialog: HTMLDialogElement | null) {
   // The SDK mounts its popup in the document body, outside the native dialog's top layer.
   dialog.close();
   dialog.dataset.cloudCaptcha = '';
+  document.body.classList.add('has-cloud-captcha');
   dialog.show();
   return () => {
     delete dialog.dataset.cloudCaptcha;
+    document.body.classList.remove('has-cloud-captcha');
     if (!dialog.isConnected || !dialog.open) return;
     dialog.close();
     dialog.showModal();

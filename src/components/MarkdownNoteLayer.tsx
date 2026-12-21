@@ -475,7 +475,8 @@ function ClipCard({ clip, zoom, interactive, opacity, selected, onUpdate, onSour
 }) {
   const gesture = useObjectGesture(clip, zoom, interactive ? (patch) => onUpdate(clip.id, patch) : undefined);
   const imageState = useEntityImageState(clip);
-  return <figure className="ink-object ink-pdf-clip" style={{ ...gesture.style, opacity }} data-interactive={interactive}
+  const hasImageState = !(imageState.status === 'ready' && imageState.url);
+  return <figure className={`ink-object ink-pdf-clip${hasImageState ? ' has-image-state' : ''}`} style={{ ...gesture.style, opacity }} data-interactive={interactive}
     data-selected={selected || undefined}
     onDoubleClick={interactive ? stop : undefined}>
     {imageState.status === 'ready' && imageState.url ? <img src={imageState.url} alt={`第 ${clip.sourcePage} 页摘录`} draggable={false}
@@ -537,7 +538,8 @@ function ImageCard({ image, zoom, interactive, opacity, selected, onUpdate }: {
 }) {
   const gesture = useObjectGesture(image, zoom, interactive && onUpdate ? (patch) => onUpdate(image.id, patch) : undefined);
   const imageState = useEntityImageState(image);
-  return <figure className="ink-object ink-canvas-image" style={{ ...gesture.style, opacity }} data-interactive={interactive && !!onUpdate}
+  const hasImageState = !(imageState.status === 'ready' && imageState.url);
+  return <figure className={`ink-object ink-canvas-image${hasImageState ? ' has-image-state' : ''}`} style={{ ...gesture.style, opacity }} data-interactive={interactive && !!onUpdate}
     data-selected={selected || undefined}
     onPointerDown={(event) => gesture.start(event, 'move')} {...gesture.handlers}
     onDoubleClick={interactive ? stop : undefined}>

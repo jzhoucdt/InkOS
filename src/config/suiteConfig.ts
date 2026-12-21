@@ -80,15 +80,33 @@ export function effectiveAccent(mode: 'light' | 'dark', color: string): string {
 /** Custom-property names that an accent preset overrides on `document.documentElement`. */
 export const ACCENT_PROPERTIES = ['--accent', '--accent-hover', '--accent-soft', '--accent-ring'] as const;
 
+function parseHexRgb(hex: string): [number, number, number] {
+  return [
+    Number.parseInt(hex.slice(1, 3), 16),
+    Number.parseInt(hex.slice(3, 5), 16),
+    Number.parseInt(hex.slice(5, 7), 16),
+  ];
+}
+
+function blendRgb(base: [number, number, number], target: [number, number, number], weight: number): string {
+  const inverse = 1 - weight;
+  const r = Math.round(base[0] * weight + target[0] * inverse);
+  const g = Math.round(base[1] * weight + target[1] * inverse);
+  const b = Math.round(base[2] * weight + target[2] * inverse);
+  return `rgb(${r}, ${g}, ${b})`;
+}
+
 /** Resolves the accent preset to the prototype's four accent tokens, or `null` to keep the stylesheet defaults. */
 export function accentTokens(mode: 'light' | 'dark', color: string): Record<(typeof ACCENT_PROPERTIES)[number], string> | null {
   if (!isHexColor(color) || legacyDefaultAccents.includes(color.toUpperCase())) return null;
   const dark = mode === 'dark';
+  const rgb = parseHexRgb(color);
+  const target: [number, number, number] = dark ? [255, 255, 255] : [0, 0, 0];
   return {
     '--accent': color,
-    '--accent-hover': `color-mix(in srgb, ${color} 86%, ${dark ? 'white' : 'black'})`,
-    '--accent-soft': `color-mix(in srgb, ${color} ${dark ? 14 : 10}%, transparent)`,
-    '--accent-ring': `color-mix(in srgb, ${color} ${dark ? 34 : 28}%, transparent)`,
+    '--accent-hover': blendRgb(rgb, target, 0.86),
+    '--accent-soft': `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, ${dark ? 0.14 : 0.1})`,
+    '--accent-ring': `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, ${dark ? 0.34 : 0.28})`,
   };
 }
 

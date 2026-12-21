@@ -287,6 +287,12 @@
   .block-tools { flex-direction: column; }
   .block-stream { padding-inline: 8px; }
 }
+@supports not (container-type: inline-size) {
+  @media (max-width: 560px) {
+    .block-tools { flex-direction: column; }
+    .block-stream { padding-inline: 8px; }
+  }
+}
 @media (pointer: coarse) {
   :is(.block-workspace, .block-quote-card, .block-commands) button { min-width: 44px; min-height: 44px; }
   .block-body select, .block-picker input { min-height: 44px; }

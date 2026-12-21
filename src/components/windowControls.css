@@ -7,11 +7,11 @@
 }
 
 /* Cover the gaps between header controls with a direct Tauri drag target. */
-header:has(> .folven-window-drag-region) {
+header.has-window-drag-region {
   isolation: isolate;
 }
 
-header:has(> .folven-window-drag-region) > :not(.folven-window-drag-region) {
+header.has-window-drag-region > :not(.folven-window-drag-region) {
   position: relative;
   z-index: 1;
 }
@@ -50,7 +50,7 @@ header:has(> .folven-window-drag-region) > :not(.folven-window-drag-region) {
 .folven-window-controls > button:focus-visible { outline: 2px solid var(--fv-focus-ring); outline-offset: -2px; }
 .folven-window-controls > .folven-window-close:hover { background: #c42b1c; color: #fff; }
 
-header.ink-top-bar:has(> .ws-window-controls) {
+header.ink-top-bar.has-ws-window-controls {
   --folven-native-controls-space: 110px;
   padding-right: var(--folven-native-controls-space);
 }
@@ -61,13 +61,13 @@ header.ink-top-bar:has(> .ws-window-controls) {
 }
 
 @media (min-width: 480px) {
-  .ink-top-bar[data-workspace-stage="true"]:has(> .ws-window-controls) .ws-capsule-center {
+  .ink-top-bar[data-workspace-stage="true"].has-ws-window-controls .ws-capsule-center {
     left: calc((100% - var(--folven-native-controls-space)) / 2);
   }
 }
 
 @media (768px <= width < 1200px) {
-  .lib-floating-topbar:has(> .folven-window-controls) {
+  .lib-floating-topbar.has-window-controls {
     grid-template-columns: minmax(0, 1fr) auto auto;
   }
 
@@ -81,5 +81,5 @@ header.ink-top-bar:has(> .ws-window-controls) {
 
 @media (max-width: 767px) {
   .folven-window-controls { --folven-window-button-width: 26px; }
-  header.ink-top-bar:has(> .ws-window-controls) { --folven-native-controls-space: 90px; }
+  header.ink-top-bar.has-ws-window-controls { --folven-native-controls-space: 90px; }
 }

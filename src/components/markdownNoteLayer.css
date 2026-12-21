@@ -384,7 +384,7 @@ html[data-optical-tier='satin'] .ink-note > :is(.ink-note-toolbar, .ink-note-liv
 }
 
 .ink-canvas-image { overflow: hidden; touch-action: none; }
-.ink-canvas-image:has(.ink-image-state) {
+.ink-canvas-image.has-image-state {
   border-radius: 10px;
   box-shadow: 0 4px 16px rgb(0 0 0 / 10%);
 }
@@ -456,7 +456,7 @@ html[data-optical-tier='satin'] .ink-note > :is(.ink-note-toolbar, .ink-note-liv
   background: white;
   overflow: visible;
 }
-.ink-pdf-clip:has(.ink-image-state) {
+.ink-pdf-clip.has-image-state {
   background: transparent;
   outline-color: transparent;
   border-radius: 10px;

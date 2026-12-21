@@ -89,6 +89,24 @@ export function mountNativePane(bridge: NonNullable<RuntimeAdapter['webPane']>, 
   for (let node: HTMLElement | null = host; node && node !== document.body; node = node.parentElement) {
     layoutObserver?.observe(node, { childList: true, attributeFilter: ['class', 'style', 'hidden'] });
   }
+  const overlaySelector = 'dialog[open], [aria-modal="true"], .study-resource-popover, .study-dock-tab-menu';
+  function syncOverlayState() {
+    if (typeof document === 'undefined' || !document.body) return;
+    document.body.classList.toggle('has-native-pane-overlay', Boolean(document.querySelector(overlaySelector)));
+  }
+  syncOverlayState();
+  const bodyOverlayObserver = typeof MutationObserver === 'undefined' || typeof document === 'undefined' || !document.body
+    ? undefined
+    : new MutationObserver(() => {
+      syncOverlayState();
+      scheduleMeasure();
+    });
+  bodyOverlayObserver?.observe(document.body, {
+    childList: true,
+    subtree: true,
+    attributes: true,
+    attributeFilter: ['open', 'aria-modal', 'class'],
+  });
   void ready.then(scheduleMeasure, () => { if (!closed) onError(); });
 
   async function run<T>(work: () => Promise<T>): Promise<T> {
@@ -114,6 +132,10 @@ export function mountNativePane(bridge: NonNullable<RuntimeAdapter['webPane']>, 
       cancelAnimationFrame(frame);
       resizeObserver?.disconnect();
       layoutObserver?.disconnect();
+      bodyOverlayObserver?.disconnect();
+      if (typeof document !== 'undefined' && document.body && !document.querySelector('.web-pane-host[data-native]')) {
+        document.body.classList.remove('has-native-pane-overlay');
+      }
       window.removeEventListener('resize', scheduleMeasure);
       window.removeEventListener('scroll', onScroll, true);
       cancelPendingOpen?.();

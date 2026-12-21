@@ -226,6 +226,16 @@ function CapsulePenDock({ historyTarget, clipAvailable }: { historyTarget?: Canv
     return rect ? placeCapsulePanel(rect, dock, w, h) : { left: PANEL_GAP, top: PANEL_GAP };
   };
 
+  useLayoutEffect(() => {
+    const parent = box.current?.parentElement;
+    if (!parent) return;
+    const workspaces = [...parent.children].filter((node) => node.classList.contains('study-workspace'));
+    for (const workspace of workspaces) workspace.classList.toggle('has-bottom-pen-dock', dock === 'bottom');
+    return () => {
+      for (const workspace of workspaces) workspace.classList.remove('has-bottom-pen-dock');
+    };
+  }, [dock]);
+
   return <div ref={box} className={`ink-pen-box ink-pen-${dock} absolute z-40 select-none transition-opacity duration-200`}
     data-dock-position={dock} data-ink-pen-ui="capsule" data-editing-selection={isEditingSelection ? 'true' : undefined}
     style={moving ? { left: moving.x, top: moving.y, right: 'auto', bottom: 'auto', transform: 'none' } : undefined}>

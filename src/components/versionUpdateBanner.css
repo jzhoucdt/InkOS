@@ -1,8 +1,12 @@
 .ink-version-update-banner,
 .ink-desktop-updater {
-  --ink-update-blue: light-dark(#007aff, #0a84ff);
+  --ink-update-blue: #007aff;
   color: var(--ink-text-primary);
   font-size: var(--ink-fs-sm);
+}
+:is(:root.dark, [data-theme="dark"]) .ink-version-update-banner,
+:is(:root.dark, [data-theme="dark"]) .ink-desktop-updater {
+  --ink-update-blue: #0a84ff;
 }
 
 .ink-version-update-banner.lg-modal {
@@ -53,21 +57,31 @@
 .ink-update-desktop-badge { font-weight: 500; }
 
 .ink-update-ready {
-  color: light-dark(#252525, #f4f4f4);
-  border-color: light-dark(#d6d6d6, #4a4a4a);
-  background: light-dark(#f5f5f5, #242424);
+  color: #252525;
+  border-color: #d6d6d6;
+  background: #f5f5f5;
   box-shadow: inset 0 1px 0 rgb(255 255 255 / 72%), 0 1px 2px rgb(0 0 0 / 10%);
+}
+:is(:root.dark, [data-theme="dark"]) .ink-update-ready {
+  color: #f4f4f4;
+  border-color: #4a4a4a;
+  background: #242424;
 }
 
 .ink-update-compat-notice {
   display: grid;
   gap: 7px;
   padding: 12px 14px;
-  border: 1px solid light-dark(#d9d9d9, #525252);
+  border: 1px solid #d9d9d9;
   border-radius: 14px;
-  background: light-dark(#fff, #202020);
-  color: light-dark(#171717, #f5f5f5);
+  background: #fff;
+  color: #171717;
   line-height: 1.45;
+}
+:is(:root.dark, [data-theme="dark"]) .ink-update-compat-notice {
+  border-color: #525252;
+  background: #202020;
+  color: #f5f5f5;
 }
 
 .ink-update-notes,
@@ -127,7 +141,11 @@
 
 .ink-update-error,
 .ink-update-check .ink-update-error {
-  color: light-dark(#96292e, #ffa5a5);
+  color: #96292e;
+}
+:is(:root.dark, [data-theme="dark"]) .ink-update-error,
+:is(:root.dark, [data-theme="dark"]) .ink-update-check .ink-update-error {
+  color: #ffa5a5;
 }
 
 .ink-update-inline-install > .ink-update-error,

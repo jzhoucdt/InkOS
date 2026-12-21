@@ -42,7 +42,7 @@
   border-radius: 50%;
   visibility: hidden;
 }
-.ink-canvas:has(.ink-nib[style*="visibility: visible"]) { cursor: none; }
+.ink-canvas.has-visible-nib { cursor: none; }
 .ink-canvas .ink-canvas-pill {
   position: absolute;
   transform: translate(-50%, -100%);

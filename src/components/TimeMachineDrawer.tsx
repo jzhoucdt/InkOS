@@ -153,7 +153,7 @@ export function TimeMachineDrawer({ doc, onClose, onRestore, restoring, restoreS
 
   return (
     <div className="tm-drawer-overlay" aria-label="版本时光机">
-      <aside className="tm-drawer lg-modal" data-dial-zone="time-machine" role="dialog" aria-label="版本时光机">
+      <aside className="tm-drawer lg-modal has-refract-backdrop" data-dial-zone="time-machine" role="dialog" aria-label="版本时光机">
         <span className="lg-refract-backdrop" data-refract-bucket="sidebar" aria-hidden="true" />
         <div className="tm-drawer-header">
           <History size={16} strokeWidth={1.5} aria-hidden="true" className="tm-header-icon" />
