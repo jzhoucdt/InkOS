@@ -1,5 +1,6 @@
 import { type Table } from 'dexie';
 import { inkDb } from '../db/inkDb';
+import { sha256Text } from '../utils/sha256';
 import type { SyncConfig } from './syncClient';
 import { getSyncStoreAdapter } from './syncStoreAdapter';
 
@@ -31,16 +32,12 @@ function canonicalRecords(records: SnapshotRecords): string {
     })])));
 }
 
-async function checksum(records: SnapshotRecords, workspaceCount: number): Promise<string> {
-  const bytes = new TextEncoder().encode(`${workspaceCount}\n${canonicalRecords(records)}`);
-  const digest = await crypto.subtle.digest('SHA-256', bytes);
-  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
+function checksum(records: SnapshotRecords, workspaceCount: number): Promise<string> {
+  return sha256Text(`${workspaceCount}\n${canonicalRecords(records)}`);
 }
 
-async function transitionId(config: SyncConfig): Promise<string> {
-  const value = `${config.serverUrl.trim().replace(/\/+$/, '')}\n${config.accountId?.trim() || ''}`;
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value));
-  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
+function transitionId(config: SyncConfig): Promise<string> {
+  return sha256Text(`${config.serverUrl.trim().replace(/\/+$/, '')}\n${config.accountId?.trim() || ''}`);
 }
 
 async function captureRecords(): Promise<SnapshotRecords> {
