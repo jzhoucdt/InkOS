@@ -14,6 +14,7 @@ import httpx
 from pydantic import BaseModel, Field
 
 from ..db import Database, SeatLimitError
+from ..env import get_env
 
 
 class Authorize(BaseModel):
@@ -28,7 +29,7 @@ class Callback(Authorize):
 
 def _redirect(requested: str | None, configured: str) -> str:
     uri = requested or configured
-    if uri == "inkos://auth/callback":
+    if uri in {"folven-canvas://auth/callback", "inkos://auth/callback"}:
         return uri
     try:
         parsed = urlsplit(uri)
@@ -164,7 +165,7 @@ def register_oidc_routes(app: FastAPI, db: Database, issue_token, transport: htt
 
     @app.get("/api/auth/oidc/config")
     def config():
-        canonical_origin = os.getenv("INKOS_CANONICAL_ORIGIN", "").strip()
+        canonical_origin = (get_env("CANONICAL_ORIGIN", "") or "").strip()
         if not enabled:
             result = {"enabled": False, "supportsPkce": True}
             if canonical_origin:

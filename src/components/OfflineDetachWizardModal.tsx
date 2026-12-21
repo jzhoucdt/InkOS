@@ -9,7 +9,7 @@ import { Dialog } from './Dialog';
 import { resolveLibraryWelcomeState } from './libraryWelcomeState';
 import './offlineDetachWizard.css';
 
-const offlineDetachEvent = 'inkos:request-offline-detach';
+const offlineDetachEvent = 'folven-canvas:request-offline-detach';
 
 export function requestOfflineDetachWizard(): void {
   window.dispatchEvent(new Event(offlineDetachEvent));

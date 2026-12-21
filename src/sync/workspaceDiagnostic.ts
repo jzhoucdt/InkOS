@@ -32,7 +32,7 @@ export function emitWorkspaceDiagnostic(workspaceId: string | null, stage: Diagn
     if (db !== inkDb) return;
     const errorKind = error instanceof SyncHttpError ? `http_${error.status}`
       : error instanceof Error && error.name === 'AbortError' ? 'aborted' : stage === 'failed' ? 'sync_error' : '';
-    window.dispatchEvent(new CustomEvent('inkos:sync-diagnostic', { detail: {
+    window.dispatchEvent(new CustomEvent('folven-canvas:sync-diagnostic', { detail: {
       workspaceKey, stage, timestamp, pending, confirmed, documents: documents.length,
       pageFrames, strokes, sources: hashes.length, availableSources, errorKind,
     } }));

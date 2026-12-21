@@ -3,12 +3,14 @@
 import time
 import os
 
+from ..env import get_env
+
 
 def public_anon_share_allowed() -> bool:
-    """ALLOW_PUBLIC_ANON_SHARE takes precedence over INKOS_ALLOW_PUBLIC_ANON_SHARE; unset defaults true."""
+    """ALLOW_PUBLIC_ANON_SHARE takes precedence over FOLVEN_/INKOS_ALLOW_PUBLIC_ANON_SHARE; unset defaults true."""
     raw = os.getenv("ALLOW_PUBLIC_ANON_SHARE")
     if raw is None:
-        raw = os.getenv("INKOS_ALLOW_PUBLIC_ANON_SHARE")
+        raw = get_env("ALLOW_PUBLIC_ANON_SHARE")
     return raw is None or raw.strip().lower() not in {"0", "false", "no", "off"}
 
 

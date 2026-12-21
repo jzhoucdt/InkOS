@@ -12,7 +12,7 @@ From the repository root, copy `.env.example` to `.env`, adjust the public port 
 docker compose up --build -d
 ```
 
-Open `http://localhost:8000` (or the configured `PORT`) to use the built Web app. The named `inkos-data` volume stores the database, blobs, and generated integration secret across container restarts. `INKOS_REQUIRE_AUTH` defaults to `true`. On a new instance, the first account can always be created to initialize the server. Set `INKOS_SIGNUP_MODE=closed` after setup to disable further public registration.
+Open `http://localhost:8000` (or the configured `PORT`) to use the built Web app. The named `inkos-data` volume stores the database, blobs, and generated integration secret across container restarts. `FOLVEN_REQUIRE_AUTH` (legacy `INKOS_REQUIRE_AUTH`) defaults to `true`. On a new instance, the first account can always be created to initialize the server. Set `FOLVEN_SIGNUP_MODE=closed` after setup to disable further public registration.
 
 Create a user MCP access token in **Settings → MCP Access Tokens**. Tokens can also be issued through `POST /api/mcp/tokens` by an authenticated account. Keep the token private.
 
@@ -54,8 +54,8 @@ python -m pip install -r mcp/requirements.txt
       "args": ["-m", "mcp.ink_mcp_server"],
       "cwd": "/path/to/folven-canvas",
       "env": {
-        "INKOS_MCP_DB_PATH": "/path/to/sync.db",
-        "INKOS_MCP_TOKEN": "YOUR_USER_ISSUED_MCP_TOKEN"
+        "FOLVEN_MCP_DB_PATH": "/path/to/sync.db",
+        "FOLVEN_MCP_TOKEN": "YOUR_USER_ISSUED_MCP_TOKEN"
       }
     }
   }

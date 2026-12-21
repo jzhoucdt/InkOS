@@ -2,6 +2,12 @@ import type { CanvasTargetId, InkDocument, InkSelection, SpatialLink } from '../
 import { decodeRoomOperation, serializeRoomOperation } from './collabStrokeCodec';
 import { withRequestTimeout } from './requestTimeout';
 import { normalizeSyncUrl, type RemoteOperation, type SyncConfig, type SyncEntityVersionMeta, type SyncOperation } from './syncClient';
+import {
+  FOLVEN_SHARE_SESSION_HEADER,
+  LEGACY_SHARE_SESSION_HEADER,
+  readErrorCodeHeader,
+  setDualShareSessionHeader,
+} from './headers';
 
 export const SHARE_BOOTSTRAP_TIMEOUT_MS = 60_000;
 
@@ -158,7 +164,7 @@ async function request<T>(config: OwnerAuth, path: string, init: RequestInit = {
     if (!response.ok) {
       const value = response.headers.get('Retry-After');
       const seconds = value && (/^\d+$/.test(value) ? Number(value) : Math.ceil((Date.parse(value) - Date.now()) / 1000));
-      let code = response.headers.get('X-InkOS-Error-Code') || undefined;
+      let code = readErrorCodeHeader(response.headers) || undefined;
       let detail: string | undefined;
       let actionUrl: string | undefined;
       let actionLabel: string | undefined;
@@ -234,14 +240,18 @@ export function unlockShare(serverUrl: string, token: string, password: string, 
 
 export function fetchShareBootstrap(serverUrl: string, token: string, sessionToken?: string, signal?: AbortSignal) {
   return request<ShareBootstrap>({ serverUrl }, `${sharePath(token)}/bootstrap`, {
-    credentials: 'omit', signal, headers: sessionToken ? { 'X-InkOS-Share-Session': sessionToken } : undefined,
+    credentials: 'omit',
+    signal,
+    headers: sessionToken
+      ? { [FOLVEN_SHARE_SESSION_HEADER]: sessionToken, [LEGACY_SHARE_SESSION_HEADER]: sessionToken }
+      : undefined,
   }, undefined, SHARE_BOOTSTRAP_TIMEOUT_MS);
 }
 
 export function fetchShareSkeleton(serverUrl: string, token: string, sessionToken?: string, signal?: AbortSignal,
   onProgress?: (progress: ShareSkeletonProgress) => void) {
   const headers = new Headers();
-  if (sessionToken) headers.set('X-InkOS-Share-Session', sessionToken);
+  if (sessionToken) setDualShareSessionHeader(headers, sessionToken);
   return withRequestTimeout(signal, async (requestSignal) => {
     const response = await fetch(`${normalizeSyncUrl(serverUrl)}${sharePath(token)}/skeleton`, {
       headers, signal: requestSignal, credentials: 'omit', cache: 'no-store', redirect: 'error', referrerPolicy: 'no-referrer',

@@ -7,6 +7,8 @@ from urllib.parse import quote
 
 import httpx
 
+from ...env import get_env, get_env_float
+
 from ..base import (
     ASRRequest, ComputeResult, ComputeTaskType, OCRRequest, ProviderBusyError, ProviderUnavailableError,
 )
@@ -16,15 +18,15 @@ class CloudAPIProvider:
     name = "cloud-api"
 
     def __init__(self, *, transport: httpx.AsyncBaseTransport | None = None):
-        self._key = os.getenv("INKOS_CLOUD_API_KEY", "").strip() or os.getenv("DASHSCOPE_API_KEY", "").strip()
-        self._asr_model = os.getenv("INKOS_CLOUD_ASR_MODEL", "paraformer-v2")
-        self._ocr_model = os.getenv("INKOS_CLOUD_OCR_MODEL", "qwen-vl-ocr")
-        base = os.getenv("INKOS_CLOUD_API_BASE_URL", "https://dashscope.aliyuncs.com").strip().rstrip("/")
+        self._key = (get_env("CLOUD_API_KEY", "") or "").strip() or os.getenv("DASHSCOPE_API_KEY", "").strip()
+        self._asr_model = get_env("CLOUD_ASR_MODEL", "paraformer-v2") or "paraformer-v2"
+        self._ocr_model = get_env("CLOUD_OCR_MODEL", "qwen-vl-ocr") or "qwen-vl-ocr"
+        base = (get_env("CLOUD_API_BASE_URL", "https://dashscope.aliyuncs.com") or "https://dashscope.aliyuncs.com").strip().rstrip("/")
         # A gateway can mount the two DashScope APIs under a common prefix.
         root = base.removesuffix("/compatible-mode/v1").removesuffix("/api/v1")
         self._ocr_url = f"{root}/compatible-mode/v1/chat/completions"
         self._asr_base = f"{root}/api/v1"
-        self._timeout = float(os.getenv("INKOS_CLOUD_TIMEOUT_S", "120"))
+        self._timeout = get_env_float("CLOUD_TIMEOUT_S", 120.0)
         if not math.isfinite(self._timeout) or self._timeout <= 0:
             raise ValueError("INKOS_CLOUD_TIMEOUT_S must be a positive number")
         self._transport = transport

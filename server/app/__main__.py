@@ -12,7 +12,7 @@ from .db import Database
 
 
 def main():
-    parser = argparse.ArgumentParser(description="InkOS self-hosted server")
+    parser = argparse.ArgumentParser(description="Folven Canvas self-hosted server")
     subparsers = parser.add_subparsers(dest="command")
     reset = subparsers.add_parser("reset-password", help="reset a local account password")
     reset.add_argument("username")
@@ -39,7 +39,7 @@ def main():
         "server.app.main:app",
         host=os.getenv("HOST", "127.0.0.1"),
         port=positive_int_env("PORT", 8000),
-        workers=positive_int_env("INKOS_UVICORN_WORKERS", DEFAULT_UVICORN_WORKERS),
+        workers=positive_int_env("FOLVEN_UVICORN_WORKERS", DEFAULT_UVICORN_WORKERS),
     )
 
 

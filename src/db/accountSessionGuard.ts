@@ -2,6 +2,7 @@ import { inkDb, personalInkDb, type AccountOwned, type CachedDocument, type InkO
 import { workspaceContentScope, workspaceContainsTarget } from './workspaceContent';
 import { clearActiveSuiteProfile } from '../sync/ssoClient';
 import { abortAuthenticatedSyncRequests, isObservedSyncRequest, isSameTrustedOrigin } from '../sync/syncClient';
+import { readErrorCodeHeader } from '../sync/headers';
 import { cancelBlobUploadsForDocuments } from '../sync/smartBlobUpload';
 import { allDocumentBlobHashes } from '../sync/workspaceBlobReferences';
 import { useInkStore } from '../store/useInkStore';
@@ -535,7 +536,7 @@ export function installAccountSessionGuard(): () => void {
         authorization !== `Bearer ${session.authToken.trim()}` || !isSameTrustedOrigin(requestUrl, trusted) ||
         !isSameTrustedOrigin(response.url || requestUrl, trusted)) return response;
     const body = response.status === 403 ? await response.clone().json().catch(() => undefined) : undefined;
-    revokeAccountSession({ status: response.status, code: body?.code ?? response.headers.get('X-InkOS-Error-Code'),
+    revokeAccountSession({ status: response.status, code: body?.code ?? readErrorCodeHeader(response.headers),
       detail: body?.detail ?? body?.message }, session);
     return response;
   };

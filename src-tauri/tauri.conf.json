@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "InkOS",
+  "productName": "Folven Canvas",
   "version": "0.9.0",
   "identifier": "org.inkos.app",
   "build": {
@@ -17,7 +17,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "InkOS",
+        "title": "Folven Canvas",
         "width": 1440,
         "height": 900,
         "dragDropEnabled": false,

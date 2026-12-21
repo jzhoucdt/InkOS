@@ -18,6 +18,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 from server.app.services.acl_service import PermissionDeniedError, UserIdentity
+from .env import get_env, get_env_bool
 from .ink_mcp_server import READ_ONLY_TOOLS, TOOLS, RpcError, dispatch
 from .ink_store import request_actor, request_hub
 from .tools.common import reference_identity
@@ -56,8 +57,8 @@ class _BearerTokenMiddleware:
             scheme, _, credential = authorization[0].partition(" ")
             if scheme.lower() == "bearer" and credential:
                 headers = Headers(scope=scope)
-                trust_actor = os.getenv("INKOS_MCP_TRUST_ACTOR_HEADER", "").strip().lower() in {"1", "true", "yes", "on"}
-                service_token = os.getenv("INKOS_MCP_TOKEN", "").strip()
+                trust_actor = get_env_bool("MCP_TRUST_ACTOR_HEADER", False)
+                service_token = (get_env("MCP_TOKEN", "") or "").strip()
                 service_auth = bool(trust_actor and service_token and hmac.compare_digest(credential, service_token))
                 try:
                     if self.token_verifier is None:
@@ -68,16 +69,22 @@ class _BearerTokenMiddleware:
                     actor = None
                 if actor is None and service_auth:
                     actor = UserIdentity(
-                        os.environ.get("INKOS_MCP_OWNER", "local"), scope="read,write", via="mcp",
+                        get_env("MCP_OWNER", "local") or "local", scope="read,write", via="mcp",
                         token_hash=f"service:{sha256(credential.encode()).hexdigest()}",
                         delegated_from="__service__",
                     )
                 if actor is not None:
-                    delegated = headers.get("x-inkos-actor")
+                    delegated = headers.get("x-folven-actor")
+                    if delegated is None:
+                        delegated = headers.get("x-inkos-actor")
                     if delegated is not None and service_auth and actor.workspace_id is None:
                         actor_id = delegated.strip()
-                        role = headers.get("x-inkos-actor-role", "user").strip().lower()
-                        scopes = headers.get("x-inkos-scopes", "read")
+                        role = (
+                            headers.get("x-folven-actor-role")
+                            or headers.get("x-inkos-actor-role")
+                            or "user"
+                        ).strip().lower()
+                        scopes = headers.get("x-folven-scopes") or headers.get("x-inkos-scopes") or "read"
                         if (not actor_id or len(actor_id) > 256 or not re.fullmatch(r"[A-Za-z0-9:._@-]+", actor_id)
                                 or role not in {"owner", "admin", "user", "member"}):
                             await JSONResponse({"error": "Invalid actor delegation"}, status_code=400)(scope, receive, send)

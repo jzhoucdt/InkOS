@@ -128,7 +128,7 @@ impl DownloadProgress {
             100
         };
         let _ = app.emit(
-            "inkos://updater-progress",
+            "folven-canvas://updater-progress",
             UpdateProgress {
                 phase,
                 downloaded: self.downloaded,
@@ -205,7 +205,7 @@ fn trusted_release_url(raw: &str) -> Result<Url, String> {
         _ => false,
     };
     if !trusted {
-        return Err("更新源必须来自 InkOS 官方发布源".to_owned());
+        return Err("更新源必须来自 Folven Canvas 官方发布源".to_owned());
     }
     if let Ok(address) = host.parse::<std::net::IpAddr>() {
         if address.is_loopback() || address.is_unspecified() || address.is_multicast() {

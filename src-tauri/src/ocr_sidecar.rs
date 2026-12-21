@@ -153,7 +153,8 @@ fn worker_command(app: &AppHandle) -> Result<Command, String> {
             .map(|dir| dir.join("ocr_worker.py"))
             .find(|path| path.is_file())
             .ok_or_else(|| "Local OCR worker is unavailable".to_owned())?;
-        let python = env::var_os("INKOS_OCR_PYTHON")
+        let python = env::var_os("FOLVEN_OCR_PYTHON")
+            .or_else(|| env::var_os("INKOS_OCR_PYTHON"))
             .filter(|value| Path::new(value).is_absolute())
             .map(PathBuf::from)
             .unwrap_or_else(|| {
@@ -167,13 +168,14 @@ fn worker_command(app: &AppHandle) -> Result<Command, String> {
         python_command.arg("-u").arg(script);
         python_command
     };
-    if env::var_os("INKOS_OCR_MODEL_DIR").is_none() {
+    if env::var_os("FOLVEN_OCR_MODEL_DIR").is_none() && env::var_os("INKOS_OCR_MODEL_DIR").is_none() {
         if let Some(models) = directories
             .iter()
             .flatten()
             .map(|dir| dir.join("models"))
             .find(|path| path.is_dir())
         {
+            command.env("FOLVEN_OCR_MODEL_DIR", &models);
             command.env("INKOS_OCR_MODEL_DIR", models);
         }
     }

@@ -69,6 +69,20 @@ from .blob_transfer import (
 from .compute.queue import ComputeJobQueue, build_compute_queue_from_env
 from .compute.router import register_compute_routes
 from .db import SHARE_ANNOTATIONS, OperationConflictError, SNAPSHOT_COLLECTION, Database, SeatLimitError, SnapshotConflict
+from .env import get_env, get_env_bool, get_env_float, get_env_int
+from .headers import (
+    CORS_ALLOW_DUAL_HEADERS,
+    CORS_EXPOSE_DUAL_HEADERS,
+    FOLVEN_CONVERTER_HEADER,
+    FOLVEN_OCR_SECRET_HEADER,
+    FOLVEN_SHARE_TOKEN_HEADER,
+    LEGACY_CONVERTER_HEADER,
+    LEGACY_OCR_SECRET_HEADER,
+    LEGACY_SHARE_TOKEN_HEADER,
+    dual_response_headers,
+    get_dual_header,
+    has_dual_header,
+)
 from .p2p_signaling import P2PSignalingHub, register_p2p_routes
 from .share_rooms import SHARE_SESSION_HEADER, SHARE_TOKEN_HEADER, ShareRoomHub, register_share_routes
 from .snapshot_json import CHUNK_SIZE, SnapshotPayload, copy_span, json_members
@@ -81,9 +95,10 @@ Sha256 = Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
 
 
 def _configured_blob_cap() -> int:
-    if not any(os.getenv(name) for name in (
-        "MAX_UPLOAD_BYTES", "INKOS_MAX_FILE_BYTES", "INKOS_DEFAULT_MAX_FILE_BYTES",
-    )):
+    if not any(
+        get_env(name) if name.startswith("FOLVEN_") else os.getenv(name)
+        for name in ("MAX_UPLOAD_BYTES", "FOLVEN_MAX_FILE_BYTES", "FOLVEN_DEFAULT_MAX_FILE_BYTES")
+    ):
         return MAX_BLOB_BYTES
     return configured_max_upload_bytes()
 
@@ -378,7 +393,7 @@ def create_app(
         db.snapshot_store = SnapshotStore(snapshot_dir)
     temporary_blobs = False
     if blob_dir is None:
-        configured_blob_dir = os.environ.get("INKOS_BLOB_DIR")
+        configured_blob_dir = get_env("BLOB_DIR")
         if configured_blob_dir:
             blob_dir = Path(configured_blob_dir)
         elif db.postgres:
@@ -404,28 +419,31 @@ def create_app(
                                ttl_seconds=access_cache_ttl_seconds)
     uploads = GuardedUploads(db, access_guard, upload_store, blob_dir)
     ocr_limiter = SlidingWindowRateLimiter(clock=ocr_clock)
-    ocr_owner_exempt = os.getenv("INKOS_OCR_OWNER_EXEMPT", "true").lower() in {"1", "true", "yes"}
+    ocr_owner_exempt = get_env_bool("OCR_OWNER_EXEMPT", True, truthy=("1", "true", "yes"))
     collect = partial(
         run_media_gc, db, blobs,
-        grace_hours=float(os.getenv("INKOS_MEDIA_GC_GRACE_HOURS", "24")),
-        trash_retention_days=int(os.getenv("INKOS_TRASH_RETENTION_DAYS", "30")),
+        grace_hours=get_env_float("MEDIA_GC_GRACE_HOURS", 24.0),
+        trash_retention_days=get_env_int("TRASH_RETENTION_DAYS", 30),
     )
     ocr_lock = asyncio.Lock()
     compute_queue = compute_queue or build_compute_queue_from_env()
     pptx_lock = asyncio.Lock()
     pending_operations: dict[str, int] = {}
     if require_auth is None:
-        require_auth = os.environ.get("INKOS_REQUIRE_AUTH", "").lower() in {"1", "true", "yes"}
+        require_auth = get_env_bool("REQUIRE_AUTH", False, truthy=("1", "true", "yes"))
     if os.getenv("HOST", "127.0.0.1").strip().lower() not in {"127.0.0.1", "localhost", "::1"} and not require_auth:
-        logger.warning("Security warning: server is listening beyond localhost while INKOS_REQUIRE_AUTH is disabled")
+        logger.warning("Security warning: server is listening beyond localhost while FOLVEN_REQUIRE_AUTH is disabled")
     if ocr_secret is None:
-        ocr_secret = os.environ.get("INKOS_OCR_SECRET", "").strip()
+        ocr_secret = (get_env("OCR_SECRET", "") or "").strip()
     allowed_origins = [
         origin.strip()
-        for origin in os.environ.get(
-            "INKOS_ALLOWED_ORIGINS",
-            "http://tauri.localhost,https://tauri.localhost,tauri://localhost,"
-            "http://localhost:5173,http://127.0.0.1:5173",
+        for origin in (
+            get_env(
+                "ALLOWED_ORIGINS",
+                "http://tauri.localhost,https://tauri.localhost,tauri://localhost,"
+                "http://localhost:5173,http://127.0.0.1:5173",
+            )
+            or ""
         ).split(",")
         if origin.strip()
     ]
@@ -457,7 +475,7 @@ def create_app(
             blob_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
             db.initialize()
             share_service.event_loop = asyncio.get_running_loop()
-            if os.environ.get("INKOS_OCR_PREWARM", "").lower() in {"1", "true", "yes"}:
+            if get_env_bool("OCR_PREWARM", False, truthy=("1", "true", "yes")):
                 try:
                     await run_in_threadpool(ocr_worker.load_engine, ocr_worker.PRIMARY_FORMULA_ENGINE)
                 except Exception as exc:
@@ -484,7 +502,7 @@ def create_app(
             if temporary_blobs and blob_dir.exists():
                 rmtree(blob_dir)
 
-    app = FastAPI(title="InkOS Sync", lifespan=lifespan)
+    app = FastAPI(title="Folven Canvas Sync", lifespan=lifespan)
     app.state.db = db
     app.state.acl_service = acl
     app.state.sync_service = sync
@@ -495,7 +513,7 @@ def create_app(
 
     def check_auth_rate_limit(request: Request) -> None:
         try:
-            limit = max(1, int(os.getenv("INKOS_AUTH_RATE_LIMIT", "20")))
+            limit = max(1, get_env_int("AUTH_RATE_LIMIT", 20))
         except ValueError:
             limit = 20
         client_ip = request.client.host if request.client else "unknown"
@@ -548,12 +566,12 @@ def create_app(
         allow_origin_regex=r"https?://(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?",
         allow_methods=["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
         allow_headers=[
-            "Authorization", "Content-Type", "Range", "X-InkOS-OCR-Secret", "X-Filename",
-            SHARE_TOKEN_HEADER, SHARE_SESSION_HEADER, "X-Client-Request-Id", "Content-Encoding",
+            "Authorization", "Content-Type", "Range", "X-Filename",
+            *CORS_ALLOW_DUAL_HEADERS, "X-Client-Request-Id", "Content-Encoding",
             "X-Requested-With",
         ],
         expose_headers=[
-            "X-InkOS-Converter", "X-InkOS-Error-Code", "Content-Disposition", "Accept-Ranges", "Content-Range", "ETag", "Retry-After",
+            *CORS_EXPOSE_DUAL_HEADERS, "Content-Disposition", "Accept-Ranges", "Content-Range", "ETag", "Retry-After",
         ],
     )
 
@@ -583,7 +601,7 @@ def create_app(
             account = resolve_session(request.cookies[sso_cookie_name])
             if account:
                 return account
-        if authorization is None and SHARE_TOKEN_HEADER in request.headers:
+        if authorization is None and has_dual_header(request.headers, FOLVEN_SHARE_TOKEN_HEADER, LEGACY_SHARE_TOKEN_HEADER):
             authorization = ""
         return resolve_owner(authorization)
 
@@ -715,7 +733,7 @@ def create_app(
         try:
             account = resolve_request_owner(request)
         except HTTPException:
-            if SHARE_TOKEN_HEADER not in request.headers:
+            if not has_dual_header(request.headers, FOLVEN_SHARE_TOKEN_HEADER, LEGACY_SHARE_TOKEN_HEADER):
                 raise
             return authorize_share()["owner"]
         request.state.share_authenticated = False
@@ -727,16 +745,18 @@ def create_app(
     app.state.resolve_ocr_owner = resolve_ocr_owner
 
     def require_ocr_secret(
-        x_inkos_ocr_secret: Annotated[str | None, Header(alias="X-InkOS-OCR-Secret")] = None,
+        x_folven_ocr_secret: Annotated[str | None, Header(alias=FOLVEN_OCR_SECRET_HEADER)] = None,
+        x_inkos_ocr_secret: Annotated[str | None, Header(alias=LEGACY_OCR_SECRET_HEADER)] = None,
     ) -> None:
+        supplied = x_folven_ocr_secret if x_folven_ocr_secret is not None else x_inkos_ocr_secret
         if ocr_secret and not hmac.compare_digest(
-            (x_inkos_ocr_secret or "").encode("utf-8"), ocr_secret.encode("utf-8"),
+            (supplied or "").encode("utf-8"), ocr_secret.encode("utf-8"),
         ):
             raise HTTPException(403, "Invalid OCR secret")
 
     async def authorize_ocr(request: Request, *, recognize=True, require_secret=False, allow_internal=False) -> str:
-        supplied = request.headers.get("X-InkOS-OCR-Secret")
-        has_share = SHARE_TOKEN_HEADER in request.headers
+        supplied = get_dual_header(request.headers, FOLVEN_OCR_SECRET_HEADER, LEGACY_OCR_SECRET_HEADER)
+        has_share = has_dual_header(request.headers, FOLVEN_SHARE_TOKEN_HEADER, LEGACY_SHARE_TOKEN_HEADER)
         if require_secret and not has_share:
             require_ocr_secret(supplied)
         if (allow_internal and ocr_secret and not has_share
@@ -812,14 +832,14 @@ def create_app(
     @app.get("/api/health")
     def health():
         result = {"status": "ok", "server_version": SERVER_VERSION, "api_version": API_VERSION}
-        canonical_origin = os.getenv("INKOS_CANONICAL_ORIGIN", "").strip()
+        canonical_origin = (get_env("CANONICAL_ORIGIN", "") or "").strip()
         if canonical_origin:
             result["canonical_origin"] = canonical_origin
         return result
 
     @app.get("/api/auth/config")
     def auth_config():
-        signup_mode = os.getenv("INKOS_SIGNUP_MODE", "open").strip().lower()
+        signup_mode = (get_env("SIGNUP_MODE", "open") or "open").strip().lower()
         if signup_mode not in {"open", "closed"}:
             signup_mode = "open"
         result = {
@@ -828,7 +848,7 @@ def create_app(
             "oidc_enabled": bool(os.getenv("OIDC_ISSUER", "").strip() and os.getenv("OIDC_CLIENT_ID", "").strip()),
             "server_version": SERVER_VERSION, "api_version": API_VERSION,
         }
-        canonical_origin = os.getenv("INKOS_CANONICAL_ORIGIN", "").strip()
+        canonical_origin = (get_env("CANONICAL_ORIGIN", "") or "").strip()
         if canonical_origin:
             result["canonical_origin"] = canonical_origin
         return result
@@ -905,7 +925,7 @@ def create_app(
         check_auth_rate_limit(request)
         if len(credentials.password) < 8:
             raise HTTPException(422, "Password must be at least 8 characters")
-        if os.getenv("INKOS_SIGNUP_MODE", "open").strip().lower() == "closed" and db.count_accounts() > 0:
+        if (get_env("SIGNUP_MODE", "open") or "open").strip().lower() == "closed" and db.count_accounts() > 0:
             return JSONResponse({"code": "SIGNUP_DISABLED", "detail": "Registration is closed"}, status_code=403)
         username = credentials.username.strip().casefold()
         if not username:
@@ -996,7 +1016,10 @@ def create_app(
         return Response(
             content=pdf,
             media_type="application/pdf",
-            headers={"X-InkOS-Converter": backend, "Content-Disposition": upload.content_disposition},
+            headers={
+                **dual_response_headers(FOLVEN_CONVERTER_HEADER, LEGACY_CONVERTER_HEADER, backend),
+                "Content-Disposition": upload.content_disposition,
+            },
         )
 
     @app.post("/api/convert/pptx", dependencies=[Depends(require_ocr_secret)])
@@ -1013,7 +1036,8 @@ def create_app(
             headers = {"Content-Type": upload.content_type, "X-Filename": upload.filename}
             upstream_secret = pptx_converter.upstream_secret()
             if upstream_secret:
-                headers["X-InkOS-OCR-Secret"] = upstream_secret
+                headers[FOLVEN_OCR_SECRET_HEADER] = upstream_secret
+                headers[LEGACY_OCR_SECRET_HEADER] = upstream_secret
             try:
                 async with httpx.AsyncClient(timeout=timeout_s, trust_env=False, transport=pptx_transport) as client:
                     response = await asyncio.wait_for(
@@ -1027,7 +1051,9 @@ def create_app(
             else:
                 if response.status_code == 200 and response.content.startswith(pptx_converter.PDF_MAGIC):
                     return presentation_pdf(
-                        response.content, upload, response.headers.get("X-InkOS-Converter") or "upstream",
+                        response.content,
+                        upload,
+                        get_dual_header(response.headers, FOLVEN_CONVERTER_HEADER, LEGACY_CONVERTER_HEADER) or "upstream",
                     )
                 if response.status_code in (413, 422):
                     try:
@@ -1100,7 +1126,7 @@ def create_app(
 
     async def resolve_blob_owner(sha256: Sha256, request: Request) -> str:
         def find_owner():
-            token = request.headers.get(SHARE_TOKEN_HEADER)
+            token = get_dual_header(request.headers, FOLVEN_SHARE_TOKEN_HEADER, LEGACY_SHARE_TOKEN_HEADER)
             try:
                 account = resolve_request_owner(request)
             except HTTPException:
@@ -1664,7 +1690,7 @@ def create_app(
         app, db, owner, resolve_ws_owner=resolve_share_ws_owner, blob_response=blobs.response, operation_model=Operation,
         hub=hub, sync_service=sync,
     )
-    static_dir_value = os.environ.get("INKOS_STATIC_DIR", "").strip()
+    static_dir_value = (get_env("STATIC_DIR", "") or "").strip()
     if static_dir_value:
         static_root = Path(static_dir_value).resolve()
         static_index = static_root / "index.html"

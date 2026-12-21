@@ -224,7 +224,7 @@ export async function installDesktopUpdate(
 ): Promise<'restarting' | 'installer-started' | 'up-to-date'> {
   const endpoint = resolveOverride(options?.customEndpoint);
   const { listen } = await import('@tauri-apps/api/event');
-  const unlisten = await listen<UpdateInstallProgress>('inkos://updater-progress', ({ payload }) => options?.onProgress?.(payload));
+  const unlisten = await listen<UpdateInstallProgress>('folven-canvas://updater-progress', ({ payload }) => options?.onProgress?.(payload));
   try {
     const result = await invoke<'up-to-date' | 'restarting' | null>('install_update', { endpoint, version: _update.version });
     return result ?? 'restarting';
@@ -280,7 +280,7 @@ export async function fetchRemoteServerVersion(serverUrl: string): Promise<{ ser
 async function withUpdaterProgress<T>(options: { customEndpoint?: string; onProgress?: (progress: UpdateInstallProgress) => void }, action: (endpoint?: string) => Promise<T>): Promise<T> {
   const endpoint = resolveOverride(options.customEndpoint);
   const { listen } = await import('@tauri-apps/api/event');
-  const unlisten = await listen<UpdateInstallProgress>('inkos://updater-progress', ({ payload }) => options.onProgress?.(payload));
+  const unlisten = await listen<UpdateInstallProgress>('folven-canvas://updater-progress', ({ payload }) => options.onProgress?.(payload));
   try {
     return await action(endpoint);
   } finally {

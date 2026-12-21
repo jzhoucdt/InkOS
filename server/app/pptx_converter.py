@@ -19,6 +19,8 @@ from typing import Literal
 import unicodedata
 from urllib.parse import urlsplit, urlunsplit
 
+from .env import get_env, get_env_bool
+
 
 PPTX_MIME = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
 PPT_MIME = "application/vnd.ms-powerpoint"
@@ -70,7 +72,7 @@ class LocalEngine:
 
 def max_upload_bytes() -> int:
     try:
-        limit = int(os.environ.get("INKOS_PPTX_MAX_BYTES", str(_DEFAULT_MAX_BYTES)))
+        limit = int(get_env("PPTX_MAX_BYTES", str(_DEFAULT_MAX_BYTES)) or str(_DEFAULT_MAX_BYTES))
     except ValueError:
         return _DEFAULT_MAX_BYTES
     return limit if limit > 0 else _DEFAULT_MAX_BYTES
@@ -78,7 +80,7 @@ def max_upload_bytes() -> int:
 
 def conversion_timeout() -> float:
     try:
-        timeout = float(os.environ.get("INKOS_PPTX_TIMEOUT", str(_DEFAULT_TIMEOUT)))
+        timeout = float(get_env("PPTX_TIMEOUT", str(_DEFAULT_TIMEOUT)) or str(_DEFAULT_TIMEOUT))
     except ValueError:
         return _DEFAULT_TIMEOUT
     if math.isnan(timeout):
@@ -87,11 +89,11 @@ def conversion_timeout() -> float:
 
 
 def upstream_url() -> str | None:
-    url = os.environ.get("INKOS_PPTX_CONVERTER_URL", "").strip()
-    if not url and os.environ.get("INKOS_PPTX_USE_OCR_HOST", "").strip().lower() in {"1", "true", "yes"}:
+    url = (get_env("PPTX_CONVERTER_URL", "") or "").strip()
+    if not url and get_env_bool("PPTX_USE_OCR_HOST", False, truthy=("1", "true", "yes")):
         url = (
-            os.environ.get("INKOS_OCR_UPSTREAM_URL", "").strip()
-            or os.environ.get("INKOS_UPSTREAM_OCR_URL", "").strip()
+            (get_env("OCR_UPSTREAM_URL", "") or "").strip()
+            or (get_env("UPSTREAM_OCR_URL", "") or "").strip()
         )
     if not url:
         return None
@@ -107,9 +109,9 @@ def upstream_url() -> str | None:
 
 def upstream_secret() -> str:
     return (
-        os.environ.get("INKOS_PPTX_CONVERTER_SECRET", "").strip()
-        or os.environ.get("INKOS_OCR_SECRET", "").strip()
-        or os.environ.get("INKOS_UPSTREAM_OCR_SECRET", "").strip()
+        (get_env("PPTX_CONVERTER_SECRET", "") or "").strip()
+        or (get_env("OCR_SECRET", "") or "").strip()
+        or (get_env("UPSTREAM_OCR_SECRET", "") or "").strip()
     )
 
 
@@ -240,7 +242,7 @@ def _libreoffice_path() -> str | None:
 def detect_local_engine() -> LocalEngine | None:
     windows = sys.platform == "win32"
     default = "powerpoint,libreoffice,wps" if windows else "libreoffice"
-    engine_names = os.environ.get("INKOS_PPTX_LOCAL_ENGINES", default)
+    engine_names = get_env("PPTX_LOCAL_ENGINES", default) or default
     for name in (entry.strip().lower() for entry in engine_names.split(",")):
         if name == "powerpoint" and windows and _windows_registered("PowerPoint.Application"):
             return LocalEngine("powerpoint", "powershell.exe")

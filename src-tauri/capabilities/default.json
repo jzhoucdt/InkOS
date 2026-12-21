@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Core permissions for the InkOS main window and dock popouts",
+  "description": "Core permissions for the Folven Canvas main window and dock popouts",
   "windows": ["main", "popout-*"],
   "permissions": [
     "core:default",

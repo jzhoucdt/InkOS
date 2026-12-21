@@ -14,6 +14,7 @@ from server.app.services.acl_service import PermissionDeniedError, TreeAclServic
 from server.app.services.mcp_tokens import verify_mcp_token
 from server.app.services.sync_service import resolve_target
 from server.app.services.spatial_index import normalize_bbox
+from ..env import get_env
 from ..ink_store import as_bbox, database, database_url, parse_target, request_actor
 
 Id = Annotated[str, Field(min_length=1, max_length=512)]
@@ -90,7 +91,7 @@ def reference_identity(credential):
     url = database_url()
     db = Database(url)
     if db.postgres:
-        raw_timeout = os.environ.get("INKOS_MCP_STATEMENT_TIMEOUT_MS", "30000")
+        raw_timeout = get_env("MCP_STATEMENT_TIMEOUT_MS", "30000") or "30000"
         try:
             timeout = int(raw_timeout)
         except (TypeError, ValueError):
@@ -112,7 +113,7 @@ def reference_identity(credential):
 
 @contextmanager
 def session(*, write=False):
-    actor = request_actor.get() or reference_identity(os.getenv("INKOS_MCP_TOKEN"))
+    actor = request_actor.get() or reference_identity(get_env("MCP_TOKEN"))
     if not actor.token_hash or actor.via != "mcp":
         raise PermissionDeniedError("An MCP reference token is required")
     key = request_actor.set(actor)

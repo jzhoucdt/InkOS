@@ -4,6 +4,8 @@ import asyncio
 from collections import deque
 from collections.abc import Awaitable, Callable
 import os
+
+from ..env import get_env, get_env_bool
 import time
 from uuid import uuid4
 
@@ -126,10 +128,10 @@ def build_compute_queue_from_env(
     *, local: ComputeProvider | None = None, cloud: ComputeProvider | None = None,
     write_back: WriteBack | None = None,
 ) -> ComputeJobQueue:
-    mode = os.getenv("INKOS_COMPUTE_PROVIDER", "auto").strip().lower()
-    overflow = os.getenv("INKOS_COMPUTE_OVERFLOW_TO_CLOUD", "true").strip().lower()
+    mode = (get_env("COMPUTE_PROVIDER", "auto") or "auto").strip().lower()
+    overflow = get_env_bool("COMPUTE_OVERFLOW_TO_CLOUD", True)
     router = ComputeRouter(
         local or LocalGPUProvider(), cloud or CloudAPIProvider(),
-        mode=mode, overflow_to_cloud=overflow in {"1", "true", "yes", "on"},
+        mode=mode, overflow_to_cloud=overflow,
     )
     return ComputeJobQueue(router, write_back=write_back)

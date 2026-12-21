@@ -2,9 +2,11 @@
 
 import os
 
+from .env import get_env
+
 
 # Keep these values available to health probes and desktop compatibility gates.
-SERVER_VERSION = os.environ.get("INKOS_SERVER_VERSION", "0.9.0").strip() or "0.9.0"
+SERVER_VERSION = (get_env("SERVER_VERSION", "0.9.0") or "0.9.0").strip() or "0.9.0"
 API_VERSION = "1"
 
 
@@ -16,7 +18,8 @@ DEFAULT_UVICORN_WORKERS = 1
 
 def positive_int_env(name: str, default: int) -> int:
     try:
-        value = int(os.environ.get(name, str(default)))
+        raw = get_env(name, str(default)) if name.startswith(("FOLVEN_", "INKOS_")) else os.environ.get(name, str(default))
+        value = int(raw if raw is not None else str(default))
         if value > 0:
             return value
     except ValueError:

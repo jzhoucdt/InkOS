@@ -229,7 +229,7 @@ describe('native updater bridge', () => {
 
     await expect(installDesktopUpdate(update, { customEndpoint: endpoint, onProgress })).resolves.toBe('restarting');
 
-    expect(listen).toHaveBeenCalledWith('inkos://updater-progress', expect.any(Function));
+    expect(listen).toHaveBeenCalledWith('folven-canvas://updater-progress', expect.any(Function));
     expect(invoke).toHaveBeenCalledExactlyOnceWith('install_update', { endpoint, version: update.version });
     expect(onProgress).toHaveBeenCalledExactlyOnceWith(progress);
     expect(unlisten).toHaveBeenCalledTimes(1);

@@ -2,6 +2,7 @@ import { sha256Bytes } from '../utils/folderDropImport';
 import { fetchShareBootstrap, fetchShareSkeleton, SHARE_BOOTSTRAP_TIMEOUT_MS, type ShareBootstrap, type ShareSkeleton } from './collabClient';
 import { getAbortReason, withRequestTimeout } from './requestTimeout';
 import { normalizeSyncUrl, type RemoteOperation } from './syncClient';
+import { setDualShareSessionHeader, setDualShareTokenHeader } from './headers';
 import { decodeStrokeFromWire } from './strokeCompactCodec';
 
 const SHARE_BUNDLE_CHUNK_BYTES = 64 * 1024;
@@ -101,8 +102,9 @@ async function* readBundleParts(serverUrl: string, token: string, sessionToken: 
   signal: AbortSignal | undefined): AsyncGenerator<BundlePart, ShareBundleResult> {
   try {
     const base = `${normalizeSyncUrl(serverUrl)}/api/share/${encodeURIComponent(token)}/bundle`;
-    const headers = new Headers({ 'X-InkOS-Share-Token': token });
-    if (sessionToken) headers.set('X-InkOS-Share-Session', sessionToken);
+    const headers = new Headers();
+    setDualShareTokenHeader(headers, token);
+    if (sessionToken) setDualShareSessionHeader(headers, sessionToken);
     const request = <T>(path: string, cache: RequestCache, read: (response: Response) => Promise<T>, encoding: string, timeoutMs: number) =>
       withRequestTimeout(signal, async (requestSignal) => {
         const response = await fetch(`${base}${path}?encoding=${encoding}`, {
@@ -243,8 +245,9 @@ function skeletonBootstrap(skeleton: ShareSkeleton): ShareBootstrap {
 async function readSkeletonChunk(serverUrl: string, token: string, sessionToken: string | undefined,
   hash: string, encoding: string, signal?: AbortSignal): Promise<Uint8Array> {
   return withRequestTimeout(signal, async (requestSignal) => {
-    const headers = new Headers({ 'X-InkOS-Share-Token': token });
-    if (sessionToken) headers.set('X-InkOS-Share-Session', sessionToken);
+    const headers = new Headers();
+    setDualShareTokenHeader(headers, token);
+    if (sessionToken) setDualShareSessionHeader(headers, sessionToken);
     const url = `${normalizeSyncUrl(serverUrl)}/api/share/${encodeURIComponent(token)}/bundle/chunk/${hash}?encoding=${encoding}`;
     const response = await fetch(url, { headers, signal: requestSignal, credentials: 'omit', redirect: 'error',
       referrerPolicy: 'no-referrer', cache: 'default' });

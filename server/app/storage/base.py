@@ -99,8 +99,10 @@ def validate_key(key: str) -> None:
 
 
 def storage_prefix() -> str:
-    default = "dev/inkos" if os.getenv("INKOS_ENV", "").lower() == "dev" else "inkos"
-    prefix = (os.getenv("INKOS_STORAGE_KEY_PREFIX") or default).strip("/")
+    from ..env import get_env
+
+    default = "dev/inkos" if (get_env("ENV", "") or "").lower() == "dev" else "inkos"
+    prefix = (get_env("STORAGE_KEY_PREFIX") or default).strip("/")
     validate_key(prefix)
     return prefix
 

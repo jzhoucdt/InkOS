@@ -8,6 +8,12 @@ import { stripSyncOperationLegacyPayload } from './legacySyncPayload';
 import { decodeStrokeFromWire, encodeStrokeForWire } from './strokeCompactCodec';
 import { getAbortReason, REQUEST_TIMEOUT_MS, UPLOAD_TIMEOUT_MESSAGE, withRequestTimeout } from './requestTimeout';
 import { emitCloudQuotaNotice, type CloudQuotaDetails } from './cloudQuotaNotice';
+import {
+  FOLVEN_ERROR_CODE_HEADER,
+  LEGACY_ERROR_CODE_HEADER,
+  getDualXhrHeader,
+  readErrorCodeHeader,
+} from './headers';
 
 export const SYNC_IDLE_TIMEOUT_MS = 45_000;
 /** 快照上传是整包 JSON（大文档可达数十 MB 原始体积），15s 默认超时必然误杀。 */
@@ -681,7 +687,7 @@ export function createSyncClient(config: SyncConfig, { notifyQuota = true, repor
     if (!response.ok) {
       const body: unknown = await response.json().catch(() => undefined);
       const error = responseError(response.status, body, headers.get('X-Client-Request-Id') ?? undefined, notifyQuota,
-        response.headers.get('X-InkOS-Error-Code') ?? undefined, response.headers.get('Retry-After'));
+        readErrorCodeHeader(response.headers) ?? undefined, response.headers.get('Retry-After'));
       if (headers.has('Authorization') && !response.redirected && isSameTrustedOrigin(response.url || base, base)) {
         reportAuthenticatedError(error);
       }
@@ -953,7 +959,7 @@ export function createSyncClient(config: SyncConfig, { notifyQuota = true, repor
             let body: unknown;
             try { body = JSON.parse(xhr.responseText); } catch { /* The response may have no JSON body. */ }
             const error = responseError(xhr.status, body, undefined, notifyQuota,
-              xhr.getResponseHeader('X-InkOS-Error-Code') ?? undefined, xhr.getResponseHeader('Retry-After'));
+              getDualXhrHeader(xhr, FOLVEN_ERROR_CODE_HEADER, LEGACY_ERROR_CODE_HEADER) ?? undefined, xhr.getResponseHeader('Retry-After'));
             if (token && xhr.responseURL === requestUrl) reportAuthenticatedError(error);
             throw error;
           }

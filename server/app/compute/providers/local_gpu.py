@@ -7,6 +7,7 @@ import os
 import httpx
 
 from ...config import positive_int_env
+from ...env import get_env, get_env_bool, get_env_float
 from ..base import (
     ASRRequest, ComputeResult, ComputeTaskType, OCRRequest, ProviderBusyError, ProviderUnavailableError,
 )
@@ -16,13 +17,13 @@ class LocalGPUProvider:
     name = "local-gpu"
 
     def __init__(self, *, transport: httpx.AsyncBaseTransport | None = None):
-        self._url = os.getenv("INKOS_LOCAL_GPU_URL", "").strip().rstrip("/")
-        self._key = os.getenv("INKOS_LOCAL_GPU_API_KEY", "").strip()
-        self._enabled = os.getenv("INKOS_LOCAL_GPU_ENABLED", "true").strip().lower() in {"1", "true", "yes", "on"}
-        self._timeout = float(os.getenv("INKOS_LOCAL_GPU_TIMEOUT_S", "60"))
+        self._url = (get_env("LOCAL_GPU_URL", "") or "").strip().rstrip("/")
+        self._key = (get_env("LOCAL_GPU_API_KEY", "") or "").strip()
+        self._enabled = get_env_bool("LOCAL_GPU_ENABLED", True)
+        self._timeout = get_env_float("LOCAL_GPU_TIMEOUT_S", 60.0)
         if not math.isfinite(self._timeout) or self._timeout <= 0:
             raise ValueError("INKOS_LOCAL_GPU_TIMEOUT_S must be a positive number")
-        self._slots = asyncio.Semaphore(positive_int_env("INKOS_LOCAL_GPU_MAX_CONCURRENCY", 1))
+        self._slots = asyncio.Semaphore(positive_int_env("FOLVEN_LOCAL_GPU_MAX_CONCURRENCY", 1))
         self._transport = transport
 
     def supports(self, task_type: ComputeTaskType) -> bool:

@@ -1,4 +1,5 @@
 import { normalizeSyncUrl } from './syncClient';
+import { readConverterHeader } from './headers';
 
 export type PptxConvertResult =
   | { ok: true; blob: Blob; converter?: string }
@@ -78,7 +79,7 @@ export async function convertPptxToPdf(file: File, config: PptxConvertConfig): P
     if (response.status === 200 && /^application\/pdf(?:\s*;|$)/i.test(response.headers.get('Content-Type') ?? '')) {
       const blob = await response.blob();
       reportProgress(100);
-      return { ok: true, blob, converter: response.headers.get('X-InkOS-Converter') ?? undefined };
+      return { ok: true, blob, converter: readConverterHeader(response.headers) ?? undefined };
     }
     if ([404, 405, 501].includes(response.status)) {
       return { ok: false, code: 'NOT_IMPLEMENTED', message: '当前服务端未启用 PPTX 转换引擎，请先将课件导出为 PDF 后导入。' };

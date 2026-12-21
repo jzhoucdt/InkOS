@@ -2,7 +2,9 @@ export type InkOsLink =
   | { kind: 'share'; token: string; serverUrl?: string }
   | { kind: 'workspace'; workspaceId: string; serverUrl?: string; resourceId?: string };
 
-/** Parse only InkOS workspace and share routes, including protocol wrappers. */
+const NATIVE_DEEP_LINK_PROTOCOLS = new Set(['folven-canvas:', 'inkos:']);
+
+/** Parse only Folven Canvas (and legacy InkOS) workspace and share routes, including protocol wrappers. */
 export function parseInkOsLink(input: string): InkOsLink | null {
   let value = input.trim();
   for (let depth = 0; depth < 5; depth += 1) {
@@ -10,13 +12,13 @@ export function parseInkOsLink(input: string): InkOsLink | null {
       const relative = value.startsWith('/') && !value.startsWith('//');
       const url = new URL(value, relative ? 'https://inkos.invalid' : undefined);
       if (url.username || url.password) return null;
-      if (url.protocol === 'inkos:' && url.hostname === 'open') {
+      if (NATIVE_DEEP_LINK_PROTOCOLS.has(url.protocol) && url.hostname === 'open') {
         const target = url.searchParams.get('url');
         if (!target) return null;
         value = target;
         continue;
       }
-      const native = url.protocol === 'inkos:';
+      const native = NATIVE_DEEP_LINK_PROTOCOLS.has(url.protocol);
       if (!native && url.protocol !== 'https:' && url.protocol !== 'http:') return null;
       const path = native ? `/${url.hostname}${url.pathname}` : url.pathname;
       const match = /^\/(s|w)\/([^/]+)\/?$/.exec(path);

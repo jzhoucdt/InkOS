@@ -29,6 +29,7 @@ from .cloud_storage_db import (
 from .collab_storage import CollaborationDatabaseMixin
 from .collab_canvas import CanvasPrivacy, canvas_privacy
 from .config import DEFAULT_DB_POOL_SIZE, positive_int_env
+from .env import get_env
 from .room_strokes import is_room_stroke_retry
 from .stroke_codec import compact_stroke_value
 from .snapshot_json import CHUNK_SIZE, SnapshotPayload, copy_span, json_members, write_response
@@ -135,7 +136,7 @@ def wire_operation(op, *, from_log=False):
 class Database(AclDatabaseMixin, CloudStorageDatabaseMixin, CollaborationDatabaseMixin):
     def __init__(self, url=None, *, snapshot_dir: Path | str | None = None):
         default_path = Path(__file__).resolve().parents[1] / ".data" / "inkos.sqlite3"
-        configured_path = os.environ.get("INKOS_DB_PATH", "").strip()
+        configured_path = (get_env("DB_PATH", "") or "").strip()
         configured_url = os.environ.get("DATABASE_URL")
         self.url = url or configured_url or (f"sqlite:///{configured_path}" if configured_path else f"sqlite:///{default_path}")
         self.postgres = self.url.startswith(("postgresql://", "postgres://"))
@@ -162,7 +163,7 @@ class Database(AclDatabaseMixin, CloudStorageDatabaseMixin, CollaborationDatabas
                 self.path = f"file:inkos-{uuid4().hex}?mode=memory&cache=shared"
 
         self._temporary_snapshot_dir = None
-        snapshot_dir = snapshot_dir if snapshot_dir is not None else os.environ.get("INKOS_SNAPSHOT_DIR") or None
+        snapshot_dir = snapshot_dir if snapshot_dir is not None else get_env("SNAPSHOT_DIR") or None
         if snapshot_dir is None:
             if self.memory:
                 snapshot_dir = Path(gettempdir()) / f"inkos-snapshots-{uuid4().hex}"
@@ -251,7 +252,7 @@ class Database(AclDatabaseMixin, CloudStorageDatabaseMixin, CollaborationDatabas
                     raise RuntimeError("Install requirements-postgres.txt for PostgreSQL support") from exc
                 pool = ConnectionPool(
                     self.url, kwargs={"row_factory": dict_row}, open=False, min_size=0,
-                    max_size=positive_int_env("INKOS_DB_POOL_SIZE", DEFAULT_DB_POOL_SIZE),
+                    max_size=positive_int_env("FOLVEN_DB_POOL_SIZE", DEFAULT_DB_POOL_SIZE),
                 )
                 pool.open()
                 self._pool = pool
@@ -689,8 +690,8 @@ class Database(AclDatabaseMixin, CloudStorageDatabaseMixin, CollaborationDatabas
 
     @staticmethod
     def _seat_limit() -> int | None:
-        for name in ("MAX_SEATS", "SEAT_LIMIT", "INKOS_MAX_SEATS"):
-            value = os.getenv(name)
+        for name in ("MAX_SEATS", "SEAT_LIMIT", "FOLVEN_MAX_SEATS"):
+            value = get_env(name) if name.startswith("FOLVEN_") else os.getenv(name)
             if value is not None:
                 try:
                     parsed = int(value)

@@ -188,7 +188,7 @@ export function useAppNavigation(initialPathname: string) {
       const { listen } = await import('@tauri-apps/api/event');
       const { invoke } = await import('@tauri-apps/api/core');
       const receive = (raw: string) => { const target = parseInkOsLink(raw); if (target && !cancelled) void join(target); };
-      const detach = await listen<string>('inkos://deep-link', ({ payload }) => receive(payload));
+      const detach = await listen<string>('folven-canvas://deep-link', ({ payload }) => receive(payload));
       if (cancelled) { detach(); return; }
       unlisten = detach;
       const pending = await invoke<string | null>('take_pending_deep_link');

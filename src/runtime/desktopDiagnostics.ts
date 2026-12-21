@@ -177,7 +177,7 @@ export function installDesktopDiagnostics() {
   sessionStartedAt = Date.now();
   window.addEventListener('pointerdown', resetStroke, { capture: true, passive: true });
   window.addEventListener('blur', resetStroke);
-  window.addEventListener('inkos:sync-diagnostic', (event) => {
+  window.addEventListener('folven-canvas:sync-diagnostic', (event) => {
     if (!(event instanceof CustomEvent)) return;
     const data = readSyncEvent(event.detail);
     if (data) syncEvents.add(data);

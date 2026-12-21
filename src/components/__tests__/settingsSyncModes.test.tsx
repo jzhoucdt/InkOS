@@ -51,7 +51,7 @@ it('opens the safe offline wizard from the connected local choice and explicit d
   useInkStore.setState({ workspaceSettings: { ...defaultWorkspaceSettings, syncEnabled: true, serverUrl: 'https://sync.example.test', authToken: 'saved-token' } });
   const documents = useInkStore.getState().documents;
   const request = vi.fn();
-  window.addEventListener('inkos:request-offline-detach', request);
+  window.addEventListener('folven-canvas:request-offline-detach', request);
   render(<SettingsModal initialTab="sync" onClose={vi.fn()} />);
   fireEvent.click(screen.getByRole('radio', { name: /仅本机离线/ }));
   expect(request).toHaveBeenCalledOnce();
@@ -59,7 +59,7 @@ it('opens the safe offline wizard from the connected local choice and explicit d
   expect(useInkStore.getState().documents).toBe(documents);
   fireEvent.click(screen.getByRole('button', { name: '断开同步，退回仅本机模式' }));
   expect(request).toHaveBeenCalledTimes(2);
-  window.removeEventListener('inkos:request-offline-detach', request);
+  window.removeEventListener('folven-canvas:request-offline-detach', request);
 });
 
 it('opens Sync & Connections when the requested initial tab changes in an existing modal', () => {

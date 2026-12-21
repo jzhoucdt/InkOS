@@ -26,8 +26,18 @@ interface OidcCallback {
 const pkceKey = 'inkos.oidc.pkce';
 export const oidcCallbackPath = '/auth/oidc/callback';
 
+export const FOLVEN_TAURI_OIDC_REDIRECT_URI = 'folven-canvas://auth/callback';
+export const LEGACY_TAURI_OIDC_REDIRECT_URI = 'inkos://auth/callback';
+const SUPPORTED_TAURI_OIDC_REDIRECT_URIS = new Set([FOLVEN_TAURI_OIDC_REDIRECT_URI, LEGACY_TAURI_OIDC_REDIRECT_URI]);
+
 export function resolveOidcRedirectUri(platform: 'web' | 'tauri'): string {
-  return platform === 'tauri' ? 'inkos://auth/callback' : window.location.origin + oidcCallbackPath;
+  return platform === 'tauri' ? LEGACY_TAURI_OIDC_REDIRECT_URI : window.location.origin + oidcCallbackPath;
+}
+
+export function isSupportedOidcRedirectUri(uri: string, platform: 'web' | 'tauri'): boolean {
+  return platform === 'tauri'
+    ? SUPPORTED_TAURI_OIDC_REDIRECT_URIS.has(uri)
+    : uri === window.location.origin + oidcCallbackPath;
 }
 
 async function request<Result>(serverUrl: string, action: 'config' | 'authorize' | 'callback', signal?: AbortSignal, body?: object): Promise<Result> {
@@ -67,11 +77,11 @@ export function completeOidcCallback(serverUrl: string, payload: OidcCallback, s
 
 /** Only the pending request in this tab determines where the code and verifier are sent. */
 export function consumeOidcRedirect(url: URL, platform: 'web' | 'tauri'): { serverUrl: string; payload: OidcCallback } {
-  const redirectUri = resolveOidcRedirectUri(platform);
+  const matchedUri = url.href.split(/[?#]/)[0];
   const state = url.searchParams.get('state');
   const stored = window.sessionStorage.getItem(pkceKey);
   const invalid = new Error('统一身份登录已失效，请重新登录');
-  if (url.href.split(/[?#]/)[0] !== redirectUri || !stored || !state) throw invalid;
+  if (!isSupportedOidcRedirectUri(matchedUri, platform) || !stored || !state) throw invalid;
   let pending;
   try { pending = JSON.parse(stored); } catch { throw invalid; }
   if (pending?.state !== state || typeof pending.codeVerifier !== 'string' || !pending.codeVerifier ||
@@ -80,5 +90,5 @@ export function consumeOidcRedirect(url: URL, platform: 'web' | 'tauri'): { serv
   if (url.searchParams.has('error')) throw new Error('统一身份登录未完成，请重试');
   const code = url.searchParams.get('code');
   if (!code) throw invalid;
-  return { serverUrl: normalizeSyncUrl(pending.serverUrl), payload: { code, codeVerifier: pending.codeVerifier, redirectUri, state } };
+  return { serverUrl: normalizeSyncUrl(pending.serverUrl), payload: { code, codeVerifier: pending.codeVerifier, redirectUri: matchedUri, state } };
 }

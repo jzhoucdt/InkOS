@@ -4,7 +4,7 @@ import { LiquidPillButton } from '../ui/glass/LiquidPillButton';
 import { Dialog } from './Dialog';
 import './logoutConfirmModals.css';
 
-const logoutRequestEvent = 'inkos:request-account-logout';
+const logoutRequestEvent = 'folven-canvas:request-account-logout';
 
 export function requestAccountLogout(): void {
   window.dispatchEvent(new Event(logoutRequestEvent));

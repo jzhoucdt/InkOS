@@ -249,7 +249,7 @@ describe('desktop updater panels', () => {
     let rejectInstall!: (reason: Error) => void;
     let emitProgress!: (payload: UpdateInstallProgress) => void;
     vi.mocked(listen).mockImplementation(async (_event, handler) => {
-      emitProgress = (payload) => handler({ event: 'inkos://updater-progress', id: 1, payload });
+      emitProgress = (payload) => handler({ event: 'folven-canvas://updater-progress', id: 1, payload });
       return () => undefined;
     });
     vi.mocked(invoke)

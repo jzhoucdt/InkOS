@@ -27,6 +27,18 @@ from starlette.middleware.errors import ServerErrorMiddleware
 from .blob_transfer import SHA256_RE
 from .collab_canvas import CanvasPrivacy, CanvasRuleError, canvas_authorship, canvas_privacy
 from .db import SHARE_ANNOTATIONS, Database, SnapshotConflict, owner_digest, wire_operation
+from .env import get_env
+from .headers import (
+    FOLVEN_ERROR_CODE_HEADER,
+    FOLVEN_SHARE_SESSION_HEADER,
+    FOLVEN_SHARE_TOKEN_HEADER,
+    LEGACY_ERROR_CODE_HEADER,
+    LEGACY_SHARE_SESSION_HEADER,
+    LEGACY_SHARE_TOKEN_HEADER,
+    dual_response_headers,
+    get_dual_header,
+    has_dual_header,
+)
 from .room_strokes import decode_room_stroke, encode_room_stroke, legacy_room_stroke
 from .services.acl_service import PermissionDeniedError, UserIdentity
 from .services.collab_policy import (
@@ -63,7 +75,7 @@ def share_signed_url_ttl_seconds() -> int:
     """Return the short-lived TTL used for anonymous share blob redirects."""
     import os
 
-    raw = os.getenv("INKOS_SHARE_SIGNED_URL_TTL_SECONDS")
+    raw = get_env("SHARE_SIGNED_URL_TTL_SECONDS")
     if raw is None:
         raw = os.getenv("SHARE_SIGNED_URL_TTL_SECONDS", "120")
     try:
@@ -1017,13 +1029,13 @@ class ShareService:
             raise HTTPException(
                 401,
                 "Authentication required",
-                headers={"X-InkOS-Error-Code": "LOGIN_REQUIRED"},
+                headers=dual_response_headers(FOLVEN_ERROR_CODE_HEADER, LEGACY_ERROR_CODE_HEADER, "LOGIN_REQUIRED"),
             )
         if account is None and share.get("link_access") == "invited_only":
             raise HTTPException(
                 403,
                 "Authentication required",
-                headers={"X-InkOS-Error-Code": "LOGIN_REQUIRED"},
+                headers=dual_response_headers(FOLVEN_ERROR_CODE_HEADER, LEGACY_ERROR_CODE_HEADER, "LOGIN_REQUIRED"),
             )
         raise HTTPException(403, "This share is unavailable to this account")
 
@@ -1061,7 +1073,7 @@ class ShareService:
     def authorize_share(self, request: Request, *, token: str | None = None) -> dict:
         if token is None:
             request.state.share_authenticated = True
-            token = request.headers.get(SHARE_TOKEN_HEADER, "")
+            token = get_dual_header(request.headers, FOLVEN_SHARE_TOKEN_HEADER, LEGACY_SHARE_TOKEN_HEADER, "") or ""
         account = request.app.state.resolve_explicit_owner(request)
         share = self.authorize_fork_link(request, token, account)
         request.state.share_viewer = account
@@ -1073,7 +1085,7 @@ class ShareService:
         if account is None and link_access(share) == "public_view" and not public_anon_share_allowed():
             raise _public_anon_share_disabled()
         self._require_role(share, account)
-        session = session or request.headers.get(SHARE_SESSION_HEADER)
+        session = session or get_dual_header(request.headers, FOLVEN_SHARE_SESSION_HEADER, LEGACY_SHARE_SESSION_HEADER)
         if not self.unlocked(share, session, account):
             if password is None:
                 raise HTTPException(401, "Share password required")
@@ -1439,7 +1451,9 @@ class ShareService:
                     if account is None and link_access(share) == "public_view" and not public_anon_share_allowed():
                         raise _public_anon_share_disabled()
                     role = await run_in_threadpool(self._require_role, share, account)
-                    session = websocket.query_params.get("session") or websocket.headers.get(SHARE_SESSION_HEADER)
+                    session = websocket.query_params.get("session") or get_dual_header(
+                        websocket.headers, FOLVEN_SHARE_SESSION_HEADER, LEGACY_SHARE_SESSION_HEADER,
+                    )
                     if not self.unlocked(share, session, account):
                         raise HTTPException(401, "Share password required")
                     if role != "owner" and share["password_hash"] is not None:
@@ -1539,7 +1553,9 @@ def register_share_routes(
             request = Request(scope)
             path = request.url.path
             public = path.startswith(("/api/share/", "/s/"))
-            with_share_header = SHARE_TOKEN_HEADER in request.headers and (
+            with_share_header = has_dual_header(
+                request.headers, FOLVEN_SHARE_TOKEN_HEADER, LEGACY_SHARE_TOKEN_HEADER,
+            ) and (
                 path.startswith(("/api/blobs/", "/api/compute/"))
                 or path in {"/api/ocr", "/api/math/eval", "/api/internal/edge-auth"}
             )
@@ -1643,7 +1659,11 @@ def register_share_routes(
         share = await run_in_threadpool(service.lookup_token, request, token)
         account = await run_in_threadpool(app.state.resolve_explicit_owner, request)
         role = await run_in_threadpool(service._require_role, share, account)
-        unlocked = service.unlocked(share, request.headers.get(SHARE_SESSION_HEADER), account)
+        unlocked = service.unlocked(
+            share,
+            get_dual_header(request.headers, FOLVEN_SHARE_SESSION_HEADER, LEGACY_SHARE_SESSION_HEADER),
+            account,
+        )
         needs_blobs = unlocked and any(
             peer["availableBlobs"] for peer in service.hub.participants(share["id"])
         )

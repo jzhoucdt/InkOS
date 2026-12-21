@@ -28,8 +28,11 @@ request_hub = ContextVar("mcp_room_hub", default=None)
 DEFAULT_DB = Path(__file__).resolve().parents[1] / "server" / ".data" / "inkos.sqlite3"
 
 
+from .env import get_env
+
+
 def database_url():
-    path = os.environ.get("INKOS_MCP_DB_PATH")
+    path = get_env("MCP_DB_PATH")
     return f"sqlite:///{path}" if path else os.environ.get("DATABASE_URL") or f"sqlite:///{DEFAULT_DB}"
 
 
@@ -38,7 +41,7 @@ def millis():
 
 
 def _statement_timeout_ms():
-    value = os.environ.get("INKOS_MCP_STATEMENT_TIMEOUT_MS", "30000")
+    value = get_env("MCP_STATEMENT_TIMEOUT_MS", "30000") or "30000"
     try:
         timeout = int(value)
     except (TypeError, ValueError):
@@ -385,7 +388,7 @@ def _restrict_documents(store, db, actor, acl):
 def database(*, write=False, actor=None, acl_service=None, share_room_hub=None):
     url = database_url()
     actor = actor or request_actor.get()
-    owner = actor.user_id if actor else os.environ.get("INKOS_MCP_OWNER", "local").strip()
+    owner = actor.user_id if actor else (get_env("MCP_OWNER", "local") or "local").strip()
     if not owner:
         raise ValueError("INKOS_MCP_OWNER must be a sync account ID")
     if actor and write and not actor.scopes.intersection({"write", "admin", "write_any_layer"}):
@@ -1095,7 +1098,7 @@ def resolve_blob_path(sha256: str | None, *, blob_dir: Path | None = None) -> Pa
     """Return the local file for a content hash without reading its contents."""
     if not _valid_blob_hash(sha256):
         return None
-    if configured_dir := os.environ.get("INKOS_BLOB_DIR"):
+    if configured_dir := get_env("BLOB_DIR"):
         blob_dir = Path(configured_dir)
     if blob_dir is None:
         return None

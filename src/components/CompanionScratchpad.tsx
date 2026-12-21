@@ -131,7 +131,7 @@ export const CompanionNotesHeader = memo(function CompanionNotesHeader({
   </>;
 
   return <div className="companion-notes-header">
-    <style href="inkos-companion-chrome" precedence="default">{companionChromeStyles}</style>
+    <style href="folven-canvas-companion-chrome" precedence="default">{companionChromeStyles}</style>
     {onTogglePin
       ? <button type="button" className={pillClass} aria-pressed={isPinned}
           title={isPinned ? '解除固定并跟随当前页' : '固定当前页'} onClick={onTogglePin}>{pill}</button>

@@ -173,7 +173,7 @@ export function LayerPanel({ ownerDocId, resourceKind, targetId }: {
 
   return <LiquidSurface as="section" tier="modal" bucket="lg-refract-card" className="ink-layer-controls flex min-h-0 flex-col" data-wheel-zone="layer-panel" data-layer-mode={mode}
     aria-label="图层设置" onKeyDown={(event) => { if (event.key === 'Tab') event.stopPropagation(); }}>
-    <style href="inkos-layer-panel" precedence="default">{layerPanelStyles}</style>
+    <style href="folven-canvas-layer-panel" precedence="default">{layerPanelStyles}</style>
     <div className="mb-2.5 flex shrink-0 flex-wrap items-center justify-between gap-1.5">
       <h2 className="!m-0 text-[13px] font-semibold">图层</h2>
       <div role="group" aria-label="图层模式" className="flex items-center gap-0.5 rounded-full bg-[var(--lg-well-bg)] p-0.5">

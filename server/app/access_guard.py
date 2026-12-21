@@ -13,12 +13,14 @@ import httpx
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
+from .env import get_env, get_env_float, get_env_int
+
 DEFAULT_MAX_FILE_BYTES = 100 * 1024 * 1024
 
 
 def configured_max_upload_bytes() -> int:
-    for name in ("MAX_UPLOAD_BYTES", "INKOS_MAX_FILE_BYTES", "INKOS_DEFAULT_MAX_FILE_BYTES"):
-        value = os.getenv(name)
+    for name in ("MAX_UPLOAD_BYTES", "FOLVEN_MAX_FILE_BYTES", "FOLVEN_DEFAULT_MAX_FILE_BYTES"):
+        value = get_env(name) if name.startswith("FOLVEN_") else os.getenv(name)
         if value:
             try:
                 parsed = int(value)
@@ -82,7 +84,7 @@ class AccessGuard:
         base_url = internal_base or (os.getenv("DAILYOS_API_URL") if internal_token else "")
         self.base_url = (base_url or "").strip().rstrip("/")
         self.host_header = (os.getenv("DAILYOS_HOST_HEADER") or "").strip() if not internal_base else ""
-        self.ttl_seconds = (float(os.getenv("INKOS_ACCESS_CACHE_TTL_SECONDS", "15"))
+        self.ttl_seconds = (get_env_float("ACCESS_CACHE_TTL_SECONDS", 15.0)
                             if ttl_seconds is None else ttl_seconds)
         self._cache: OrderedDict[str, tuple[float, AccountAccess]] = OrderedDict()
         self._lock = Lock()
@@ -95,7 +97,7 @@ class AccessGuard:
 
     @staticmethod
     def _local_access() -> AccountAccess:
-        quota = os.getenv("USER_STORAGE_QUOTA_BYTES") or os.getenv("INKOS_DEFAULT_STORAGE_QUOTA_BYTES")
+        quota = os.getenv("USER_STORAGE_QUOTA_BYTES") or get_env("DEFAULT_STORAGE_QUOTA_BYTES")
         return AccountAccess(
             role="user", status="active", entitlements=Entitlements(inkos=True, dailyos=True, ocr=True),
             storage_quota_bytes=int(quota) if quota else None, dailyos_used_bytes=0,
@@ -207,7 +209,7 @@ class AccessGuard:
 
 class SlidingWindowRateLimiter:
     def __init__(self, limit: int | None = None, *, clock=time.monotonic):
-        self.limit = int(os.getenv("INKOS_OCR_RATE_LIMIT_PER_MIN", "20")) if limit is None else limit
+        self.limit = get_env_int("OCR_RATE_LIMIT_PER_MIN", 20) if limit is None else limit
         if self.limit < 1:
             raise ValueError("OCR rate limit must be a positive integer")
         self.clock = clock

@@ -135,7 +135,7 @@ export class TauriRuntimeAdapter implements RuntimeAdapter {
 
   async onTraySync(handler: () => void): Promise<() => void> {
     const { listen } = await import('@tauri-apps/api/event');
-    return listen('inkos://tray-sync', () => handler());
+    return listen('folven-canvas://tray-sync', () => handler());
   }
 }
 

@@ -1,4 +1,4 @@
-﻿import { isTauri } from '@tauri-apps/api/core';
+import { isTauri } from '@tauri-apps/api/core';
 import {
   ChevronLeft, ChevronRight, Cloud, Download, ExternalLink, File, FileText, Film, Folder,
   FolderPlus, Image, Info, LoaderCircle, Plus, Presentation, RefreshCw, Search, Trash2, X,
@@ -512,7 +512,7 @@ export function ExternalDriveModal({ onClose, ...destination }: ExternalDriveWor
 
   useEffect(() => {
     function onMessage(event: MessageEvent) {
-      if (event.data?.type !== 'inkos:baidu-connected') return;
+      if (event.data?.type !== 'folven-canvas:baidu-connected' && event.data?.type !== 'inkos:baidu-connected') return;
       let permitted = event.origin === window.location.origin;
       try { permitted ||= event.origin === new URL(integrationsServerUrl(config)).origin; }
       catch { /* The same-origin check still applies if the server URL is unavailable. */ }

@@ -19,6 +19,8 @@ from .blob_transfer import SHA256_RE, build_blob_response
 from .stroke_codec import compact_stroke_value
 from .collab_canvas import canvas_authorship, canvas_privacy
 from .db import SHARE_ANNOTATIONS
+from .env import get_env
+from .headers import FOLVEN_SHARE_SESSION_HEADER, LEGACY_SHARE_SESSION_HEADER
 from .share_rooms import (
     SHARE_SESSION_HEADER, ShareService, WorkspaceScope, _bootstrap_share, build_workspace_bootstrap,
     validate_share_operation,
@@ -30,19 +32,19 @@ SHARE_BUNDLE_CHECKPOINT_SECONDS = 5 * 60
 SHARE_BUNDLE_PUBLICATION_SECONDS = 15 * 60
 def _positive_int_env(name: str, default: int) -> int:
     try:
-        value = int(os.environ.get(name, ""))
+        value = int(get_env(name, "") or "")
     except (TypeError, ValueError):
         return default
     return value if value > 0 else default
 
 
-SHARE_BUNDLE_CACHE_BYTES = _positive_int_env("INKOS_SHARE_BUNDLE_CACHE_BYTES", 128 * 1024 * 1024)
-SHARE_BUNDLE_MAX_RAW_BYTES = _positive_int_env("INKOS_SHARE_BUNDLE_MAX_RAW_BYTES", 512 * 1024 * 1024)
+SHARE_BUNDLE_CACHE_BYTES = _positive_int_env("FOLVEN_SHARE_BUNDLE_CACHE_BYTES", 128 * 1024 * 1024)
+SHARE_BUNDLE_MAX_RAW_BYTES = _positive_int_env("FOLVEN_SHARE_BUNDLE_MAX_RAW_BYTES", 512 * 1024 * 1024)
 SHARE_BUNDLE_CACHE_ENTRIES = 64
 SHARE_BUNDLE_TAIL_LIMIT = 2000
 SHARE_BUNDLE_TAIL_BYTES = 4 * 1024 * 1024
 SHARE_BUNDLE_IMMUTABLE = "public, max-age=31536000, immutable"
-_VARY = f"Accept-Encoding, {SHARE_SESSION_HEADER}, Authorization, Cookie"
+_VARY = f"Accept-Encoding, {FOLVEN_SHARE_SESSION_HEADER}, {LEGACY_SHARE_SESSION_HEADER}, Authorization, Cookie"
 _LOGGER = logging.getLogger(__name__)
 
 

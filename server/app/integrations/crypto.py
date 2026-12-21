@@ -12,6 +12,8 @@ import time
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
+from ..env import get_env, get_env_first
+
 logger = logging.getLogger(__name__)
 _dev_key = None
 _warned = False
@@ -23,12 +25,11 @@ if "IntegrationCryptoError" not in globals():
 
 
 def _raw_secret():
-    for name in ("INKOS_INTEGRATION_SECRET", "INTERNAL_SERVICE_TOKEN", "BAIDU_NETDISK_SECRET_KEY"):
-        value = os.environ.get(name)
-        if value:
-            return value
-    configured_data_dir = os.getenv("INKOS_DATA_DIR", "").strip()
-    configured_db_path = os.getenv("INKOS_DB_PATH", "").strip()
+    value = get_env_first(("FOLVEN_INTEGRATION_SECRET", "INTERNAL_SERVICE_TOKEN", "BAIDU_NETDISK_SECRET_KEY"))
+    if value:
+        return value
+    configured_data_dir = (get_env("DATA_DIR", "") or "").strip()
+    configured_db_path = (get_env("DB_PATH", "") or "").strip()
     if configured_data_dir:
         data_dir = Path(configured_data_dir)
     elif configured_db_path:

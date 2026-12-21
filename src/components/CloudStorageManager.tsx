@@ -110,7 +110,7 @@ export function CloudStorageManager() {
             : <span className="font-mono-tabular">{formatTransferBytes(summary?.used_bytes ?? 0)} / {formatTransferBytes(quota)}</span>}</div>
         <div className="cloud-storage-track" role="progressbar" aria-label={localView ? '本机资料占用' : '跨产品云存储配额'}
           aria-valuemin={0} aria-valuemax={localView || summary?.unlimited ? undefined : quota} aria-valuenow={summary?.used_bytes ?? 0}>
-          <span className="cloud-storage-inkos" style={{ width: `${localView ? (summary?.used_bytes ? 100 : 0) : summary?.unlimited ? 65 : inkosPercent}%` }} />
+          <span className="cloud-storage-folven-canvas" style={{ width: `${localView ? (summary?.used_bytes ? 100 : 0) : summary?.unlimited ? 65 : inkosPercent}%` }} />
           <span className="cloud-storage-dailyos" style={{ width: `${summary?.unlimited ? 0 : dailyosPercent}%` }} />
         </div>
         <div className="cloud-storage-legend"><span><i />素幅 {formatTransferBytes(summary?.inkos_used_bytes ?? 0)}</span>
@@ -121,7 +121,7 @@ export function CloudStorageManager() {
         <div className="cloud-storage-meter-heading"><span><HardDrive size={14} />本地按需缓存</span>
           <span className="font-mono-tabular">{formatTransferBytes(cacheBytes)} / {formatTransferBytes(maxBytes)}</span></div>
         <div className="cloud-storage-track" role="progressbar" aria-label="本地按需缓存" aria-valuemin={0} aria-valuemax={maxBytes} aria-valuenow={cacheBytes}>
-          <span className="cloud-storage-inkos" style={{ width: `${Math.min(100, cacheBytes / Math.max(1, maxBytes) * 100)}%` }} />
+          <span className="cloud-storage-folven-canvas" style={{ width: `${Math.min(100, cacheBytes / Math.max(1, maxBytes) * 100)}%` }} />
         </div>
         <div className="cloud-storage-cache-controls">
           <LiquidSelect size="sm" ariaLabel="按需缓存容量上限" value={String(maxBytes)} disabled={busy}

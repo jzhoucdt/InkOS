@@ -20,6 +20,19 @@ pub enum DeepLinkRoute {
         workspace_id: String,
         server_origin: Option<String>,
     },
+    AuthCallback,
+}
+
+fn is_native_scheme(scheme: &str) -> bool {
+    scheme.eq_ignore_ascii_case("folven-canvas") || scheme.eq_ignore_ascii_case("inkos")
+}
+
+fn has_native_scheme_prefix(raw: &str) -> bool {
+    raw.get(..16)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("folven-canvas://"))
+        || raw
+            .get(..8)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("inkos://"))
 }
 
 fn decode_identifier(raw: &str) -> Option<String> {
@@ -56,7 +69,7 @@ pub fn parse_deep_link(raw: &str) -> Option<DeepLinkRoute> {
         if !url.username().is_empty() || url.password().is_some() {
             return None;
         }
-        if url.scheme() == "inkos" && url.host_str() == Some("open") {
+        if is_native_scheme(url.scheme()) && url.host_str() == Some("open") {
             value = url
                 .query_pairs()
                 .find(|(key, _)| key == "url")?
@@ -64,7 +77,13 @@ pub fn parse_deep_link(raw: &str) -> Option<DeepLinkRoute> {
                 .into_owned();
             continue;
         }
-        let native = url.scheme() == "inkos";
+        let native = is_native_scheme(url.scheme());
+        if native
+            && url.host_str() == Some("auth")
+            && url.path().trim_end_matches('/') == "/callback"
+        {
+            return Some(DeepLinkRoute::AuthCallback);
+        }
         if !native && url.scheme() != "http" && url.scheme() != "https" {
             return None;
         }
@@ -106,10 +125,7 @@ where
 {
     args.into_iter().find_map(|arg| {
         let raw = arg.as_ref().trim();
-        (raw.get(..8)
-            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("inkos://"))
-            && parse_deep_link(raw).is_some())
-        .then(|| raw.to_owned())
+        (has_native_scheme_prefix(raw) && parse_deep_link(raw).is_some()).then(|| raw.to_owned())
     })
 }
 
@@ -135,7 +151,7 @@ pub fn handle_incoming_deep_link(app: &AppHandle, uri: String) {
         let _ = window.unminimize();
         let _ = window.set_focus();
     }
-    let _ = app.emit("inkos://deep-link", uri);
+    let _ = app.emit("folven-canvas://deep-link", uri);
 }
 
 #[cfg(test)]
@@ -144,6 +160,28 @@ mod tests {
 
     #[test]
     fn parses_native_share_and_workspace_routes() {
+        assert_eq!(
+            parse_deep_link("folven-canvas://s/token"),
+            Some(DeepLinkRoute::Share {
+                token: "token".into(),
+                server_origin: None
+            })
+        );
+        assert_eq!(
+            parse_deep_link("folven-canvas://w/my%20workspace"),
+            Some(DeepLinkRoute::Workspace {
+                workspace_id: "my workspace".into(),
+                server_origin: None
+            })
+        );
+        assert_eq!(
+            parse_deep_link("folven-canvas://auth/callback?code=abc&state=xyz"),
+            Some(DeepLinkRoute::AuthCallback)
+        );
+        assert_eq!(
+            parse_deep_link("inkos://auth/callback?code=abc&state=xyz"),
+            Some(DeepLinkRoute::AuthCallback)
+        );
         assert_eq!(
             parse_deep_link("inkos://s/token"),
             Some(DeepLinkRoute::Share {
@@ -180,6 +218,14 @@ mod tests {
 
     #[test]
     fn parses_wrapped_web_and_relative_targets() {
+        assert_eq!(
+            parse_deep_link("folven-canvas://open?url=https%3A%2F%2Fexample.org%2Fs%2Ftoken"),
+            parse_deep_link("https://example.org/s/token")
+        );
+        assert_eq!(
+            parse_deep_link("folven-canvas://open?url=%2Fw%2Fid"),
+            parse_deep_link("folven-canvas://w/id")
+        );
         assert_eq!(
             parse_deep_link("inkos://open?url=https%3A%2F%2Fexample.org%2Fs%2Ftoken"),
             parse_deep_link("https://example.org/s/token")
@@ -222,6 +268,22 @@ mod tests {
 
     #[test]
     fn extracts_only_valid_native_protocol_arguments() {
+        assert_eq!(
+            extract_deep_link_from_args([
+                "Folven Canvas.exe",
+                "--flag",
+                "folven-canvas://invalid",
+                "folven-canvas://s/token"
+            ]),
+            Some("folven-canvas://s/token".into())
+        );
+        assert_eq!(
+            extract_deep_link_from_args([
+                "Folven Canvas.exe",
+                "folven-canvas://auth/callback?code=1&state=2"
+            ]),
+            Some("folven-canvas://auth/callback?code=1&state=2".into())
+        );
         assert_eq!(
             extract_deep_link_from_args([
                 "InkOS.exe",

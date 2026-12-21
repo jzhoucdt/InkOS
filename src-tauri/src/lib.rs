@@ -230,20 +230,20 @@ fn reveal_main_window(app: &AppHandle) {
 
 #[cfg(desktop)]
 fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
-    let show = MenuItem::with_id(app, "show", "打开 InkOS", true, None::<&str>)?;
+    let show = MenuItem::with_id(app, "show", "打开 Folven Canvas", true, None::<&str>)?;
     let sync = MenuItem::with_id(app, "sync", "立即同步", true, None::<&str>)?;
     let separator = PredefinedMenuItem::separator(app)?;
     let quit = MenuItem::with_id(app, "quit", "完全退出", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&show, &sync, &separator, &quit])?;
 
-    let mut tray = TrayIconBuilder::with_id("inkos-tray")
-        .tooltip("InkOS · 后台同步与 P2P 加速")
+    let mut tray = TrayIconBuilder::with_id("folven-canvas-tray")
+        .tooltip("Folven Canvas · 后台同步与 P2P 加速")
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id().as_ref() {
             "show" => reveal_main_window(app),
             "sync" => {
-                let _ = app.emit("inkos://tray-sync", ());
+                let _ = app.emit("folven-canvas://tray-sync", ());
             }
             "quit" => {
                 reveal_main_window(app);
@@ -296,7 +296,7 @@ async fn read_local_file_chunk(
             .components()
             .any(|part| !matches!(part, Component::Normal(_)))
     {
-        return Err("Expected a path relative to the InkOS local data directory".to_owned());
+        return Err("Expected a path relative to the Folven Canvas local data directory".to_owned());
     }
 
     let data_dir = app
@@ -310,7 +310,7 @@ async fn read_local_file_chunk(
             .canonicalize()
             .map_err(|err| err.to_string())?;
         if !path.starts_with(&root) || !path.is_file() {
-            return Err("Expected a file inside the InkOS local data directory".to_owned());
+            return Err("Expected a file inside the Folven Canvas local data directory".to_owned());
         }
 
         let mut file = File::open(path).map_err(|err| err.to_string())?;
@@ -378,7 +378,7 @@ pub fn run() {
     let context = tauri::generate_context!();
     #[cfg(windows)]
     let startup_lock = StartupLock::acquire(&context.config().identifier)
-        .expect("could not serialize InkOS startup");
+        .expect("could not serialize Folven Canvas startup");
 
     let builder = tauri::Builder::default();
     #[cfg(windows)]
@@ -468,7 +468,7 @@ pub fn run() {
             }
         });
 
-    let app = builder.build(context).expect("error starting InkOS");
+    let app = builder.build(context).expect("error starting Folven Canvas");
     #[cfg(windows)]
     drop(startup_lock);
     app.run(|_, _| {});
