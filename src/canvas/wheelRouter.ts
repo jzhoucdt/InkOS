@@ -185,6 +185,10 @@ export function createPenWheelRouter(hitTest?: HitTest) {
       if (event.type === 'pointerup' || event.type === 'pointercancel') {
         penInContact = false;
         penBarrel1Active = false;
+        dwellTarget = null;
+        dwellStart = time;
+        sampleCount = 0;
+        lastVelocity = 0;
       } else {
         if (isPenContact(event)) penInContact = true;
         if (event.buttons !== undefined) penBarrel1Active = (event.buttons & 2) !== 0;
@@ -199,6 +203,11 @@ export function createPenWheelRouter(hitTest?: HitTest) {
     if (event.pointerType === 'pen') {
       if (event.type === 'pointermove') {
         state.lastPenHover = { x, y, time };
+        if (penInContact) {
+          dwellTarget = null;
+          dwellStart = time;
+          return;
+        }
         sampleX[sampleIndex] = x;
         sampleY[sampleIndex] = y;
         sampleTime[sampleIndex] = time;

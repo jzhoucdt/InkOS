@@ -113,4 +113,59 @@ describe('10-zone dial intent', () => {
     expect(sendWheelAt(target, 140)).toBe(true);
     expect(routed).toHaveBeenCalledTimes(2);
   });
+
+  it.each([
+    { selector: '.pdf-margin-handle', zone: 'Z4', endType: 'pointerup' as const },
+    { selector: '.dock-resizer', zone: 'Z5', endType: 'pointerup' as const },
+    { selector: '.pdf-margin-handle', zone: 'Z4', endType: 'pointercancel' as const },
+  ])('skips hit testing across 240 active pen moves and preserves the 120ms $zone dwell guard after $endType', ({ selector, zone, endType }) => {
+    const root = document.createElement('div');
+    const target = document.createElement('div');
+    const origin = document.createElement('div');
+    target.className = selector.slice(1);
+    root.append(target, origin);
+    expect(classifyIntentZone(target)?.id).toBe(zone);
+    const hitTest = vi.fn(() => target);
+    const router = createPenWheelRouter(hitTest);
+    root.addEventListener('wheel', router.route, { capture: true });
+    const routed = vi.fn((event: Event) => event.preventDefault());
+    target.addEventListener(ROUTED_WHEEL_EVENT, routed);
+    const sendWheelAt = (source: Element, timeStamp: number) => {
+      const event = new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: 40 });
+      Object.defineProperty(event, 'timeStamp', { value: timeStamp });
+      return source.dispatchEvent(event);
+    };
+
+    router.observePointer({
+      type: 'pointerdown', pointerType: 'pen', clientX: 30, clientY: 30, timeStamp: 1, pressure: 0.6, buttons: 1,
+    });
+    for (let i = 1; i <= 240; i++) {
+      router.observePointer({
+        type: 'pointermove', pointerType: 'pen', clientX: 30, clientY: 30, timeStamp: 1 + i * 4, pressure: 0.6, buttons: 1,
+      });
+    }
+    expect(hitTest).not.toHaveBeenCalled();
+
+    router.observePointer({
+      type: endType, pointerType: 'pen', clientX: 30, clientY: 30, timeStamp: 965, pressure: 0, buttons: 0,
+    });
+    expect(router.getState()).toMatchObject({ penInContact: false, velocityPxPerFrame: 0, dwellMs: 0 });
+
+    // Stroke duration (>960ms) must not leak into post-lift dwell checks.
+    expect(sendWheelAt(origin, 966)).toBe(true);
+    expect(routed).not.toHaveBeenCalled();
+    expect(hitTest).toHaveBeenCalledTimes(1);
+
+    // Hovering resumes hit-testing and requires a fresh 120ms stationary dwell.
+    for (const timeStamp of [970, 986, 1002, 1018]) {
+      router.observePointer({
+        type: 'pointermove', pointerType: 'pen', clientX: 30, clientY: 30, timeStamp, pressure: 0, buttons: 0,
+      });
+    }
+    expect(hitTest).toHaveBeenCalledTimes(5);
+    expect(sendWheelAt(origin, 1089)).toBe(true);
+    expect(routed).not.toHaveBeenCalled();
+    expect(sendWheelAt(origin, 1090)).toBe(false);
+    expect(routed).toHaveBeenCalledOnce();
+  });
 });

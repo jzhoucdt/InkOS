@@ -101,4 +101,56 @@ describe('pen wheel routing', () => {
     expect(zoom).toHaveBeenCalledOnce();
     expect(routed).not.toHaveBeenCalled();
   });
+
+  it('skips hit testing across 240 pen moves during active contact and resumes after lift', () => {
+    const workspace = document.createElement('div');
+    workspace.innerHTML = `<div class="ink-canvas" data-target-id="board:routing"><span></span></div>
+      <div class="pdf-viewport"><div class="ink-canvas" data-target-id="pdf-page:doc:1"></div></div>`;
+    const pdf = workspace.querySelector('.pdf-viewport')!;
+    const control = workspace.querySelector('.ink-canvas')!.firstElementChild!;
+    const hitTest = vi.fn(() => control);
+    const router = createPenWheelRouter(hitTest);
+    workspace.addEventListener('wheel', router.route, { capture: true });
+    const routed = vi.fn((event: Event) => {
+      event.preventDefault();
+      return (event as CustomEvent<WheelInput>).detail;
+    });
+    control.addEventListener(ROUTED_WHEEL_EVENT, routed);
+
+    router.observePointer({
+      type: 'pointerdown', pointerType: 'pen', clientX: 10, clientY: 20, timeStamp: 1, pressure: 0.6, buttons: 1,
+    });
+    for (let i = 1; i <= 240; i++) {
+      router.observePointer({
+        type: 'pointermove', pointerType: 'pen', clientX: 10 + i, clientY: 20 + i, timeStamp: 1 + i * 4, pressure: 0.6, buttons: 1,
+      });
+    }
+    expect(hitTest).not.toHaveBeenCalled();
+    expect(router.getState()).toMatchObject({
+      penInContact: true,
+      lastPenHover: { x: 250, y: 260, time: 961 },
+      dwellMs: 0,
+    });
+
+    router.observePointer({
+      type: 'pointerup', pointerType: 'pen', clientX: 250, clientY: 260, timeStamp: 965, pressure: 0, buttons: 0,
+    });
+    expect(router.getState()).toMatchObject({
+      penInContact: false,
+      velocityPxPerFrame: 0,
+      dwellMs: 0,
+    });
+
+    const wheelAfterLift = new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: -40 });
+    expect(pdf.firstElementChild!.dispatchEvent(wheelAfterLift)).toBe(false);
+    expect(hitTest).toHaveBeenCalledExactlyOnceWith(250, 260);
+    expect(routed).toHaveBeenCalledOnce();
+    expect(routed.mock.results[0].value).toMatchObject({ clientX: 250, clientY: 260, deltaY: -40 });
+
+    router.observePointer({
+      type: 'pointermove', pointerType: 'pen', clientX: 252, clientY: 262, timeStamp: 980, pressure: 0, buttons: 0,
+    });
+    expect(hitTest).toHaveBeenCalledTimes(2);
+    expect(hitTest).toHaveBeenLastCalledWith(252, 262);
+  });
 });
