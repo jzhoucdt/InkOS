@@ -52,7 +52,7 @@ import { PaperSettingsPopover } from './PaperSettingsPopover';
 import { SpatialLinkContext, type SpatialLinkContextValue } from './spatialLinkContext';
 import { TimeMachineDrawer, TimeMachineRestoreFeedback, type TimeMachineRestoreStatus } from './TimeMachineDrawer';
 import { captureFolderDrop, extractFolderDrop, sha256Bytes } from '../utils/folderDropImport';
-import { composeWorkspaceCover, createWorkspaceCoverTriggers } from '../export/workspaceCover';
+import { createWorkspaceCoverTriggers } from '../export/workspaceCoverTriggers';
 import type { ImportFolders } from './FolderImportPicker';
 import { hasWorkspaceFileDrag, WorkspaceExplorer } from './WorkspaceExplorer';
 import { ExternalDriveModal } from './ExternalDriveModal';
@@ -595,12 +595,14 @@ export const StudyWorkspaceView = memo(function StudyWorkspaceView({ doc: rootDo
     const target = latest.current.documents[0];
     if (!target) return;
     const visualKey = previousCoverVisualKey.current;
-    const composition = composeWorkspaceCover(target).then((cover) => {
-      if (!cover || visualKey !== previousCoverVisualKey.current) return;
-      coverDirty.current = false;
-      savedCoverVisualKey.current = visualKey;
-      return updateDocument(target.id, { coverDataUrl: cover }, false);
-    }).catch(noop).then(() => undefined);
+    const composition = import('../export/workspaceCover')
+      .then(({ composeWorkspaceCover }) => composeWorkspaceCover(target))
+      .then((cover) => {
+        if (!cover || visualKey !== previousCoverVisualKey.current) return;
+        coverDirty.current = false;
+        savedCoverVisualKey.current = visualKey;
+        return updateDocument(target.id, { coverDataUrl: cover }, false);
+      }).catch(noop).then(() => undefined);
     coverComposition.current = composition;
     await composition;
     if (coverComposition.current === composition) coverComposition.current = null;

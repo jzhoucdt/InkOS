@@ -1,11 +1,8 @@
 import mammoth from 'mammoth';
 import './docxContent.css';
-import contentStyles from './docxContent.css?raw';
+import { DOCX_CONTENT_STYLES, DOCX_PAGE_HEIGHT, DOCX_PAGE_PADDING, DOCX_PAGE_WIDTH } from './docxLayout';
 
-export const DOCX_PAGE_WIDTH = 794;
-export const DOCX_PAGE_HEIGHT = 1123;
-export const DOCX_PAGE_PADDING = 56;
-export const DOCX_CONTENT_STYLES = contentStyles;
+export { DOCX_CONTENT_STYLES, DOCX_PAGE_HEIGHT, DOCX_PAGE_PADDING, DOCX_PAGE_WIDTH };
 
 export interface ConvertedDocx {
   pages: string[];

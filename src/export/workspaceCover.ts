@@ -2,20 +2,19 @@ import type { PDFDocumentProxy } from 'pdfjs-dist';
 import { inkDb } from '../db/inkDb';
 import { releaseCanvas } from '../pdf/pdfClipCapture';
 import { renderPdfPage, retainPdfPage } from '../pdf/pdfPageLifetime';
-import { loadPdf } from '../pdf/pdfLoader';
 import { pdfRasterPool, PdfRasterPriority } from '../pdf/pdfRasterPool';
 import { listPdfPages } from '../pdf/pdfPageOrder';
-import { deferDuringWritingFreeze } from '../runtime/writingFreeze';
 import { resolveStudyWorkspace } from '../store/workspaceModel';
 import { resourceForDockTab } from '../store/workspaceModel';
 import { useInkStore } from '../store/useInkStore';
 import type { InkDocument } from '../types/ink';
-import { captureBoardCover, getTargetContent } from './exportEngine';
 import { loadPageFramePreviews } from './pageFramePreviews';
 import { area, computeContentBounds } from './vectorExport';
 import { dataUrl, selectionPng } from '../canvas/clipboard';
 import { resolveBoardPaper } from '../store/useInkStore';
-import { DOCX_CONTENT_STYLES, DOCX_PAGE_HEIGHT, DOCX_PAGE_WIDTH } from '../engine/docxConverter';
+import { DOCX_CONTENT_STYLES, DOCX_PAGE_HEIGHT, DOCX_PAGE_WIDTH } from '../engine/docxLayout';
+
+export { createWorkspaceCoverTriggers } from './workspaceCoverTriggers';
 
 export const WORKSPACE_COVER_SIZE = { width: 1600, height: 900 } as const;
 export const WORKSPACE_COVER_LARGE_SIZE = { width: 2400, height: 1350 } as const;
@@ -32,66 +31,6 @@ async function canvasDataUrl(canvas: HTMLCanvasElement, type: string, quality: n
   if (typeof canvas.toBlob !== 'function') return null;
   const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, type, quality));
   return blob ? dataUrl(blob) : null;
-}
-
-let nextCoverTriggerId = 0;
-
-export function createWorkspaceCoverTriggers(schedule: () => void | Promise<void>, delayMs = 10_000) {
-  const key = `workspace-cover:${nextCoverTriggerId++}`;
-  let cancelDeferred: (() => void) | undefined;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  let running = false;
-  let pending = false;
-  const clear = () => {
-    cancelDeferred?.();
-    cancelDeferred = undefined;
-    if (timer !== undefined) clearTimeout(timer);
-    timer = undefined;
-  };
-  const run = () => {
-    if (running) {
-      pending = true;
-      return;
-    }
-    running = true;
-    try {
-      const result = schedule();
-      if (result && typeof result.then === 'function') {
-        void result.finally(() => {
-          running = false;
-          if (pending) {
-            pending = false;
-            run();
-          }
-        });
-        return;
-      }
-    } catch {
-      // A cover failure must not strand the scheduler in its running state.
-    }
-    running = false;
-    if (pending) {
-      pending = false;
-      run();
-    }
-  };
-  return {
-    idle() {
-      clear();
-      timer = setTimeout(() => {
-        timer = undefined;
-        cancelDeferred = deferDuringWritingFreeze(key, run);
-      }, delayMs);
-    },
-    immediate() {
-      clear();
-      run();
-    },
-    dispose() {
-      clear();
-      pending = false;
-    },
-  };
 }
 
 type Rect = { x: number; y: number; width: number; height: number };
@@ -117,6 +56,7 @@ async function pdfPageImage(document: InkDocument, pageNumber: number, width: nu
   const stored = await inkDb.blobs.get(hash);
   if (!stored?.blob) return null;
   const bytes = new Uint8Array(await stored.blob.arrayBuffer());
+  const { loadPdf } = await import('../pdf/pdfLoader');
   const task = loadPdf(bytes);
   let pdf: PDFDocumentProxy | undefined;
   try {
@@ -235,6 +175,7 @@ export async function composeWorkspaceCover(doc: InkDocument, options: Workspace
         } else if (resource.kind === 'canvas') {
           const targetId = resource.legacyTargetId ?? resource.targetId;
           if (targetId) {
+            const { captureBoardCover, getTargetContent } = await import('./exportEngine');
             const selection = getTargetContent(targetId);
             const bounds = computeContentBounds(selection, 24);
             if (bounds) {

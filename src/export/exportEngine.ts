@@ -1,4 +1,3 @@
-import JSZip from 'jszip';
 import { dataUrl, selectionPng } from '../canvas/clipboard';
 import { emptySelection } from '../canvas/geometry';
 import { groupLayerContent, visibleLayerContent } from '../canvas/layerContent';
@@ -10,14 +9,22 @@ import { resolveBoardPaper, resolveScratchpadPaper, selectDocumentLayers, useInk
 import { resolveBoardCanvasTarget } from '../store/workspaceModel';
 import { documentIdForTarget } from '../sync/syncClient';
 import type { CanvasTargetId, InkDocument, InkSelection, LayerMeta, WorkspaceResource } from '../types/ink';
-import { belongsToDocument, makeWorkspacePackage } from './backupFormat';
 import { loadPageFramePreviews } from './pageFramePreviews';
-import { generateAnnotatedDocxPdf, generateAnnotatedPdf, generateCanvasPdf } from './pdfExport';
 import { area, computeContentBounds, generateSvg } from './vectorExport';
 
-export { makeInkOSPackage, readInkOSPackage } from './backupFormat';
 export type { InkOSBackup } from './backupFormat';
-export { generateAnnotatedPdf, generateCanvasPdf } from './pdfExport';
+export async function makeInkOSPackage(...args: Parameters<typeof import('./backupFormat').makeInkOSPackage>) {
+  return (await import('./backupFormat')).makeInkOSPackage(...args);
+}
+export async function readInkOSPackage(...args: Parameters<typeof import('./backupFormat').readInkOSPackage>) {
+  return (await import('./backupFormat')).readInkOSPackage(...args);
+}
+export async function generateAnnotatedPdf(...args: Parameters<typeof import('./pdfExport').generateAnnotatedPdf>) {
+  return (await import('./pdfExport')).generateAnnotatedPdf(...args);
+}
+export async function generateCanvasPdf(...args: Parameters<typeof import('./pdfExport').generateCanvasPdf>) {
+  return (await import('./pdfExport')).generateCanvasPdf(...args);
+}
 export { computeContentBounds, generateSvg } from './vectorExport';
 
 export type ExportMode = 'annotated-pdf' | 'canvas' | 'markdown' | 'inkos';
@@ -185,7 +192,8 @@ function pageContent(document: InkDocument, options: ExportOptions, order: Retur
 
 const markdownText = (text: string) => text.replace(/[\r\n]/g, ' ').replace(/[\\`*_{}\[\]<>]/g, '\\$&');
 
-function markdownZip(document: InkDocument, selection: InkSelection, layers: readonly LayerMeta[], documents: InkDocument[], title = document.title) {
+async function markdownZip(document: InkDocument, selection: InkSelection, layers: readonly LayerMeta[], documents: InkDocument[], title = document.title) {
+  const { default: JSZip } = await import('jszip');
   const zip = new JSZip();
   const groups = groupLayerContent(selection, layers);
   const notes = groups.flatMap(({ content }) => content.notes).map(({ targetId, content }, index) => `## ${index + 1} · ${targetId}\n\n${content}`);
@@ -260,7 +268,8 @@ async function exportCanvas(document: InkDocument, options: ExportOptions, layer
   const paper = options.paper ? focused?.resource?.paperOverride ?? defaultPaper : undefined;
   const label = focused?.resource?.label ?? document.title;
   if (options.mode === 'markdown') {
-    const blob = await markdownZip(document, content, layers, state.documents, label).generateAsync({ type: 'blob', compression: 'DEFLATE' });
+    const zip = await markdownZip(document, content, layers, state.documents, label);
+    const blob = await zip.generateAsync({ type: 'blob', compression: 'DEFLATE' });
     return { name: `${safeName(label)}-markdown.zip`, blob };
   }
   const scale = options.scale === 300 ? 300 / 96 : options.scale;
@@ -268,9 +277,12 @@ async function exportCanvas(document: InkDocument, options: ExportOptions, layer
   const format = options.mode === 'annotated-pdf' ? 'pdf' : options.format;
   let blob: Blob;
   if (format === 'svg') blob = new Blob([generateSvg(content, bounds, paper, scale, layers, docRefCover, pageFramePreview)], { type: 'image/svg+xml' });
-  else if (format === 'pdf') blob = toBlob(await generateCanvasPdf(content, bounds, {
-    paper, scale: options.scale === 300 ? 1 : scale, imageScale: scale, layers, docRefCover, pageFramePreview,
-  }), 'application/pdf');
+  else if (format === 'pdf') {
+    const { generateCanvasPdf } = await import('./pdfExport');
+    blob = toBlob(await generateCanvasPdf(content, bounds, {
+      paper, scale: options.scale === 300 ? 1 : scale, imageScale: scale, layers, docRefCover, pageFramePreview,
+    }), 'application/pdf');
+  }
   else {
     blob = await selectionPng(content, { bounds, padding: 0, scale, paper, strictSize: true, layers, docRefCover, pageFramePreview });
     if (options.scale === 300) blob = await setPngResolution(blob, 300);
@@ -290,6 +302,7 @@ async function exportDocument(document: InkDocument, options: ExportOptions, foc
     const transfer = await workspaceTransfer(root.parentWorkspaceId ?? root.id, options.onPdfDownload);
     const sources = new Map<string, Uint8Array<ArrayBuffer>>();
     for (const [hash, blob] of transfer.sources) sources.set(hash, new Uint8Array(await blob.arrayBuffer()));
+    const { makeWorkspacePackage } = await import('./backupFormat');
     const bytes = await makeWorkspacePackage(transfer, sources);
     return { name: `${safeName(transfer.document.title)}.inkos`, blob: toBlob(bytes, 'application/zip') };
   }
@@ -297,7 +310,8 @@ async function exportDocument(document: InkDocument, options: ExportOptions, foc
   const layers = normalizeLayers(document.layers ?? state.layers);
   const selectionOnly = document.kind === 'board' && options.canvasScope === 'selection';
   const content = selectionOnly ? emptySelection : await readDocumentContent(document.id);
-  const documentContent = () => {
+  const documentContent = async () => {
+    const { belongsToDocument } = await import('./backupFormat');
     const belongs = ({ targetId }: { targetId: CanvasTargetId }) => belongsToDocument(targetId, document);
     const { strokes, notes, clips, images, docRefs, pageFrames } = content;
     return { strokes: strokes.filter(belongs), notes: notes.filter(belongs), clips: clips.filter(belongs), images: images.filter(belongs),
@@ -322,10 +336,10 @@ async function exportDocument(document: InkDocument, options: ExportOptions, foc
   const order = pageOrder(document);
   const pages = getPages(document, focused ? { ...options, livePage: focused.livePage ?? options.livePage } : options, order, layers, contentForTarget);
   if (options.mode === 'markdown') {
-    const content = document.kind === 'board' ? options.canvasScope === 'selection' ? options.selection ?? emptySelection : documentContent()
+    const content = document.kind === 'board' ? options.canvasScope === 'selection' ? options.selection ?? emptySelection : await documentContent()
       : pageContent(document, options, order, pages, contentForTarget);
-    const blob = await markdownZip(document, content, layers, state.documents, focused?.resource?.label ?? document.title)
-      .generateAsync({ type: 'blob', compression: 'DEFLATE' });
+    const zip = await markdownZip(document, content, layers, state.documents, focused?.resource?.label ?? document.title);
+    const blob = await zip.generateAsync({ type: 'blob', compression: 'DEFLATE' });
     return { name: `${title}-markdown.zip`, blob };
   }
   if (!pages.length) throw new Error(`《${document.title}》没有符合条件的页面`);
@@ -336,10 +350,12 @@ async function exportDocument(document: InkDocument, options: ExportOptions, foc
     scratchpadPaper: resolveScratchpadPaper(state, document), layers, docRefCover, pageFramePreview };
   if (document.kind === 'pdf') {
     const { virtualPages, hiddenPages } = document;
+    const { generateAnnotatedPdf } = await import('./pdfExport');
     return { name: `${title}.pdf`, blob: toBlob(await generateAnnotatedPdf(source, { ...annotation, virtualPages, hiddenPages }), 'application/pdf') };
   }
   if (!docx || !parsed) throw new Error(`无法读取《${document.title}》`);
   const { DOCX_PAGE_WIDTH, DOCX_PAGE_HEIGHT, DOCX_PAGE_PADDING, DOCX_CONTENT_STYLES } = docx;
+  const { generateAnnotatedDocxPdf } = await import('./pdfExport');
   const bytes = await generateAnnotatedDocxPdf(parsed.pages, annotation, {
     width: DOCX_PAGE_WIDTH, height: DOCX_PAGE_HEIGHT, padding: DOCX_PAGE_PADDING, css: DOCX_CONTENT_STYLES,
   });
@@ -351,6 +367,7 @@ async function exportWorkspaceZip(root: InkDocument, options: ExportOptions): Pr
   const config = document.workspace!;
   const documents = new Map([document, ...childDocs].map((doc) => [doc.id, doc]));
   const groups = new Map(config.groups?.map(({ id, name }) => [id, safeName(name)]));
+  const { default: JSZip } = await import('jszip');
   const zip = new JSZip();
   const names = new Set<string>();
   const contentForTarget = indexContent(content);
@@ -384,6 +401,7 @@ export async function exportDocuments(documents: InkDocument[], options: ExportO
   if (documents.length === 0) throw new Error('请选择要导出的文档');
   const render = (doc: InkDocument) => batch?.workspaceZip ? exportWorkspaceZip(doc, options) : exportDocument(doc, options, batch?.focused);
   if (documents.length === 1 && !batch?.forceZip) return render(documents[0]);
+  const { default: JSZip } = await import('jszip');
   const zip = new JSZip();
   const names = new Set<string>();
   for (const document of documents) {

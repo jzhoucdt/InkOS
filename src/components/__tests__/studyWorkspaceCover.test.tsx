@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CanvasInteractionProvider } from '../../canvas/canvasInteraction';
 import { inkDb } from '../../db/inkDb';
 import * as covers from '../../export/workspaceCover';
+import * as coverTriggers from '../../export/workspaceCoverTriggers';
 import { activateTab, listAllGroups } from '../../store/dockLayout';
 import { newDocument } from '../../store/library';
 import { useInkStore } from '../../store/useInkStore';
@@ -23,7 +24,7 @@ vi.mock('../../pdf/PdfWorkspace', () => ({
 vi.mock('../../canvas/InkCanvas', () => ({ InkCanvas: () => null }));
 
 const source = { id: 'cover-reader', name: 'Book', bytes: new Uint8Array([1]), sha256: 'hash' };
-const createTriggers = covers.createWorkspaceCoverTriggers;
+const createTriggers = coverTriggers.createWorkspaceCoverTriggers;
 const idle = vi.fn();
 const immediate = vi.fn();
 
@@ -58,7 +59,7 @@ describe('StudyWorkspaceView cover lifecycle', () => {
     reader.changePage = null;
     idle.mockClear();
     immediate.mockClear();
-    vi.spyOn(covers, 'createWorkspaceCoverTriggers').mockImplementation((schedule, delay) => {
+    vi.spyOn(coverTriggers, 'createWorkspaceCoverTriggers').mockImplementation((schedule, delay) => {
       const triggers = createTriggers(schedule, delay);
       return { ...triggers, idle() { idle(); triggers.idle(); }, immediate() { immediate(); triggers.immediate(); } };
     });
@@ -104,7 +105,7 @@ describe('StudyWorkspaceView cover lifecycle', () => {
     window.dispatchEvent(new Event('pagehide'));
     view.unmount();
     vi.advanceTimersByTime(10_000);
-    expect(compose).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(compose).toHaveBeenCalledTimes(1));
   });
 
   it('does not queue a second idle composition after an immediate active tab change', async () => {
@@ -115,7 +116,7 @@ describe('StudyWorkspaceView cover lifecycle', () => {
     const canvas = group.tabs.find((tab) => tab.kind === 'canvas')!;
     const root = activateTab(doc.workspace.dockRoot, group.id, canvas.id);
     view.rerender(workspace({ ...doc, workspace: withDockLayout(doc.workspace, root, group.id) }));
-    expect(compose).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(compose).toHaveBeenCalledTimes(1));
     expect(idle).not.toHaveBeenCalled();
     act(() => vi.advanceTimersByTime(30_000));
     view.unmount();

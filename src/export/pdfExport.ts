@@ -374,7 +374,7 @@ async function drawDocxRegion(html: string, width: number, height: number, paddi
 }
 
 export async function captureDocxRegion(html: string, box: BBox) {
-  const { DOCX_PAGE_WIDTH, DOCX_PAGE_HEIGHT, DOCX_PAGE_PADDING, DOCX_CONTENT_STYLES } = await import('../engine/docxConverter');
+  const { DOCX_PAGE_WIDTH, DOCX_PAGE_HEIGHT, DOCX_PAGE_PADDING, DOCX_CONTENT_STYLES } = await import('../engine/docxLayout');
   const canvas = await drawDocxRegion(html, DOCX_PAGE_WIDTH, DOCX_PAGE_HEIGHT, DOCX_PAGE_PADDING, DOCX_CONTENT_STYLES, box);
   try {
     return { dataUrl: canvas.toDataURL('image/png'), width: canvas.width, height: canvas.height };
