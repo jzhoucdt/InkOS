@@ -1193,7 +1193,7 @@ function AppWorkspace({ onImport, prepareSource, pptxToast, onDismissPptxToast, 
     <MobileReaderCapture key={docId} onDesktop={showDesktop} onAuthExpired={showCloudAuth} />
     {loginDialog}
   </div>;
-  return <SyncDisplayContext.Provider value={syncDisplay.store}><div className="ink-app" data-handedness={settings.handedness}
+  return <SyncDisplayContext value={syncDisplay.store}><div className="ink-app" data-handedness={settings.handedness}
     onDragOver={(event) => { if (hasWorkspaceFileDrag(event.dataTransfer)) event.preventDefault(); }} onDrop={drop}>
     {exitGuard}
     {logoutDialog}
@@ -1370,7 +1370,7 @@ function AppWorkspace({ onImport, prepareSource, pptxToast, onDismissPptxToast, 
     }>
       <ExportModal {...exportRequest} onClose={() => setExportRequest(null)} />
     </Suspense>}
-  </div></SyncDisplayContext.Provider>;
+  </div></SyncDisplayContext>;
 }
 
 export function App({ pathname = typeof window === 'undefined' ? '' : window.location.pathname }: { pathname?: string } = {}) {

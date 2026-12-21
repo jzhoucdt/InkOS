@@ -254,11 +254,11 @@ export function CanvasInteractionProvider({ children, onOpenPdf }: { children: R
     [setActiveTarget, getActiveTarget, isWriting, subscribeWriting, registerLazyTarget, getCanvasCenter, getCanvasCamera, fitCanvas, zoomCanvas, revealSearchResult, notify]);
   const targetCommands = useMemo(() => ({ signals, palm, register, setActiveTarget, setWriting, spaceHeld, onOpenPdf, notify, clearSearchFocus, reportSelection }),
     [signals, palm, register, setActiveTarget, setWriting, spaceHeld, onOpenPdf, notify, clearSearchFocus, reportSelection]);
-  return <CanvasInteraction.Provider value={interaction}>
-    <CanvasSurfaceInteraction.Provider value={commands}>
-      <CanvasTargetInteraction.Provider value={targetCommands}>{children}</CanvasTargetInteraction.Provider>
-    </CanvasSurfaceInteraction.Provider>
-  </CanvasInteraction.Provider>;
+  return <CanvasInteraction value={interaction}>
+    <CanvasSurfaceInteraction value={commands}>
+      <CanvasTargetInteraction value={targetCommands}>{children}</CanvasTargetInteraction>
+    </CanvasSurfaceInteraction>
+  </CanvasInteraction>;
 }
 
 export function useCanvasInteraction() {
