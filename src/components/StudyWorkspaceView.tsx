@@ -202,9 +202,9 @@ function StudyPaneSurface({ isFocused, children, onPointerDown, onPointerDownCap
   }, []);
 
   return <div ref={surface} className="study-pane-content" onPointerDown={onPointerDown} onPointerDownCapture={onPointerDownCapture}>
-    <CanvasPaneOffscreenContext.Provider value={!isFocused && outside}>
+    <CanvasPaneOffscreenContext value={!isFocused && outside}>
       {children}
-    </CanvasPaneOffscreenContext.Provider>
+    </CanvasPaneOffscreenContext>
   </div>;
 }
 
@@ -1289,7 +1289,7 @@ export const StudyWorkspaceView = memo(function StudyWorkspaceView({ doc: rootDo
     </DockGroup>;
   };
 
-  return <WorkspaceSyncContext.Provider value={syncContext}><SpatialLinkContext.Provider value={linkContext}>
+  return <WorkspaceSyncContext value={syncContext}><SpatialLinkContext value={linkContext}>
     <div className={popout ? 'study-workspace ink-popout-workspace' : 'study-workspace'} data-linking={linkingDraft ? 'true' : undefined} data-following={following ? 'true' : undefined}
       data-time-machine-open={timeMachineOpen ? 'true' : undefined}
       onDragOver={(event) => {
@@ -1427,5 +1427,5 @@ export const StudyWorkspaceView = memo(function StudyWorkspaceView({ doc: rootDo
         <button type="button" className="study-handoff-dismiss" onClick={dismissHandoff}>忽略</button>
       </LiquidSurface>}
     </div>
-  </SpatialLinkContext.Provider></WorkspaceSyncContext.Provider>;
+  </SpatialLinkContext></WorkspaceSyncContext>;
 }, sameWorkspaceViewProps);
