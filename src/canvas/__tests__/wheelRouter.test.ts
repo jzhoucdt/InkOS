@@ -101,4 +101,58 @@ describe('pen wheel routing', () => {
     expect(zoom).toHaveBeenCalledOnce();
     expect(routed).not.toHaveBeenCalled();
   });
+
+  it.each(['pointerup', 'pointercancel'] as const)('skips contact hit tests and routes the first wheel at the final %s position', (endType) => {
+    const workspace = document.createElement('div');
+    workspace.innerHTML = `<div class="ink-canvas" data-target-id="board:routing"><span></span></div>
+      <div class="pdf-viewport"><div class="ink-canvas" data-target-id="pdf-page:doc:1"></div></div>`;
+    const pdf = workspace.querySelector('.pdf-viewport')!;
+    const control = workspace.querySelector('.ink-canvas')!.firstElementChild!;
+    const hitTest = vi.fn(() => control);
+    const router = createPenWheelRouter(hitTest);
+    workspace.addEventListener('wheel', router.route, { capture: true });
+    const routed = vi.fn((event: Event) => {
+      event.preventDefault();
+      return (event as CustomEvent<WheelInput>).detail;
+    });
+    control.addEventListener(ROUTED_WHEEL_EVENT, routed);
+
+    router.observePointer({
+      type: 'pointerdown', pointerType: 'pen', clientX: 10, clientY: 20, timeStamp: 1, pressure: 0.6, buttons: 1,
+    });
+    for (let index = 1; index <= 240; index++) {
+      router.observePointer({
+        type: 'pointermove', pointerType: 'pen', clientX: 10 + index, clientY: 20 + index, timeStamp: 1 + index * 4, pressure: 0.6, buttons: 1,
+      });
+    }
+    expect(hitTest).not.toHaveBeenCalled();
+    expect(router.getState()).toMatchObject({
+      penInContact: true,
+      lastPenHover: { x: 250, y: 260, time: 961 },
+      dwellMs: 0,
+    });
+
+    router.observePointer({
+      type: endType, pointerType: 'pen', clientX: 275, clientY: 285, timeStamp: 965, pressure: 0, buttons: 0,
+    });
+    expect(router.getState()).toMatchObject({
+      penInContact: false,
+      lastPenHover: { x: 275, y: 285, time: 965 },
+      velocityPxPerFrame: 0,
+      dwellMs: 0,
+    });
+
+    expect(hitTest).not.toHaveBeenCalled();
+    const wheelAfterLift = new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: -40 });
+    expect(pdf.firstElementChild!.dispatchEvent(wheelAfterLift)).toBe(false);
+    expect(hitTest).toHaveBeenCalledExactlyOnceWith(275, 285);
+    expect(routed).toHaveBeenCalledOnce();
+    expect(routed.mock.results[0].value).toMatchObject({ clientX: 275, clientY: 285, deltaY: -40 });
+
+    router.observePointer({
+      type: 'pointermove', pointerType: 'pen', clientX: 252, clientY: 262, timeStamp: 980, pressure: 0, buttons: 0,
+    });
+    expect(hitTest).toHaveBeenCalledTimes(2);
+    expect(hitTest).toHaveBeenLastCalledWith(252, 262);
+  });
 });

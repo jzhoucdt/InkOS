@@ -82,11 +82,17 @@ export interface PendingEraseChange {
   inserted: Set<Stroke>;
 }
 
+export interface CachedStrokeIndex {
+  source: Stroke[] | undefined;
+  index: StrokeSpatialIndex;
+}
+
 export interface EraseSession {
   source: Stroke[] | undefined;
   index: StrokeSpatialIndex;
   owners: WeakMap<Stroke, Stroke>;
   replacements: Map<Stroke, Stroke[]>;
+  removedOriginals?: Set<Stroke>;
   pending: Map<Stroke, PendingEraseChange>;
   frame?: number;
 }
@@ -481,6 +487,7 @@ export interface InkStoreRuntime {
   checkpointInFlight?: CheckpointBatch;
   pdfJumpNonce: number;
   eraseSessions: Map<CanvasTargetId, EraseSession>;
+  targetStrokeIndexes: Map<CanvasTargetId, CachedStrokeIndex>;
   erasePreviewListeners: Map<CanvasTargetId, Set<ErasePreviewListener>>;
   library: {
     updateCanvasSettings: typeof updateCanvasSettings;
@@ -529,7 +536,7 @@ export interface InkStoreRuntime {
   routeEntityInsertion: <T extends { targetId: CanvasTargetId; layerId?: LayerId }>(entity: T, autoId: LayerId, explicitId?: LayerId) => T | null;
   discardEraseSession: (targetId: CanvasTargetId) => EraseSession | undefined;
   resetPublishedErasePreview: (targetId: CanvasTargetId, session: EraseSession) => void;
-  clearErasePreview: (targetId: CanvasTargetId) => void;
+  clearErasePreview: (targetId: CanvasTargetId, revertIndex?: boolean) => void;
   workspaceCache: (db?: typeof inkDb) => WorkspaceCache;
   workspaceEntry: (cache: WorkspaceCache, workspaceId: string) => WorkspaceCacheEntry;
   scheduleWorkspaceLimit: (cache: WorkspaceCache) => void;
@@ -738,10 +745,35 @@ export function applyChanges<T extends { id: string }>(
   removed: Positioned<T>[],
   inserted: Positioned<T>[],
 ): T[] {
-  const replacedIds = new Set([...removed, ...inserted].map(({ entity }) => entity.id));
-  const next = (items ?? []).filter(({ id }) => !replacedIds.has(id));
-  for (const { entity, index } of inserted) next.splice(index, 0, entity);
-  return next;
+  const replacedIds = new Set<string>();
+  for (let position = 0; position < removed.length; position += 1) replacedIds.add(removed[position].entity.id);
+  for (let position = 0; position < inserted.length; position += 1) replacedIds.add(inserted[position].entity.id);
+
+  const source = items ?? [];
+  const survivors: T[] = [];
+  for (let position = 0; position < source.length; position += 1) {
+    const item = source[position];
+    if (!replacedIds.has(item.id)) survivors.push(item);
+  }
+  if (inserted.length === 0) return survivors;
+
+  const result: T[] = [];
+  let survivorIndex = 0;
+  for (let position = 0; position < inserted.length; position += 1) {
+    const { entity, index } = inserted[position];
+    if (index < result.length || index < 0 || !Number.isInteger(index)) {
+      while (survivorIndex < survivors.length) result.push(survivors[survivorIndex++]);
+      for (let remaining = position; remaining < inserted.length; remaining += 1) {
+        result.splice(inserted[remaining].index, 0, inserted[remaining].entity);
+      }
+      return result;
+    }
+    const targetSurvivors = Math.min(index - result.length, survivors.length - survivorIndex);
+    for (let count = 0; count < targetSurvivors; count += 1) result.push(survivors[survivorIndex++]);
+    result.push(entity);
+  }
+  while (survivorIndex < survivors.length) result.push(survivors[survivorIndex++]);
+  return result;
 }
 
 export function compareTargetRows(left: TargetRows, right: TargetRows): number {

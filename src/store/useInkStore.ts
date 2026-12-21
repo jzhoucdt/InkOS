@@ -15,6 +15,7 @@ import { initialLibrary } from './libraryState';
 import { readPopoutInkCheckpoint } from './popoutInkCheckpoint';
 import type { CanvasTargetId } from '../types/ink';
 import {
+  applyChanges,
   emptyPendingEntities,
   errorMessage,
   getIncrementalStrokeChanges,
@@ -56,6 +57,7 @@ export { DEFAULT_WHEEL_SLOTS } from './toolSets';
 export { MAX_PDF_MARGIN_PX } from '../pdf/margin';
 export {
   AI_AUTHOR_KEY,
+  applyChanges,
   authorFilterHelper,
   clampWorkspaceSidebarWidth,
   CURRENT_SETTINGS_VERSION,
@@ -100,6 +102,7 @@ export const useInkStore = create<InkStore>()((set, get, api) => {
     contentRevision: 0,
     pdfJumpNonce: 0,
     eraseSessions: new Map(),
+    targetStrokeIndexes: new Map(),
     erasePreviewListeners: new Map(),
     library: {
       updateCanvasSettings: (...args) => updateCanvasSettings(...args),
@@ -116,6 +119,7 @@ export const useInkStore = create<InkStore>()((set, get, api) => {
       runtime.workspaceCaches = new WeakMap();
       const sessions = [...runtime.eraseSessions];
       for (const [targetId] of sessions) runtime.discardEraseSession(targetId);
+      runtime.targetStrokeIndexes.clear();
       setStoreState(state, true);
       for (const [targetId, session] of sessions) runtime.resetPublishedErasePreview(targetId, session);
     } else if (replace) {

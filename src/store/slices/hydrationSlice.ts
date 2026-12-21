@@ -72,6 +72,7 @@ export function createHydrationSlice(set: InkSetState, get: InkGetState, runtime
       runtime.discardEraseSession(targetId);
       runtime.resetPublishedErasePreview(targetId, session);
     }
+    runtime.targetStrokeIndexes.clear();
     set({
       ...initialLibrary,
       strokesByTarget: {},
@@ -416,6 +417,9 @@ export function createHydrationSlice(set: InkSetState, get: InkGetState, runtime
       if (!remove(target)) continue;
       runtime.discardEraseSession(target);
       removedSessions.set(target, session);
+    }
+    for (const target of [...runtime.targetStrokeIndexes.keys()]) {
+      if (remove(target)) runtime.targetStrokeIndexes.delete(target);
     }
     cache.entries.delete(workspaceId);
     set({

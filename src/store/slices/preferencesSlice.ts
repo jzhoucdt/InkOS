@@ -280,6 +280,7 @@ export function migrateStoredPreferences(stored: Partial<InkPreferences> | undef
       ...stored.workspaceSettings,
       wheelZoomSensitivity: stored.workspaceSettings?.wheelZoomSensitivity ?? defaultWorkspaceSettings.wheelZoomSensitivity,
       copyWithPaperBackground: stored.workspaceSettings?.copyWithPaperBackground ?? defaultWorkspaceSettings.copyWithPaperBackground,
+      singleKeyShortcutsEnabled: stored.workspaceSettings?.singleKeyShortcutsEnabled ?? defaultWorkspaceSettings.singleKeyShortcutsEnabled,
     };
   }
   if (version < 11 && typeof result.magneticSnapEnabled !== 'boolean') {
@@ -447,7 +448,14 @@ export function createPreferencesSlice(set: InkSetState, get: InkGetState, runti
       themeSettings: {
         ...defaultPreferences.themeSettings, ...stored?.themeSettings, ...runtime.pendingPreferences.themeSettings,
       },
-      workspaceSettings: { ...defaultWorkspaceSettings, ...stored?.workspaceSettings, ...runtime.pendingPreferences.workspaceSettings },
+      workspaceSettings: {
+        ...defaultWorkspaceSettings,
+        ...stored?.workspaceSettings,
+        ...runtime.pendingPreferences.workspaceSettings,
+        singleKeyShortcutsEnabled: runtime.pendingPreferences.workspaceSettings?.singleKeyShortcutsEnabled
+          ?? stored?.workspaceSettings?.singleKeyShortcutsEnabled
+          ?? defaultWorkspaceSettings.singleKeyShortcutsEnabled,
+      },
     };
     const healedServerUrl = healTauriServerUrl(preferences.workspaceSettings.serverUrl, suiteConfig.cloud?.defaultServerUrl);
     if (healedServerUrl !== preferences.workspaceSettings.serverUrl) {

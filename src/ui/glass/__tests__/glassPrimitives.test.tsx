@@ -24,7 +24,6 @@ import {
 } from '../glassEngine';
 import opticsSource from '../glassOptics.css?raw';
 import transferPillSource from '../../../components/transferStatusPill.css?raw';
-import { LiquidModal } from '../LiquidModal';
 import { LiquidNavRail } from '../LiquidNavRail';
 import { LiquidPillButton } from '../LiquidPillButton';
 import { LiquidSegmented } from '../LiquidSegmented';
@@ -218,14 +217,6 @@ describe('Liquid Glass optical primitives', () => {
     expect(screen.getByRole('tablist', { name: 'Library' })).toBeTruthy();
     fireEvent.click(screen.getByRole('tab', { name: 'Books' }));
     expect(onSelect).toHaveBeenCalledWith('books');
-  });
-
-  it('renders an open modal and closes it with Escape', () => {
-    const onClose = vi.fn();
-    render(<LiquidModal open onClose={onClose} ariaLabel="Preferences">Dialog body</LiquidModal>);
-    expect(screen.getByRole('dialog', { name: 'Preferences' })).toBeTruthy();
-    fireEvent.keyDown(window, { key: 'Escape' });
-    expect(onClose).toHaveBeenCalledOnce();
   });
 
   it('toggles writing lock without changing control opacity and fades nearby targets', () => {

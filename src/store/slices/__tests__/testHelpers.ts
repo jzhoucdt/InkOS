@@ -15,6 +15,7 @@ export function createTestRuntime(): InkStoreRuntime {
     contentRevision: 0,
     pdfJumpNonce: 0,
     eraseSessions: new Map(),
+    targetStrokeIndexes: new Map(),
     erasePreviewListeners: new Map(),
     library: {
       updateCanvasSettings: async () => undefined,

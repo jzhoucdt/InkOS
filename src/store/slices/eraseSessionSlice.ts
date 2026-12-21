@@ -1,9 +1,13 @@
 import { strokeBounds, type Point } from '../../canvas/geometry';
-import { computePointsBBox, sliceStrokeByEraser, StrokeSpatialIndex } from '../../engine/spatialIndex';
+import {
+  computePointsBBox, createEraserSegmentIndex, sliceStrokeByEraserBatch, StrokeSpatialIndex,
+  type EraserSegmentIndex,
+} from '../../engine/spatialIndex';
 import type { CanvasTargetId, EraserMode, Stroke } from '../../types/ink';
 import {
   getIncrementalStrokeChanges,
   strokeEraseEdit,
+  type CachedStrokeIndex,
   type ErasePreviewChange,
   type ErasePreviewListener,
   type EraseReplacements,
@@ -72,8 +76,33 @@ export function createEraseSessionSlice(set: InkSetState, get: InkGetState, runt
     notifyErasePreview(targetId, changes);
   }
 
-  function clearErasePreview(targetId: CanvasTargetId): void {
+  function syncTargetStrokeIndex(targetId: CanvasTargetId, source: Stroke[] | undefined): CachedStrokeIndex {
+    const existing = runtime.targetStrokeIndexes.get(targetId);
+    if (!existing) {
+      const created: CachedStrokeIndex = { source, index: new StrokeSpatialIndex(source) };
+      runtime.targetStrokeIndexes.set(targetId, created);
+      return created;
+    }
+    if (existing.source !== source) {
+      const { removed, inserted } = getIncrementalStrokeChanges(existing.source, source ?? []);
+      for (const stroke of removed) existing.index.remove(stroke.id);
+      for (const stroke of inserted) existing.index.insert(stroke);
+      existing.source = source;
+    }
+    return existing;
+  }
+
+  function revertEraseSessionIndex(session: EraseSession): void {
+    if (!session.replacements.size) return;
+    for (const [original, fragments] of session.replacements) {
+      for (const fragment of fragments) session.index.remove(fragment.id);
+      if (!session.removedOriginals?.has(original)) session.index.insert(original);
+    }
+  }
+
+  function clearErasePreview(targetId: CanvasTargetId, revertIndex = true): void {
     const session = discardEraseSession(targetId);
+    if (session && revertIndex) revertEraseSessionIndex(session);
     if (session && get().hydratedWorkspaceIds.length > MAX_HYDRATED_WORKSPACES_LIMIT) {
       runtime.scheduleWorkspaceLimit(runtime.workspaceCache());
     }
@@ -95,9 +124,10 @@ export function createEraseSessionSlice(set: InkSetState, get: InkGetState, runt
     beginEraseSession: (targetId: CanvasTargetId) => {
       clearErasePreview(targetId);
       const source = get().strokesByTarget[targetId];
+      const { index } = syncTargetStrokeIndex(targetId, source);
       runtime.eraseSessions.set(targetId, {
         source,
-        index: new StrokeSpatialIndex(source),
+        index,
         owners: new WeakMap(),
         replacements: new Map(),
         pending: new Map(),
@@ -111,17 +141,26 @@ export function createEraseSessionSlice(set: InkSetState, get: InkGetState, runt
       if (session.source !== source) {
         const { removed, inserted } = getIncrementalStrokeChanges(session.source, source ?? []);
         for (const stroke of removed) {
+          if (session.replacements.has(stroke)) {
+            session.removedOriginals ??= new Set();
+            session.removedOriginals.add(stroke);
+          }
           for (const part of session.replacements.get(stroke) ?? [stroke]) session.index.remove(part.id);
         }
         for (const stroke of inserted) {
+          session.removedOriginals?.delete(stroke);
           for (const part of session.replacements.get(stroke) ?? [stroke]) session.index.insert(part);
         }
         session.source = source;
+        const cached = runtime.targetStrokeIndexes.get(targetId);
+        if (cached && cached.index === session.index) cached.source = source;
       }
       const layers = runtime.editableStrokeLayers(state, targetId);
+      let eraserBatch: EraserSegmentIndex | undefined;
       for (const stroke of session.index.queryViewport(computePointsBBox(points, radius))) {
         if (!layers(stroke)) continue;
-        const slices = sliceStrokeByEraser(stroke, points, radius + stroke.brush.size * .25);
+        eraserBatch ??= createEraserSegmentIndex(points);
+        const slices = sliceStrokeByEraserBatch(stroke, eraserBatch, radius + stroke.brush.size * .25);
         if (slices.length === 1 && slices[0] === stroke) continue;
 
         const original = session.owners.get(stroke) ?? stroke;
@@ -179,14 +218,26 @@ export function createEraseSessionSlice(set: InkSetState, get: InkGetState, runt
     commitEraseSession: (targetId: CanvasTargetId) => {
       const session = runtime.eraseSessions.get(targetId);
       if (!session) return;
+      let committedCleanly = false;
       if (session.replacements.size) {
         const state = get();
+        const beforeSource = state.strokesByTarget[targetId];
         const layers = runtime.editableStrokeLayers(state, targetId);
-        runtime.commit(targetId, strokeEraseEdit(state.strokesByTarget[targetId] ?? [], (stroke) =>
-          layers(stroke) ? session.replacements.get(stroke) : undefined));
+        const edit = strokeEraseEdit(beforeSource ?? [], (stroke) =>
+          layers(stroke) ? session.replacements.get(stroke) : undefined);
+        runtime.commit(targetId, edit);
+        const afterSource = get().strokesByTarget[targetId];
+        const activeReplacementCount = session.replacements.size - (session.removedOriginals?.size ?? 0);
+        if (afterSource !== beforeSource && session.source === beforeSource && edit.removed.length === activeReplacementCount) {
+          committedCleanly = true;
+          const cached = runtime.targetStrokeIndexes.get(targetId);
+          if (cached && cached.index === session.index) cached.source = afterSource;
+        }
+      } else {
+        committedCleanly = true;
       }
-      clearErasePreview(targetId);
+      clearErasePreview(targetId, !committedCleanly);
     },
-    cancelEraseSession: clearErasePreview,
+    cancelEraseSession: (targetId: CanvasTargetId) => clearErasePreview(targetId),
   };
 }
