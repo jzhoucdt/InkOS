@@ -372,4 +372,151 @@ describe('static ink tiles', () => {
     expect(vi.mocked(drawStroke).mock.calls.slice(-2).map(([, stroke]) => stroke.id)).toEqual(['upper', 'lower']);
     expect(cache.renderStats().repaintPixels).toBeGreaterThan(0);
   });
+
+  it('skips reorder scans and array cloning when strokes reference is unchanged', () => {
+    vi.stubGlobal('OffscreenCanvas', TestOffscreenCanvas);
+    const cache = new InkTileCache();
+    const ctx = makeContext();
+    const base = makeStroke();
+    const raw = Array.from({ length: 40 }, (_, i) => {
+      const points = base.points.map((point) => ({ ...point, x: 40 + (i % 8) * 60 + (point.x - 500) }));
+      return { ...base, id: `s-${i}`, points, bbox: strokeBounds({ ...base, points }) };
+    });
+    const accessed: (string | symbol)[] = [];
+    const strokes = new Proxy(raw, {
+      get(target, prop, receiver) {
+        if (prop === Symbol.iterator || (typeof prop === 'string' && /^\d+$/.test(prop))) accessed.push(prop);
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    const index = new StrokeSpatialIndex(raw);
+    const order = new Map(raw.map((s, i) => [s.id, i]));
+    const content = { strokes, index, order, layers: new Set(['main']), hidden: new Set<string>(), darkPaper: false };
+
+    cache.setContent(content);
+    cache.paint(ctx as unknown as CanvasRenderingContext2D, { x: 0, y: 0, zoom: 1 }, 1, 1, vi.fn());
+    accessed.length = 0;
+
+    // Erase preview / mask peek style update passing a fresh content object with the same strokes reference
+    const dirty = cache.setContent({ ...content }, { removed: [], inserted: [raw[0]] });
+    expect(dirty).toEqual([raw[0].bbox]);
+    expect(accessed).toEqual([]);
+
+    // No-op / fade removal style update with the same strokes reference
+    const noopDirty = cache.setContent({ ...content });
+    expect(noopDirty).toEqual([]);
+    expect(accessed).toEqual([]);
+  });
+
+  it('short-circuits reorder scans on single and batch tail appends and tail removals in O(K)', () => {
+    vi.stubGlobal('OffscreenCanvas', TestOffscreenCanvas);
+    const cache = new InkTileCache();
+    const ctx = makeContext();
+    const base = makeStroke();
+    const makeAt = (id: string, x: number): Stroke => {
+      const points = base.points.map((point) => ({ ...point, x: x + (point.x - 500) }));
+      return { ...base, id, points, bbox: strokeBounds({ ...base, points }) };
+    };
+    const track = (arr: Stroke[]) => {
+      const reads: (string | symbol)[] = [];
+      const proxy = new Proxy(arr, {
+        get(target, prop, receiver) {
+          if (prop === Symbol.iterator || (typeof prop === 'string' && /^\d+$/.test(prop))) reads.push(prop);
+          return Reflect.get(target, prop, receiver);
+        },
+      });
+      return { proxy, reads };
+    };
+
+    const initialRaw = Array.from({ length: 30 }, (_, i) => makeAt(`s-${i}`, 20 + i * 10));
+    const initial = track(initialRaw);
+    const index = new StrokeSpatialIndex(initialRaw);
+    const order = new Map(initialRaw.map((s, i) => [s.id, i]));
+    const baseContent = { index, order, layers: new Set(['main']), hidden: new Set<string>(), darkPaper: false };
+    cache.setContent({ ...baseContent, strokes: initial.proxy });
+    cache.paint(ctx as unknown as CanvasRenderingContext2D, { x: 0, y: 0, zoom: 1 }, 1, 1, vi.fn());
+    initial.reads.length = 0;
+
+    // Single-stroke tail append
+    const appendedOne = makeAt('s-30', 600);
+    index.insert(appendedOne);
+    order.set(appendedOne.id, 30);
+    const afterOne = track([...initialRaw, appendedOne]);
+    const dirtyOne = cache.setContent({ ...baseContent, strokes: afterOne.proxy }, { removed: [], inserted: [appendedOne] });
+    expect(dirtyOne).toEqual([appendedOne.bbox]);
+    expect(initial.reads).toEqual([]);
+    expect(afterOne.reads).toEqual(['30']);
+
+    // Batch tail append
+    const batchA = makeAt('s-31', 620);
+    const batchB = makeAt('s-32', 640);
+    index.insert(batchA);
+    index.insert(batchB);
+    order.set(batchA.id, 31);
+    order.set(batchB.id, 32);
+    const afterBatch = track([...initialRaw, appendedOne, batchA, batchB]);
+    afterOne.reads.length = 0;
+    const dirtyBatch = cache.setContent({ ...baseContent, strokes: afterBatch.proxy }, { removed: [], inserted: [batchA, batchB] });
+    expect(dirtyBatch).toEqual([batchA.bbox, batchB.bbox]);
+    expect(afterOne.reads).toEqual([]);
+    expect(afterBatch.reads).toEqual(['31', '32']);
+
+    // Batch tail removal
+    index.remove(batchA.id);
+    index.remove(batchB.id);
+    order.delete(batchA.id);
+    order.delete(batchB.id);
+    const afterPop = track([...initialRaw, appendedOne]);
+    afterBatch.reads.length = 0;
+    const dirtyPop = cache.setContent({ ...baseContent, strokes: afterPop.proxy }, { removed: [batchA, batchB], inserted: [] });
+    expect(dirtyPop).toEqual([batchA.bbox, batchB.bbox]);
+    expect(afterBatch.reads).toEqual(['31', '32']);
+    expect(afterPop.reads).toEqual([]);
+  });
+
+  it('falls back to reorder detection for mid-array edits and unrecorded reorders with tail appends', () => {
+    vi.stubGlobal('OffscreenCanvas', TestOffscreenCanvas);
+    const cache = new InkTileCache();
+    const ctx = makeContext();
+    const baseline = makeStroke();
+    const points = baseline.points.map((point) => ({ ...point, x: point.x - 400 }));
+    const lower = { ...baseline, id: 'lower', points, bbox: strokeBounds({ ...baseline, points }) };
+    const upper = { ...lower, id: 'upper', brush: { ...lower.brush, color: '#c04040' } };
+    const extraPoints = baseline.points.map((point) => ({ ...point, x: point.x + 120 }));
+    const extra = { ...baseline, id: 'extra', points: extraPoints, bbox: strokeBounds({ ...baseline, points: extraPoints }) };
+    const layers = new Set(['main']);
+    const hidden = new Set<string>();
+    const paint = (strokes: Stroke[], strokeChanges?: { removed: readonly Stroke[]; inserted: readonly Stroke[] }) => {
+      const order = new Map(strokes.map((stroke, i) => [stroke.id, i]));
+      const dirty = cache.setContent({ strokes, index: new StrokeSpatialIndex(strokes), order, layers,
+        hidden, darkPaper: false }, strokeChanges);
+      cache.paint(ctx as unknown as CanvasRenderingContext2D, { x: 0, y: 0, zoom: 1 }, 1, 1, vi.fn());
+      return dirty;
+    };
+
+    // Initial state: [lower, upper]
+    paint([lower, upper]);
+    vi.mocked(drawStroke).mockClear();
+
+    // Unrecorded reorder + tail append: [upper, lower, extra] must still detect the reorder of lower/upper
+    const reorderDirty = paint([upper, lower, extra]);
+    expect(reorderDirty).toContainEqual(extra.bbox);
+    expect(reorderDirty.some((box) => box === lower.bbox || box === upper.bbox)).toBe(true);
+    expect(vi.mocked(drawStroke).mock.calls.filter(([, s]) => s.id === 'upper' || s.id === 'lower').map(([, s]) => s.id))
+      .toEqual(['upper', 'lower']);
+
+    // Mid-array insertion: [upper, inserted, lower, extra] must not falsely hit tail fast path
+    const midPoints = baseline.points.map((point) => ({ ...point, x: point.x - 400, y: 80 }));
+    const mid = { ...baseline, id: 'mid', points: midPoints, bbox: strokeBounds({ ...baseline, points: midPoints }) };
+    vi.mocked(drawStroke).mockClear();
+    const midDirty = paint([upper, mid, lower, extra], { removed: [], inserted: [mid] });
+    expect(midDirty).toContainEqual(mid.bbox);
+    expect(vi.mocked(drawStroke).mock.calls.map(([, s]) => s.id)).toEqual(['upper', 'mid', 'lower']);
+
+    // Mid-array removal: [upper, lower, extra]
+    vi.mocked(drawStroke).mockClear();
+    const removeMidDirty = paint([upper, lower, extra], { removed: [mid], inserted: [] });
+    expect(removeMidDirty).toContainEqual(mid.bbox);
+    expect(vi.mocked(drawStroke).mock.calls.map(([, s]) => s.id)).toEqual(['upper', 'lower']);
+  });
 });

@@ -295,6 +295,27 @@ function reorderedStrokes(previous: readonly Stroke[], current: readonly Stroke[
   return common.flatMap(({ stroke }, index) => stable.has(index) ? [] : [stroke]);
 }
 
+function isPureTailDelta(
+  previous: readonly Stroke[],
+  current: readonly Stroke[],
+  changes: { removed: readonly Stroke[]; inserted: readonly Stroke[] },
+): boolean {
+  const { removed, inserted } = changes;
+  if (!removed.length && inserted.length > 0 && previous.length + inserted.length === current.length) {
+    for (let i = 0; i < inserted.length; i++) {
+      if (current[previous.length + i] !== inserted[i]) return false;
+    }
+    return true;
+  }
+  if (!inserted.length && removed.length > 0 && previous.length - removed.length === current.length) {
+    for (let i = 0; i < removed.length; i++) {
+      if (previous[current.length + i] !== removed[i]) return false;
+    }
+    return true;
+  }
+  return false;
+}
+
 type InkFootprint = Pick<LiveInk, 'stroke' | 'geometry' | 'bounds' | 'snappedShape' | 'rulerSnap'>;
 
 export function overlayDamage(before: InkFootprint, after: InkFootprint): BBox | undefined {
@@ -442,7 +463,7 @@ export class InkTileCache {
       this.tiles.clear();
       this.contentRevision++;
       this.contentDirty = undefined;
-      this.orderedStrokes = [...content.strokes];
+      this.orderedStrokes = content.strokes;
       return [];
     }
     const changed: BBox[] = [];
@@ -466,12 +487,17 @@ export class InkTileCache {
       }
       for (const stroke of afterById.values()) if (contentShown(content, stroke)) changed.push(stroke.bbox);
     }
-    const moved = reorderedStrokes(this.orderedStrokes, content.strokes);
-    if (moved.length) {
-      this.contentRevision++;
-      for (const stroke of moved) changed.push(stroke.bbox);
+    if (before.strokes !== content.strokes) {
+      const trustedDelta = Boolean(strokeChanges || (changes && 'recorded' in changes && changes.recorded));
+      if (!(trustedDelta && changes && isPureTailDelta(this.orderedStrokes, content.strokes, changes))) {
+        const moved = reorderedStrokes(this.orderedStrokes, content.strokes);
+        if (moved.length) {
+          this.contentRevision++;
+          for (const stroke of moved) changed.push(stroke.bbox);
+        }
+      }
+      this.orderedStrokes = content.strokes;
     }
-    this.orderedStrokes = [...content.strokes];
     for (const box of changed) this.contentDirty?.push(box);
     if (!changed.length || !this.tiles.size) return changed;
     const ranges = changed.map((box) => ({
