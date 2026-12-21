@@ -1,14 +1,14 @@
 """Workspace-scoped public links and real-time collaboration."""
 
 import asyncio
-from collections import deque
+from collections import OrderedDict, deque
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 import hashlib
 import hmac
 from inspect import isawaitable
-from ipaddress import ip_address
+from ipaddress import IPv4Address, IPv6Address, ip_address
 import json
 import logging
 import math
@@ -26,7 +26,12 @@ from starlette.middleware.errors import ServerErrorMiddleware
 
 from .blob_transfer import SHA256_RE
 from .collab_canvas import CanvasPrivacy, CanvasRuleError, canvas_authorship, canvas_privacy
-from .config import ws_coalesce_interval_ms, ws_peer_ephemeral_rate_limit, ws_room_egress_bytes_per_sec
+from .config import (
+    trusted_proxy_networks,
+    ws_coalesce_interval_ms,
+    ws_peer_ephemeral_rate_limit,
+    ws_room_egress_bytes_per_sec,
+)
 from .db import SHARE_ANNOTATIONS, Database, SnapshotConflict, owner_digest, wire_operation
 from .room_strokes import decode_room_stroke, encode_room_stroke, legacy_room_stroke
 from .services.acl_service import PermissionDeniedError, UserIdentity
@@ -54,6 +59,7 @@ _HIGH_FREQ_EPHEMERAL_TYPES = frozenset({"cursor", "stroke-live", "laser", "viewp
 _EPHEMERAL_QUEUE_HEADROOM = 32
 _WINDOW_SECONDS = 60
 _WINDOW_LIMIT = 20
+_WINDOW_MAX_ENTRIES = 10_000
 _PBKDF2_ITERATIONS = 600_000
 _PRIVACY_HEADERS = {
     "X-Robots-Tag": "noindex, nofollow",
@@ -164,43 +170,92 @@ def _verify_password(share: dict, password: str) -> bool:
     return hmac.compare_digest(digest, stored)
 
 
+def _parse_ip(raw: str) -> IPv4Address | IPv6Address | None:
+    try:
+        addr = ip_address(raw.strip())
+    except ValueError:
+        return None
+    if isinstance(addr, IPv6Address) and addr.ipv4_mapped is not None:
+        return addr.ipv4_mapped
+    return addr
+
+
 def _client_ip(connection: Request | WebSocket) -> str:
-    for value in (
-        connection.headers.get("x-real-ip", ""),
-        connection.headers.get("x-forwarded-for", "").split(",", 1)[0],
-        connection.client.host if connection.client else "",
-    ):
-        try:
-            return str(ip_address(value.strip()))
-        except ValueError:
-            continue
-    return connection.client.host if connection.client else "unknown"
+    peer_host = connection.client.host if connection.client and connection.client.host else ""
+    if not peer_host:
+        return "unknown"
+    peer_ip = _parse_ip(peer_host)
+    trusted = trusted_proxy_networks()
+    if peer_ip is None or not trusted or not any(peer_ip in net for net in trusted):
+        return str(peer_ip) if peer_ip is not None else peer_host
+
+    xff = connection.headers.get("x-forwarded-for")
+    if xff is not None:
+        if not xff.strip():
+            return str(peer_ip)
+        for hop in reversed(xff.split(",")):
+            hop_ip = _parse_ip(hop)
+            if hop_ip is None:
+                return str(peer_ip)
+            if not any(hop_ip in net for net in trusted):
+                return str(hop_ip)
+        return str(peer_ip)
+
+    real_ip = _parse_ip(connection.headers.get("x-real-ip", ""))
+    return str(real_ip) if real_ip is not None else str(peer_ip)
 
 
 class SlidingWindow:
-    def __init__(self):
-        self._entries: dict[str, deque[float]] = {}
+    def __init__(
+        self,
+        *,
+        limit: int = _WINDOW_LIMIT,
+        window_seconds: int = _WINDOW_SECONDS,
+        max_entries: int = _WINDOW_MAX_ENTRIES,
+    ):
+        self._limit = limit
+        self._window_seconds = window_seconds
+        self._max_entries = max(1, max_entries)
+        self._entries: OrderedDict[str, deque[float]] = OrderedDict()
         self._next_sweep = 0.0
         self._lock = Lock()
+
+    def _sweep_expired(self, cutoff: float) -> None:
+        expired = [k for k, hits in self._entries.items() if not hits or hits[-1] <= cutoff]
+        for k in expired:
+            del self._entries[k]
 
     def check(self, key: str, *, record: bool = False) -> None:
         with self._lock:
             now = time.monotonic()
-            cutoff = now - _WINDOW_SECONDS
+            cutoff = now - self._window_seconds
             if now >= self._next_sweep:
-                self._entries = {key: hits for key, hits in self._entries.items() if hits[-1] > cutoff}
-                self._next_sweep = now + _WINDOW_SECONDS
+                self._sweep_expired(cutoff)
+                self._next_sweep = now + self._window_seconds
             hits = self._entries.get(key)
             if hits is not None:
                 while hits and hits[0] <= cutoff:
                     hits.popleft()
-                if len(hits) >= _WINDOW_LIMIT:
+                if len(hits) >= self._limit:
+                    self._entries.move_to_end(key)
                     wait = max(1, math.ceil(hits[0] - cutoff))
                     raise HTTPException(429, "Too many requests", headers={"Retry-After": str(wait)})
             if record:
-                self._entries.setdefault(key, deque()).append(now)
-            elif hits is not None and not hits:
-                del self._entries[key]
+                if hits is None:
+                    if len(self._entries) >= self._max_entries:
+                        self._sweep_expired(cutoff)
+                        while len(self._entries) >= self._max_entries:
+                            self._entries.popitem(last=False)
+                    hits = deque()
+                    self._entries[key] = hits
+                else:
+                    self._entries.move_to_end(key)
+                hits.append(now)
+            elif hits is not None:
+                if not hits:
+                    del self._entries[key]
+                else:
+                    self._entries.move_to_end(key)
 
 
 def _resources(document: dict) -> list[dict]:
@@ -1006,6 +1061,7 @@ class ShareService:
         if isinstance(self.hub, ShareRoomHub):
             self.hub.on_commit = self.notify_commit
         self._failed_auth = SlidingWindow()
+        self._failed_token_auth = SlidingWindow()
         self._ocr_requests = SlidingWindow()
         self._session_key = secrets.token_bytes(32)
         self._room_locks: dict[str, _RoomLock] = {}
@@ -1305,10 +1361,14 @@ class ShareService:
     def unlock(self, request: Request, token: str, password: str) -> dict:
         share = self.lookup_token(request, token)
         self._require_role(share, request.app.state.resolve_explicit_owner(request))
+        client_ip = _client_ip(request)
+        token_key = share["token_hash"]
+        self._failed_token_auth.check(token_key)
         if not _verify_password(share, password):
-            self._failed_auth.check(_client_ip(request), record=True)
+            self._failed_auth.check(client_ip, record=True)
+            self._failed_token_auth.check(token_key, record=True)
             raise HTTPException(401, "Incorrect share password")
-        self._failed_auth.check(_client_ip(request))
+        self._failed_auth.check(client_ip)
         self.scope(share, blobs=False)
         until = _now() + _SESSION_TTL
         if share["expires_at"] is not None:
@@ -1334,8 +1394,12 @@ class ShareService:
         if not self.unlocked(share, session, account):
             if password is None:
                 raise HTTPException(401, "Share password required")
+            client_ip = _client_ip(request)
+            token_key = share["token_hash"]
+            self._failed_token_auth.check(token_key)
             if not _verify_password(share, password):
-                self._failed_auth.check(_client_ip(request), record=True)
+                self._failed_auth.check(client_ip, record=True)
+                self._failed_token_auth.check(token_key, record=True)
                 raise HTTPException(401, "Incorrect share password")
         return share
 
