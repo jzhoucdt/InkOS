@@ -1,5 +1,7 @@
 """Runtime capacity settings for the sync server."""
 
+from functools import lru_cache
+from ipaddress import IPv4Network, IPv6Network, ip_network
 import logging
 import os
 from urllib.parse import urlsplit
@@ -68,3 +70,21 @@ def static_cdn_base_url() -> str | None:
     """Return the configured CDN/OSS base URL for immutable static assets, or None if unset/invalid."""
     return normalize_static_cdn_base_url(os.environ.get("INKOS_STATIC_CDN_BASE_URL"))
 
+
+@lru_cache(maxsize=16)
+def _parse_trusted_proxy_networks(raw: str) -> tuple[IPv4Network | IPv6Network, ...]:
+    networks: list[IPv4Network | IPv6Network] = []
+    for item in raw.split(","):
+        entry = item.strip()
+        if not entry:
+            continue
+        try:
+            networks.append(ip_network(entry, strict=False))
+        except ValueError:
+            continue
+    return tuple(networks)
+
+
+def trusted_proxy_networks() -> tuple[IPv4Network | IPv6Network, ...]:
+    """Return configured trusted reverse-proxy networks from INKOS_TRUSTED_PROXY_CIDRS."""
+    return _parse_trusted_proxy_networks(os.environ.get("INKOS_TRUSTED_PROXY_CIDRS", ""))
