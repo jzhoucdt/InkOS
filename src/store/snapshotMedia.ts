@@ -3,7 +3,7 @@ import { inkDb, type InkOSDB } from '../db/inkDb';
 import { deferDuringWritingFreeze } from '../runtime/writingFreeze';
 import type { CanvasImage, PdfClipCard, StoredWorkspaceSnapshotEntry, WorkspaceSnapshot, WorkspaceSnapshotPayload } from '../types/ink';
 import { normalizePageFrame } from './pageFrames';
-import { sha256Hex } from '../utils/sha256';
+import { sha256Text } from '../utils/sha256';
 
 type SnapshotImage = PdfClipCard | CanvasImage;
 const mediaPrefix = 'snapshot-media:';
@@ -100,19 +100,15 @@ export async function decodeStoredWorkspaceSnapshot(snapshot: Exclude<StoredWork
   return { ...metadata, payload: JSON.parse(json) as WorkspaceSnapshotPayload };
 }
 
-function sha256(value: string): Promise<string> {
-  return sha256Hex(value);
-}
-
 export function snapshotContentHash(json: string): Promise<string> {
-  const digest = sha256(json);
+  const digest = sha256Text(json);
   return Dexie.currentTransaction ? Dexie.waitFor(digest) : digest;
 }
 
 async function mediaHashes(items: readonly SnapshotImage[], cache: boolean): Promise<Map<string, string>> {
   const inline = [...new Set(items.map(({ imageDataUrl }) => imageDataUrl).filter((url) => url.startsWith('data:image/')))];
   if (!inline.length) return new Map();
-  const hashing = Promise.all(inline.map(async (url) => [url, await sha256(url)] as const));
+  const hashing = Promise.all(inline.map(async (url) => [url, await sha256Text(url)] as const));
   const hashes = await (Dexie.currentTransaction ? Dexie.waitFor(hashing) : hashing);
   if (cache) {
     const write = async () => {

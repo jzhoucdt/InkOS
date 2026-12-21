@@ -1,62 +1,72 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { sha256Bytes, sha256Hex } from '../sha256';
+import { sha256Bytes, sha256Text } from '../sha256';
 
-type Saved = { target: object; key: string; descriptor?: PropertyDescriptor };
-const saved: Saved[] = [];
+const ABC_HEX = 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad';
+const EMPTY_HEX = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
+const UTF8_HEX = 'f47aa11b7ae60165e8981d7223aa4355d0c35ed30a90e28cdf14533eb74e642b';
 
-function overrideProperty(target: object, key: string, value: unknown): void {
-  saved.push({ target, key, descriptor: Object.getOwnPropertyDescriptor(target, key) });
-  Object.defineProperty(target, key, { value, writable: true, configurable: true });
-}
-
-afterEach(() => {
-  while (saved.length > 0) {
-    const { target, key, descriptor } = saved.pop()!;
-    if (descriptor) Object.defineProperty(target, key, descriptor);
-    else Reflect.deleteProperty(target, key);
-  }
-  vi.restoreAllMocks();
-});
-
-describe('sha256 shared helper', () => {
-  it('matches known SHA-256 vectors with crypto.subtle and @noble/hashes fallback', async () => {
-    const vectors: Array<[string, string]> = [
-      ['', 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'],
-      ['abc', 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad'],
-      ['folven-canvas 素幅 SHA-256 校验', await sha256Hex('folven-canvas 素幅 SHA-256 校验')],
-    ];
-
-    for (const [input, expected] of vectors) {
-      expect(await sha256Hex(input)).toBe(expected);
-    }
-
-    overrideProperty(globalThis.crypto, 'subtle', undefined);
-
-    for (const [input, expected] of vectors) {
-      expect(await sha256Hex(input)).toBe(expected);
-    }
+describe('sha256', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
   });
 
-  it('produces identical digests for ArrayBuffer, Uint8Array, and subarrays when crypto.subtle is undefined', async () => {
-    const raw = new Uint8Array([0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
-    const subarray = raw.subarray(2, 7);
+  it('hashes text with sha256Text across WebCrypto and fallback paths', async () => {
+    expect(await sha256Text('')).toBe(EMPTY_HEX);
+    expect(await sha256Text('abc')).toBe(ABC_HEX);
+    expect(await sha256Text('你好, world!')).toBe(UTF8_HEX);
 
-    const nativeBufferHex = await sha256Hex(raw.buffer);
-    const nativeSubarrayHex = await sha256Hex(subarray);
-    const nativeSubarrayBytes = await sha256Bytes(subarray);
-
-    overrideProperty(globalThis.crypto, 'subtle', undefined);
-
-    expect(await sha256Hex(raw.buffer)).toBe(nativeBufferHex);
-    expect(await sha256Hex(subarray)).toBe(nativeSubarrayHex);
-    expect(Array.from(await sha256Bytes(subarray))).toEqual(Array.from(nativeSubarrayBytes));
+    vi.stubGlobal('crypto', {});
+    expect(await sha256Text('')).toBe(EMPTY_HEX);
+    expect(await sha256Text('abc')).toBe(ABC_HEX);
+    expect(await sha256Text('你好, world!')).toBe(UTF8_HEX);
   });
 
-  it('falls back to @noble/hashes when crypto.subtle.digest throws', async () => {
-    const expected = await sha256Hex('fallback-on-error');
-    overrideProperty(globalThis.crypto, 'subtle', {
-      digest: vi.fn().mockRejectedValue(new DOMException('Unavailable', 'NotSupportedError')),
+  it('hashes Uint8Array subarrays with non-zero byteOffset without leaking surrounding bytes', async () => {
+    // Buffer contains "XXabcYY"; subarray isolates only "abc".
+    const backing = new TextEncoder().encode('XXabcYY');
+    const slice = backing.subarray(2, 5);
+    const emptySlice = backing.subarray(4, 4);
+    expect(slice.byteOffset).toBe(2);
+    expect(slice.byteLength).toBe(3);
+
+    expect(await sha256Bytes(slice)).toBe(ABC_HEX);
+    expect(await sha256Bytes(emptySlice)).toBe(EMPTY_HEX);
+
+    vi.stubGlobal('crypto', {});
+    expect(await sha256Bytes(slice)).toBe(ABC_HEX);
+    expect(await sha256Bytes(emptySlice)).toBe(EMPTY_HEX);
+  });
+
+  it('passes an exact ArrayBuffer slice to crypto.subtle.digest for Uint8Array subarrays', async () => {
+    const backing = new TextEncoder().encode('prefix-abc-suffix');
+    const slice = backing.subarray(7, 10);
+    const digest = vi.fn(async (_algorithm: string, input: ArrayBuffer) => {
+      expect(input).toBeInstanceOf(ArrayBuffer);
+      expect([...new Uint8Array(input)]).toEqual([97, 98, 99]);
+      return Uint8Array.from(ABC_HEX.match(/../g) ?? [], (byte) => parseInt(byte, 16)).buffer;
     });
-    expect(await sha256Hex('fallback-on-error')).toBe(expected);
+    vi.stubGlobal('crypto', { subtle: { digest } });
+
+    expect(await sha256Bytes(slice)).toBe(ABC_HEX);
+    expect(digest).toHaveBeenCalledOnce();
+  });
+
+  it('falls back to @noble/hashes when crypto.subtle.digest rejects or throws', async () => {
+    const rejectingDigest = vi.fn(async () => {
+      throw new DOMException('SubtleCrypto unavailable', 'OperationError');
+    });
+    vi.stubGlobal('crypto', { subtle: { digest: rejectingDigest } });
+
+    expect(await sha256Bytes(new TextEncoder().encode('abc'))).toBe(ABC_HEX);
+    expect(await sha256Text('abc')).toBe(ABC_HEX);
+    expect(rejectingDigest).toHaveBeenCalledTimes(2);
+
+    const throwingDigest = vi.fn(() => {
+      throw new Error('sync digest failure');
+    });
+    vi.stubGlobal('crypto', { subtle: { digest: throwingDigest } });
+
+    expect(await sha256Bytes(new TextEncoder().encode('abc').buffer)).toBe(ABC_HEX);
+    expect(throwingDigest).toHaveBeenCalledOnce();
   });
 });

@@ -1,7 +1,7 @@
 import { inkDb } from '../db/inkDb';
 import { readWorkspaceDocuments, workspaceContentScope } from '../db/workspaceContent';
+import { sha256Text } from '../utils/sha256';
 import { SyncHttpError } from './syncClient';
-import { sha256Hex } from '../utils/sha256';
 
 export const workspaceDiagnosticsEnabled = import.meta.env.VITE_INKOS_DIAGNOSTICS === '1';
 
@@ -13,7 +13,7 @@ export function emitWorkspaceDiagnostic(workspaceId: string | null, stage: Diagn
   const timestamp = Date.now();
   const db = inkDb;
   async function collect(id: string) {
-    const workspaceKey = (await sha256Hex('workspace:' + id)).slice(0, 20);
+    const workspaceKey = (await sha256Text('workspace:' + id)).slice(0, 20);
     const documents = await readWorkspaceDocuments(id, db);
     const scope = workspaceContentScope(id, documents);
     const hashes = [...new Set(documents.flatMap((doc) => doc.sourceSha256 ? [doc.sourceSha256] : []))];

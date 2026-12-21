@@ -1,8 +1,8 @@
 import { type Table } from 'dexie';
 import { inkDb } from '../db/inkDb';
 import { useInkStore } from '../store/useInkStore';
+import { sha256Text } from '../utils/sha256';
 import type { SyncConfig } from './syncClient';
-import { sha256Hex } from '../utils/sha256';
 
 const INDEX_KEY = 'local-safety-snapshots:index';
 const SNAPSHOT_PREFIX = 'local-safety-snapshots:record:';
@@ -32,13 +32,12 @@ function canonicalRecords(records: SnapshotRecords): string {
     })])));
 }
 
-async function checksum(records: SnapshotRecords, workspaceCount: number): Promise<string> {
-  return sha256Hex(`${workspaceCount}\n${canonicalRecords(records)}`);
+function checksum(records: SnapshotRecords, workspaceCount: number): Promise<string> {
+  return sha256Text(`${workspaceCount}\n${canonicalRecords(records)}`);
 }
 
-async function transitionId(config: SyncConfig): Promise<string> {
-  const value = `${config.serverUrl.trim().replace(/\/+$/, '')}\n${config.accountId?.trim() || ''}`;
-  return sha256Hex(value);
+function transitionId(config: SyncConfig): Promise<string> {
+  return sha256Text(`${config.serverUrl.trim().replace(/\/+$/, '')}\n${config.accountId?.trim() || ''}`);
 }
 
 async function captureRecords(): Promise<SnapshotRecords> {
