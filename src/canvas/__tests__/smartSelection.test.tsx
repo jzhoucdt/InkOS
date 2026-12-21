@@ -282,6 +282,7 @@ describe('smart selection in the mounted ink canvas', () => {
       pointer(canvas, 'pointerdown', [150, 150], 'pen');
       pointer(canvas, 'pointermove', [156, 150], 'pen');
     });
+    await act(() => new Promise<void>((resolve) => { requestAnimationFrame(() => resolve()); }));
     expect(toolbar()).toBeNull();
     expect(contentUndoCount()).toBe(1);
     expect(undoCount()).toBe(2);
@@ -371,16 +372,22 @@ describe('smart selection in the mounted ink canvas', () => {
     act(() => useInkStore.setState((state) => ({ workspaceSettings: { ...state.workspaceSettings, wheelZoomSensitivity } })));
     const wheel = (deltaY: number) => canvas.dispatchEvent(new WheelEvent('wheel', { deltaY, bubbles: true, cancelable: true }));
     const scale = Math.exp(120 * factor);
-    act(() => { expect(wheel(-120)).toBe(false); });
-    expect(onZoomChange).toHaveBeenLastCalledWith(expect.closeTo(scale, 8));
-    act(() => { expect(wheel(120)).toBe(false); });
-    expect(onZoomChange).toHaveBeenLastCalledWith(expect.closeTo(1, 8));
-
-    dragBox('select-rect', canvas, [5, 8], [22, 20]);
-    expect(selectedIds()).toEqual(['stroke']);
-    onZoomChange.mockClear();
     vi.useFakeTimers();
     try {
+      act(() => {
+        expect(wheel(-120)).toBe(false);
+        vi.advanceTimersByTime(16);
+      });
+      expect(onZoomChange).toHaveBeenLastCalledWith(expect.closeTo(scale, 8));
+      act(() => {
+        expect(wheel(120)).toBe(false);
+        vi.advanceTimersByTime(16);
+      });
+      expect(onZoomChange).toHaveBeenLastCalledWith(expect.closeTo(1, 8));
+
+      dragBox('select-rect', canvas, [5, 8], [22, 20]);
+      expect(selectedIds()).toEqual(['stroke']);
+      onZoomChange.mockClear();
       act(() => {
         expect(wheel(-120)).toBe(false);
         vi.advanceTimersByTime(350);
