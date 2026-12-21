@@ -190,6 +190,7 @@ export function drawStroke(
   geometry?: PreparedStrokeGeometry,
   layerOpacity = 1,
   dimmed = false,
+  opaqueComposite = false,
 ): void {
   const { brush, snappedShape, shape } = stroke;
   if (!shape && !stroke.points.length) return;
@@ -197,11 +198,11 @@ export function drawStroke(
   const color = dimmed ? dimmedStrokeColor(brush.color, isDarkSurface) : adaptStrokeColorForSurface(brush.color, isDarkSurface, brush.kind);
   ctx.fillStyle = ctx.strokeStyle = color;
   const style = strokeStyle(stroke);
-  ctx.globalAlpha = style.opacity * layerOpacity * (dimmed ? .34 : 1);
-  if (brush.kind === 'highlighter' && !shape) ctx.globalCompositeOperation = isDarkSurface ? 'screen' : 'multiply';
+  ctx.globalAlpha = opaqueComposite ? 1 : style.opacity * layerOpacity * (dimmed ? .34 : 1);
+  if (!opaqueComposite && brush.kind === 'highlighter' && !shape) ctx.globalCompositeOperation = isDarkSurface ? 'screen' : 'multiply';
   const cacheKey = geometry ?? stroke;
   let path = cache ? paths.get(cacheKey) : undefined;
-  const pencilGrain = brush.kind === 'pencil' && !snappedShape && !shape;
+  const pencilGrain = !opaqueComposite && brush.kind === 'pencil' && !snappedShape && !shape;
   let prepared = geometry ?? (cache ? preparedByStroke.get(stroke) : undefined);
   if (!prepared && (!path || pencilGrain)) {
     prepared = prepareStrokeGeometry(stroke, 1);

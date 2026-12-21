@@ -360,14 +360,23 @@ export function buildStrokeOutline(
   points: StrokePoint[],
   brush: BrushPreset,
   pressureGamma: number,
-  options?: { pointerType?: Stroke['pointerType']; pressureSamples?: readonly Pick<StrokePoint, 'pressure'>[]; isFinal?: boolean },
+  options?: {
+    pointerType?: Stroke['pointerType'];
+    pressureSamples?: readonly Pick<StrokePoint, 'pressure'>[];
+    isFinal?: boolean;
+    simulatePressure?: boolean;
+    meanTiltWidth?: number;
+    skipStartTaper?: boolean;
+    skipEndTaper?: boolean;
+    totalLengthHint?: number;
+  },
 ): number[][] {
   if (points.length === 0 || !Number.isFinite(brush.size) || brush.size <= 0) return []
 
-  const totalWidth = points.reduce(
+  const meanTiltWidth = options?.meanTiltWidth ?? (points.reduce(
     (sum, point) => sum + computeTiltWidthMultiplier(brush.kind, point.tiltX, point.tiltY).widthScale,
     0,
-  )
+  ) / points.length)
   const fountain = brush.kind === 'fountain'
   const highlighter = brush.kind === 'highlighter'
   const smoothing = clampUnit(brush.smoothing)
@@ -375,34 +384,36 @@ export function buildStrokeOutline(
   const profile = isWritingBrush(brush.kind) ? writingProfiles[brush.kind] : undefined
   const motion = profile ? writingMotion(points) : undefined
   const totalLength = motion?.length ?? 0
+  const effectiveTotalLength = Math.max(totalLength, options?.totalLengthHint ?? 0)
   const cumulativeDistances = new Float64Array(points.length)
   for (let index = 1; index < points.length; index++) {
     cumulativeDistances[index] = cumulativeDistances[index - 1] +
       Math.hypot(points[index].x - points[index - 1].x, points[index].y - points[index - 1].y)
   }
   const pointerType = options?.pointerType
-  const simulate = resolveSimulatePressure(options?.pressureSamples ?? points, pointerType)
+  const simulate = options?.simulatePressure ?? resolveSimulatePressure(options?.pressureSamples ?? points, pointerType)
   const nominalDotLength = brush.size * 4
   const shortDotLength = Math.max(nominalDotLength, writingDotMinimumLength)
   const taperLength = Math.max(brush.size * 3.5, 9)
   const canBeDot = !!profile && options?.isFinal !== false
-  const isShortWritingDot = canBeDot && totalLength < shortDotLength
+  const isShortWritingDot = canBeDot && effectiveTotalLength < shortDotLength
   const dotTransition = Math.max(2, 2 * (shortDotLength - nominalDotLength))
   const dotBlend = canBeDot
-    ? 1 - smoothStep(clampUnit((totalLength - shortDotLength + .001) / dotTransition))
+    ? 1 - smoothStep(clampUnit((effectiveTotalLength - shortDotLength + .001) / dotTransition))
     : 0
-  const taperFactor = clampUnit((totalLength - brush.size * 2) / (brush.size * 4))
+  const taperFactor = clampUnit((effectiveTotalLength - brush.size * 2) / (brush.size * 4))
   const ramp = fountain ? taperFactor : smoothStep(taperFactor)
   // Keep the entry taper in place from contact. It can extend on established strokes.
-  const startTaper = profile && dotBlend < 1 ? Math.max(
+  const startTaper = !options?.skipStartTaper && profile && dotBlend < 1 ? Math.max(
     taperDistance(profile.entry, brush.size, taperLength, 1),
-    taperDistance(profile.entry, brush.size, totalLength, ramp),
+    taperDistance(profile.entry, brush.size, effectiveTotalLength, ramp),
   ) : 0
-  const endTaper = profile && dotBlend < 1 ? taperDistance(profile.exit, brush.size, totalLength, ramp) : 0
+  const endTaper = !options?.skipEndTaper && profile && dotBlend < 1
+    ? taperDistance(profile.exit, brush.size, effectiveTotalLength, ramp) : 0
   const entryFloor = dotBlend + (1 - dotBlend) * writingEntryMinStrength
-  const exitStrength = Math.max(ramp, smoothStep(clampUnit((totalLength - brush.size * 2) / (shortDotLength - brush.size * 2))))
+  const exitStrength = Math.max(ramp, smoothStep(clampUnit((effectiveTotalLength - brush.size * 2) / (shortDotLength - brush.size * 2))))
   const thinning = thinningByBrush[brush.kind]
-  const size = brush.size * (fountain ? fountainSizeMultiplier : 1) * (totalWidth / points.length)
+  const size = brush.size * (fountain ? fountainSizeMultiplier : 1) * meanTiltWidth
   const minimumBodyDiameter = Math.max(brush.size * .35, .9)
   const minimumBodyPressure = profile && thinning > 0
     ? clampUnit((minimumBodyDiameter / size - (1 - thinning)) / thinning)
@@ -422,7 +433,7 @@ export function buildStrokeOutline(
     if (!profile || !motion) return [x, y, curvedPressure]
     if (dotBlend === 1) return [x, y, dotPressure]
     // Keep the first five pen samples stable when the sixth confirms placeholder pressure.
-    const simulationBlend = !simulate ? 0 : pointerType === 'pen'
+    const simulationBlend = !simulate ? 0 : pointerType === 'pen' && !options?.skipStartTaper
       ? smoothStep(clampUnit((index - (penPlaceholderSampleCount - 1)) / penPlaceholderSampleCount))
       : 1
     const speed = index === 0 ? .35 : motion.speeds[index]
@@ -431,7 +442,8 @@ export function buildStrokeOutline(
       ? hardware + simulationBlend * (writingPressure(curvedPressure, speed, profile.coupling, true) - hardware)
       : hardware
     const distanceFromStart = cumulativeDistances[index]
-    const insideBody = distanceFromStart >= startTaper && totalLength - distanceFromStart >= endTaper
+    const insideBody = (options?.skipStartTaper || distanceFromStart >= startTaper) &&
+      (options?.skipEndTaper || totalLength - distanceFromStart >= endTaper)
     const outlinePressure = pressure + dotBlend * (dotPressure - pressure)
     const floorBlend = 1 - smoothStep(clampUnit((rawPressures[index] - .05) / .1))
     const pressureFloor = minimumBodyPressure * floorBlend
@@ -499,8 +511,8 @@ export function buildStrokeOutline(
   }
   const taperTransition = Math.max(2, 2 * (taperLength - brush.size * 3.5))
   const shortOutline = profile && totalLength > 0 && (isShortWritingDot
-    ? totalLength < 3
-    : totalLength < taperLength + taperTransition)
+    ? effectiveTotalLength < 3
+    : effectiveTotalLength < taperLength + taperTransition)
   if (!shortOutline) return getStroke(samples, strokeOptions)
 
   // Keep the entry samples of short marks. In its normal coordinate space, perfect-freehand
