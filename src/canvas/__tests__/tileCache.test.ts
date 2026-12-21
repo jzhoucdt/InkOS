@@ -372,4 +372,45 @@ describe('static ink tiles', () => {
     expect(vi.mocked(drawStroke).mock.calls.slice(-2).map(([, stroke]) => stroke.id)).toEqual(['upper', 'lower']);
     expect(cache.renderStats().repaintPixels).toBeGreaterThan(0);
   });
+
+  it('preserves cached tiles when layerOpacity changes only for layers outside the band', () => {
+    vi.stubGlobal('OffscreenCanvas', TestOffscreenCanvas);
+    const cache = new InkTileCache();
+    const ctx = makeContext();
+    const camera = { x: 0, y: 0, zoom: 1 };
+    const gel = { ...makeStroke(), id: 'gel', layerId: 'tool:gel' };
+    const strokes = [gel];
+    const index = new StrokeSpatialIndex(strokes);
+    const order = new Map([[gel.id, 0]]);
+    const layerOrder = new Map([['tool:highlighter', 0], ['tool:gel', 1]]);
+    const base = { strokes, index, order, layers: new Set(['tool:gel']), layerOrder, hidden: new Set<string>(), darkPaper: false };
+
+    cache.setContent({ ...base, layerOpacity: new Map([['tool:highlighter', 1], ['tool:gel', 0.8]]) });
+    cache.paint(ctx as unknown as CanvasRenderingContext2D, camera, 1, 1, vi.fn());
+    const initialEntries = cache.stats().entries;
+    expect(initialEntries).toBeGreaterThan(0);
+
+    vi.mocked(drawStroke).mockClear();
+    // Change opacity of an unrelated layer and pass a fresh Set with the same band layer IDs.
+    cache.setContent({
+      ...base,
+      layers: new Set(['tool:gel']),
+      layerOpacity: new Map([['tool:highlighter', 0.25], ['tool:gel', 0.8]]),
+    });
+    expect(cache.stats().entries).toBe(initialEntries);
+    cache.paint(ctx as unknown as CanvasRenderingContext2D, camera, 1, 1, vi.fn());
+    expect(drawStroke).not.toHaveBeenCalled();
+
+    // Changing opacity of a layer inside the band invalidates its tiles.
+    cache.setContent({
+      ...base,
+      layers: new Set(['tool:gel']),
+      layerOpacity: new Map([['tool:highlighter', 0.25], ['tool:gel', 0.5]]),
+    });
+    expect(cache.stats().entries).toBe(0);
+    cache.paint(ctx as unknown as CanvasRenderingContext2D, camera, 1, 1, vi.fn());
+    expect(drawStroke).toHaveBeenCalled();
+    expect(vi.mocked(drawStroke).mock.calls.every(([, stroke, , , , opacity]) => stroke.id === 'gel' && opacity === 0.5)).toBe(true);
+    cache.clear();
+  });
 });

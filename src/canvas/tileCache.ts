@@ -356,6 +356,25 @@ function sameBounds(a: BBox, b: BBox): boolean {
   return a.minX === b.minX && a.minY === b.minY && a.maxX === b.maxX && a.maxY === b.maxY;
 }
 
+function sameLayerSet(a: ReadonlySet<LayerId>, b: ReadonlySet<LayerId>): boolean {
+  if (a === b) return true;
+  if (a.size !== b.size) return false;
+  for (const id of a) if (!b.has(id)) return false;
+  return true;
+}
+
+function sameBandLayerOpacity(
+  before: ReadonlyMap<LayerId, number> | undefined,
+  after: ReadonlyMap<LayerId, number> | undefined,
+  layers: ReadonlySet<LayerId>,
+): boolean {
+  if (before === after) return true;
+  for (const id of layers) {
+    if ((before?.get(id) ?? 1) !== (after?.get(id) ?? 1)) return false;
+  }
+  return true;
+}
+
 function contentShown(content: Content, stroke: Stroke): boolean {
   const layer = layerId(content, stroke);
   return content.layers.has(layer) && (content.layerOpacity?.get(layer) ?? 1) > 0 && !content.hidden.has(stroke.id);
@@ -436,8 +455,9 @@ export class InkTileCache {
     const changes = strokeChanges ?? (before && getIncrementalStrokeChanges(before.strokes, content.strokes));
     if (changes?.removed.length) releaseRasterStrokes(changes.removed);
     if (!before || before.darkPaper !== content.darkPaper || before.layerOrder !== content.layerOrder ||
-      before.layerOpacity !== content.layerOpacity || before.strokeOpacity !== content.strokeOpacity ||
-      before.layers !== content.layers || before.resolveLayer !== content.resolveLayer) {
+      !sameLayerSet(before.layers, content.layers) ||
+      !sameBandLayerOpacity(before.layerOpacity, content.layerOpacity, content.layers) ||
+      before.strokeOpacity !== content.strokeOpacity || before.resolveLayer !== content.resolveLayer) {
       for (const tile of this.tiles.values()) releaseTile(tile);
       this.tiles.clear();
       this.contentRevision++;

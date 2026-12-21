@@ -17,7 +17,7 @@ import { adjustSnappedShape, recognizeShapeWithGuide, snapRecognizedShape } from
 import { AI_AUTHOR_KEY, authorFilterHelper, getIncrementalStrokeChanges, selectDocumentLayers, strokesWithErasePreview, useInkStore } from '../store/useInkStore';
 import { getCollabRoomClient, useCollabStore } from '../store/collabStore';
 import { resolveMathAutoMode } from '../store/libraryState';
-import { autoLayerIdForBrush, isWritableLayer, resolveImageLayerId, resolveManualLayer, resolveNoteLayerId, resolveStrokeLayerId } from '../store/layers';
+import { autoLayerIdForBrush, autoLayerIdForStroke, isWritableLayer, resolveManualLayer } from '../store/layers';
 import { documentIdForTarget } from '../sync/syncClient';
 import { strokeFadeOpacity, WorkspaceSyncContext } from '../sync/workspaceSyncUiState';
 import { MarkdownNoteLayer } from '../components/MarkdownNoteLayer';
@@ -347,6 +347,8 @@ function InkCanvasTarget({ targetId, paper: configuredPaper, artboard, initialOr
   const rootRect = useRef<DOMRect | null>(null);
   const paperCanvas = useRef<HTMLCanvasElement>(null);
   const staticCanvases = useRef(new Map<string, HTMLCanvasElement>());
+  const tileCachePool = useRef(new Map<string, InkTileCache>());
+  const tileCacheCleanups = useRef(new Map<string, () => void>());
   const liveCanvas = useRef<HTMLCanvasElement>(null);
   const [liveLayer] = useState(() => new LiveInkLayer());
   const predicted = useRef<StrokePoint[]>([]);
@@ -470,18 +472,28 @@ function InkCanvasTarget({ targetId, paper: configuredPaper, artboard, initialOr
   const cropStart = useRef<Point | null>(null);
   const [noteId, setNoteId] = useState<string | null>(null);
   const layerById = useMemo(() => new Map(layers.map((layer) => [layer.id, layer])), [layers]);
-  const layerOrder = useMemo(() => new Map(layers.map((layer, index) => [layer.id, index])), [layers]);
-  const layerOpacity = useMemo(() => new Map(layers.map((layer) => [layer.id, layer.opacity])), [layers]);
+  const layerOrderKey = JSON.stringify(layers.map((layer) => layer.id));
+  const layerOrder = useMemo(() => new Map((JSON.parse(layerOrderKey) as LayerId[]).map((id, index) => [id, index])), [layerOrderKey]);
+  const layerOpacityKey = JSON.stringify(layers.map((layer) => [layer.id, layer.opacity]));
+  const layerOpacity = useMemo(() => new Map<LayerId, number>(JSON.parse(layerOpacityKey)), [layerOpacityKey]);
   const authorOpacity = useCallback((stroke: Stroke) => {
     if (!highlightedAuthorId) return 1;
     const authorId = stroke.authorUserId ?? (stroke.via === 'mcp' || stroke.layerId.startsWith('ai-') ? AI_AUTHOR_KEY : null);
     return authorId === highlightedAuthorId ? 1 : .14;
   }, [highlightedAuthorId]);
-  const resolveLayer = useCallback((stroke: Stroke) => resolveStrokeLayerId(stroke, layers), [layers]);
-  const imageLayer = useCallback((image: { layerId?: LayerId }) => resolveImageLayerId(image, layers), [layers]);
-  const noteLayer = useCallback((note: InkSelection['notes'][number]) => resolveNoteLayerId(note, layers), [layers]);
+  const fallbackStrokeLayerId = layerOrder.has('tool:gel') ? 'tool:gel' : resolveManualLayer(layers)?.id ?? 'tool:gel';
+  const resolveLayer = useCallback((stroke: Stroke): LayerId => {
+    if (layerOrder.has(stroke.layerId)) return stroke.layerId;
+    if (stroke.layerId === 'main' || stroke.layerId === 'annotation') return autoLayerIdForStroke(stroke);
+    return fallbackStrokeLayerId;
+  }, [layerOrder, fallbackStrokeLayerId]);
+  const imageLayer = useCallback((image: { layerId?: LayerId }): LayerId =>
+    image.layerId && layerOrder.has(image.layerId) ? image.layerId : 'tool:images', [layerOrder]);
+  const noteLayer = useCallback((note: InkSelection['notes'][number]): LayerId =>
+    note.layerId && layerOrder.has(note.layerId) ? note.layerId : 'tool:text', [layerOrder]);
   const canEdit = useCallback((id: LayerId) => isWritableLayer(layerById.get(id)), [layerById]);
-  const visibleLayers = useMemo(() => new Set(layers.filter((l) => l.visible).map((l) => l.id)), [layers]);
+  const visibleLayersKey = JSON.stringify(layers.filter((l) => l.visible).map((l) => l.id));
+  const visibleLayers = useMemo(() => new Set<LayerId>(JSON.parse(visibleLayersKey)), [visibleLayersKey]);
   const [canvasStrokes] = useState(() => new CanvasStrokeIndex());
   const { index, order } = canvasStrokes;
   useMemo(() => canvasStrokes.setSource(strokes, previewing
@@ -514,7 +526,8 @@ function InkCanvasTarget({ targetId, paper: configuredPaper, artboard, initialOr
   const inkLayerCounts = useRef<{
     strokes: readonly Stroke[]; resolveLayer: (stroke: Stroke) => LayerId; counts: Map<LayerId, number>;
   } | null>(null);
-  const objectOnlyLayerIds = useMemo(() => new Set(layers.filter(isObjectOnlyLayer).map((layer) => layer.id)), [layers]);
+  const objectOnlyLayerKey = JSON.stringify(layers.filter(isObjectOnlyLayer).map((layer) => layer.id));
+  const objectOnlyLayerIds = useMemo(() => new Set<LayerId>(JSON.parse(objectOnlyLayerKey)), [objectOnlyLayerKey]);
   const inkInObjectLayersKey = useMemo(() => {
     const previous = inkLayerCounts.current;
     const counts = previous?.resolveLayer === resolveLayer ? previous.counts : new Map<LayerId, number>();
@@ -533,36 +546,67 @@ function InkCanvasTarget({ targetId, paper: configuredPaper, artboard, initialOr
     return JSON.stringify([...objectOnlyLayerIds].filter((id) => (counts.get(id) ?? 0) > 0));
   }, [strokes, resolveLayer, objectOnlyLayerIds]);
   const stack = useMemo(() => {
+    const getTileCache = (id: string) => {
+      let cache = tileCachePool.current.get(id);
+      if (!cache) {
+        cache = new InkTileCache();
+        tileCachePool.current.set(id, cache);
+      }
+      return cache;
+    };
     const cardIds = new Set<string>(JSON.parse(cardLayerKey));
     const pdfIds = new Set<string>(JSON.parse(pdfLayerKey));
     const noteIds = new Set<string>(JSON.parse(noteLayerKey));
     const inkIds = new Set<string>(JSON.parse(inkInObjectLayersKey));
-    const result: ({ id: LayerId; kind: 'pdf' | 'cards' | 'notes' } | { id: string; kind: 'ink'; ids: Set<LayerId>; cache: InkTileCache; highlighter?: boolean })[] = [];
+    type StackEntry =
+      | { id: LayerId; kind: 'pdf' | 'cards' | 'notes' }
+      | { id: string; kind: 'ink'; ids: Set<LayerId>; cache: InkTileCache; highlighter?: boolean; singleLayerId?: LayerId };
+    const raw: StackEntry[] = [];
     let current: Set<LayerId> | undefined;
-    for (const layer of layers) {
-      if (!layer.visible) continue;
-      if (cardIds.has(layer.id)) {
+    for (const id of layerOrder.keys()) {
+      const visible = visibleLayers.has(id);
+      if (visible && cardIds.has(id)) {
         current = undefined;
-        if (pdfIds.has(layer.id)) result.push({ id: layer.id, kind: 'pdf' });
-        result.push({ id: layer.id, kind: 'cards' });
+        if (pdfIds.has(id)) raw.push({ id, kind: 'pdf' });
+        raw.push({ id, kind: 'cards' });
       }
-      if (layer.id === 'tool:highlighter') {
+      if (id === 'tool:highlighter') {
         current = undefined;
-        result.push({ id: `ink:${layer.id}`, kind: 'ink', ids: new Set([layer.id]), cache: new InkTileCache(), highlighter: true });
-      } else if (!objectOnlyLayerIds.has(layer.id) || inkIds.has(layer.id) || layer.id === manualLayer) {
+        raw.push({ id: `ink:${id}`, kind: 'ink', ids: new Set([id]), cache: getTileCache(`ink:${id}`), highlighter: true });
+      } else if (!objectOnlyLayerIds.has(id) || inkIds.has(id) || id === manualLayer) {
         if (!current) {
           current = new Set();
-          result.push({ id: `ink:${layer.id}`, kind: 'ink', ids: current, cache: new InkTileCache() });
+          raw.push({ id: `ink:${id}`, kind: 'ink', ids: current, cache: getTileCache(`ink:${id}`) });
         }
-        current.add(layer.id);
+        current.add(id);
       }
-      if (noteIds.has(layer.id)) {
+      if (visible && noteIds.has(id)) {
         current = undefined;
-        result.push({ id: layer.id, kind: 'notes' });
+        raw.push({ id, kind: 'notes' });
       }
     }
+    const result: StackEntry[] = [];
+    for (const entry of raw) {
+      if (entry.kind !== 'ink') {
+        result.push(entry);
+        continue;
+      }
+      if (entry.ids.size === 1) {
+        const singleLayerId = entry.ids.values().next().value!;
+        result.push({ ...entry, singleLayerId });
+        continue;
+      }
+      const visibleIds = new Set<LayerId>();
+      for (const id of entry.ids) if (visibleLayers.has(id)) visibleIds.add(id);
+      if (!visibleIds.size) continue;
+      result.push({
+        ...entry,
+        ids: visibleIds,
+        singleLayerId: visibleIds.size === 1 ? visibleIds.values().next().value : undefined,
+      });
+    }
     if (!result.some(({ kind }) => kind === 'ink')) {
-      result.unshift({ id: 'ink:empty', kind: 'ink', ids: new Set(), cache: new InkTileCache() });
+      result.unshift({ id: 'ink:empty', kind: 'ink', ids: new Set(), cache: getTileCache('ink:empty') });
     }
     const forcedCardIds = new Set([...pdfIds]);
     const forcedCards = result.filter(({ id, kind }) => forcedCardIds.has(id) && (kind === 'pdf' || kind === 'cards'));
@@ -570,7 +614,7 @@ function InkCanvasTarget({ targetId, paper: configuredPaper, artboard, initialOr
     const firstInk = withoutForcedCards.findIndex(({ kind }) => kind === 'ink');
     withoutForcedCards.splice(firstInk < 0 ? 0 : firstInk, 0, ...forcedCards);
     return withoutForcedCards;
-  }, [layers, cardLayerKey, pdfLayerKey, noteLayerKey, inkInObjectLayersKey, manualLayer, objectOnlyLayerIds]);
+  }, [layerOrder, visibleLayers, cardLayerKey, pdfLayerKey, noteLayerKey, inkInObjectLayersKey, manualLayer, objectOnlyLayerIds]);
   const [eraseSelectionRevision, refreshEraseSelection] = useState(0);
   const selectedIds = useMemo(() => new Set(selectionIds), [selectionIds]);
   const selectedStrokes = useMemo(() => selectedIds.size ? [...selectedIds].flatMap((id) => {
@@ -630,9 +674,36 @@ function InkCanvasTarget({ targetId, paper: configuredPaper, artboard, initialOr
     });
   }, []);
   useEffect(() => {
-    const cleanups = stack.flatMap((entry) => entry.kind === 'ink' ? [registerTileCache(entry.cache, tilesReady)] : []);
-    return () => cleanups.forEach((cleanup) => cleanup());
+    const activeIds = new Set<string>();
+    for (const entry of stack) {
+      if (entry.kind !== 'ink') continue;
+      activeIds.add(entry.id);
+      if (!tileCachePool.current.has(entry.id)) tileCachePool.current.set(entry.id, entry.cache);
+      if (!tileCacheCleanups.current.has(entry.id)) {
+        tileCacheCleanups.current.set(entry.id, registerTileCache(entry.cache, tilesReady));
+      }
+    }
+    for (const [id, cleanup] of tileCacheCleanups.current) {
+      if (activeIds.has(id)) continue;
+      cleanup();
+      tileCacheCleanups.current.delete(id);
+      tileCachePool.current.delete(id);
+    }
+    for (const [id, cache] of tileCachePool.current) {
+      if (activeIds.has(id)) continue;
+      cache.clear();
+      tileCachePool.current.delete(id);
+    }
   }, [stack, tilesReady]);
+  useEffect(() => () => {
+    for (const [id, cleanup] of tileCacheCleanups.current) {
+      cleanup();
+      tileCachePool.current.delete(id);
+    }
+    tileCacheCleanups.current.clear();
+    for (const cache of tileCachePool.current.values()) cache.clear();
+    tileCachePool.current.clear();
+  }, []);
 
   const local = useCallback((e: {clientX: number; clientY: number}): Point => {
     const rect = rootRect.current ?? root.current!.getBoundingClientRect();
@@ -720,6 +791,11 @@ function InkCanvasTarget({ targetId, paper: configuredPaper, artboard, initialOr
   }, [previewing, strokes, sync]);
   const tileContent = useMemo(() => ({ strokes, index, order, hidden: noHiddenStrokes, darkPaper, layerOrder,
     layerOpacity, strokeOpacity: authorOpacity, resolveLayer, fade }), [strokes, index, order, darkPaper, layerOrder, layerOpacity, authorOpacity, resolveLayer, fade]);
+  const bandContent = useCallback((entry: { ids: Set<LayerId>; singleLayerId?: LayerId }) => ({
+    ...tileContent,
+    layers: entry.ids,
+    layerOpacity: entry.singleLayerId !== undefined ? undefined : tileContent.layerOpacity,
+  }), [tileContent]);
   const paintWithMaskPeeks = useCallback((ids: ReadonlySet<LayerId>, paint: (peeking: boolean) => void) => {
     const active: ShapeStrokeData[] = [];
     // Scope transient opacity to this pane's main-thread paint, even when panes share stroke objects.
@@ -763,6 +839,7 @@ function InkCanvasTarget({ targetId, paper: configuredPaper, artboard, initialOr
     const liveStroke = current?.kind === 'draw' ? current.stroke : undefined;
     for (const entry of stack) {
       if (entry.kind !== 'ink') continue;
+      if (entry.singleLayerId !== undefined && !visibleLayers.has(entry.singleLayerId)) continue;
       const ctx = staticCanvases.current.get(entry.id)?.getContext('2d');
       if (!ctx) continue;
       const affected = [...maskPeeks.current.values()].filter(({ layer }) => entry.ids.has(layer));
@@ -770,7 +847,7 @@ function InkCanvasTarget({ targetId, paper: configuredPaper, artboard, initialOr
       const invalidate = affected.filter(({ invalidateTiles }) => invalidateTiles);
       if (invalidate.length) {
         // Worker bitmaps cannot represent ephemeral mask opacity. Evict just the affected tiles.
-        entry.cache.setContent({ ...tileContent, layers: entry.ids }, { removed: [], inserted: invalidate.map(({ stroke }) => stroke) });
+        entry.cache.setContent(bandContent(entry), { removed: [], inserted: invalidate.map(({ stroke }) => stroke) });
         for (const peek of invalidate) peek.invalidateTiles = false;
       }
       paintWithMaskPeeks(entry.ids, (peeking) => {
@@ -783,7 +860,7 @@ function InkCanvasTarget({ targetId, paper: configuredPaper, artboard, initialOr
       paintedLive.current = live.length > 0;
       overlayVisible.current = overlay.length > 0;
     }
-  }, [viewport.dpr, stack, tilesReady, hasSelection, selectedIds, resolveLayer, tileContent, paintWithMaskPeeks, paintForeground]);
+  }, [viewport.dpr, stack, tilesReady, hasSelection, selectedIds, resolveLayer, tileContent, bandContent, visibleLayers, paintWithMaskPeeks, paintForeground]);
 
   const paintLive = useCallback((live: readonly Stroke[]) => {
     if (offscreenRef.current) return;
@@ -795,12 +872,13 @@ function InkCanvasTarget({ targetId, paper: configuredPaper, artboard, initialOr
     const liveStroke = current?.kind === 'draw' ? current.stroke : undefined;
     for (const entry of stack) {
       if (entry.kind !== 'ink') continue;
+      if (entry.singleLayerId !== undefined && !visibleLayers.has(entry.singleLayerId)) continue;
       const ctx = staticCanvases.current.get(entry.id)?.getContext('2d');
       if (!ctx) continue;
       if (maskPeeks.current.size) paintWithMaskPeeks(entry.ids, () => entry.cache.paintOverlay(ctx, overlay, liveStroke));
       else entry.cache.paintOverlay(ctx, overlay, liveStroke);
     }
-  }, [stack, paintWithMaskPeeks, paintForeground]);
+  }, [stack, visibleLayers, paintWithMaskPeeks, paintForeground]);
 
   const paintSelection = useCallback(() => {
     if (offscreen) return;
@@ -1052,9 +1130,9 @@ function InkCanvasTarget({ targetId, paper: configuredPaper, artboard, initialOr
 
   useLayoutEffect(() => {
     for (const entry of stack) if (entry.kind === 'ink') {
-      entry.cache.setContent({ ...tileContent, layers: entry.ids });
+      entry.cache.setContent(bandContent(entry));
     }
-  }, [stack, tileContent]);
+  }, [stack, bandContent]);
 
   useLayoutEffect(() => {
     if (Math.max(zoom / rasterZoom.current, rasterZoom.current / zoom) > 1.35) rasterZoom.current = zoom;
@@ -1124,8 +1202,10 @@ function InkCanvasTarget({ targetId, paper: configuredPaper, artboard, initialOr
       const current = gesture.current;
       for (const entry of stack) {
         if (entry.kind !== 'ink') continue;
-        const dirty = entry.cache.setContent({ ...tileContent, layers: entry.ids }, delta);
-        const ctx = sourceIsCurrent && dirty.length && !offscreenRef.current ? staticCanvases.current.get(entry.id)?.getContext('2d') : null;
+        const dirty = entry.cache.setContent(bandContent(entry), delta);
+        const ctx = sourceIsCurrent && dirty.length && !offscreenRef.current &&
+          (entry.singleLayerId === undefined || visibleLayers.has(entry.singleLayerId))
+          ? staticCanvases.current.get(entry.id)?.getContext('2d') : null;
         if (!ctx) continue;
         paintWithMaskPeeks(entry.ids, (peeking) => {
           entry.cache.paint(ctx, committedCamera.current, viewport.dpr, peeking ? -1 : rasterZoom.current, tilesReady,
@@ -1138,8 +1218,8 @@ function InkCanvasTarget({ targetId, paper: configuredPaper, artboard, initialOr
         refreshEraseSelection((revision) => revision + 1);
       }
     });
-  }, [canvasStrokes, hasSelection, liveStrokes, paintForeground, paintWithMaskPeeks, previewing, resolveLayer, selectedIds, stack, storedStrokes,
-    targetId, tileContent, tilesReady, viewport.dpr]);
+  }, [bandContent, canvasStrokes, hasSelection, liveStrokes, paintForeground, paintWithMaskPeeks, previewing, resolveLayer, selectedIds, stack, storedStrokes,
+    targetId, tilesReady, viewport.dpr, visibleLayers]);
 
   useEffect(() => { setBrushDraft(null); }, [targetId, active, selectionIds, disabled]);
   const reportedStrokes = useMemo(() => hasSelection ? selection.strokes : noStrokes, [hasSelection, selection.strokes]);
@@ -2546,13 +2626,22 @@ function InkCanvasTarget({ targetId, paper: configuredPaper, artboard, initialOr
     }} onDrop={drop}>
     {paper && <canvas ref={paperCanvas} className="ink-paper-canvas" {...canvasProps} />}
     {stack.flatMap((entry, index) => {
-      if (entry.kind === 'ink') return [<canvas key={entry.id} ref={(element) => {
-        if (element) staticCanvases.current.set(entry.id, element);
-        else staticCanvases.current.delete(entry.id);
-      }} className="ink-static-canvas" data-layer-id={entry.highlighter ? 'tool:highlighter' : undefined}
-      style={entry.highlighter ? { mixBlendMode: darkPaper ? 'screen' : 'multiply' } : undefined} {...canvasProps} />,
-      ...(index === lastInk ? [<canvas key="live" ref={liveCanvas} className="ink-live-canvas" {...canvasProps} />,
-        <canvas key="active" ref={activeCanvas} className="ink-active-canvas" {...canvasProps} />] : [])];
+      if (entry.kind === 'ink') {
+        const singleLayerId = entry.singleLayerId;
+        const singleStyle = singleLayerId !== undefined ? {
+          opacity: layerOpacity.get(singleLayerId) ?? 1,
+          ...(visibleLayers.has(singleLayerId) ? {} : { visibility: 'hidden' as const }),
+        } : undefined;
+        const blendStyle = entry.highlighter ? { mixBlendMode: (darkPaper ? 'screen' : 'multiply') as 'screen' | 'multiply' } : undefined;
+        const canvasStyle = blendStyle || singleStyle ? { ...blendStyle, ...singleStyle } : undefined;
+        return [<canvas key={entry.id} ref={(element) => {
+          if (element) staticCanvases.current.set(entry.id, element);
+          else staticCanvases.current.delete(entry.id);
+        }} className="ink-static-canvas" data-layer-id={entry.highlighter ? 'tool:highlighter' : undefined}
+        style={canvasStyle} {...canvasProps} />,
+        ...(index === lastInk ? [<canvas key="live" ref={liveCanvas} className="ink-live-canvas" {...canvasProps} />,
+          <canvas key="active" ref={activeCanvas} className="ink-active-canvas" {...canvasProps} />] : [])];
+      }
       const position = index < firstInk ? 'under' : index > lastInk ? 'over' : 'between';
       const writable = canEdit(entry.id);
       const pdf = entry.kind === 'pdf';
