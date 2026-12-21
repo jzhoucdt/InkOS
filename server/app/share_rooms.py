@@ -20,6 +20,7 @@ from typing import Annotated, Any, Literal
 
 from anyio import CancelScope
 from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Query, Request, Response, WebSocket, WebSocketDisconnect
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, FiniteFloat, TypeAdapter, ValidationError
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware.errors import ServerErrorMiddleware
@@ -474,6 +475,10 @@ def build_workspace_bootstrap(scope: WorkspaceScope, share: dict, participants: 
         **scope.annotations, "versions": scope.versions,
         "blobHashes": sorted(scope.blob_hashes), "participants": participants,
     }
+
+
+def _share_bootstrap_response(scope: WorkspaceScope, share: dict, participants: list[dict], *, role=None) -> JSONResponse:
+    return JSONResponse(build_workspace_bootstrap(scope, share, participants, role=role))
 
 
 class Point(BaseModel):
@@ -1730,7 +1735,8 @@ def register_share_routes(
         share = await run_in_threadpool(service.authorize_share, request, token=token)
         scope = await run_in_threadpool(service.scope, share, bootstrap=True, viewer=request.state.share_viewer)
         role = await run_in_threadpool(service._role, share, request.state.share_viewer)
-        return build_workspace_bootstrap(scope, share, service.hub.participants(share["id"], scope.blob_hashes), role=role)
+        participants = service.hub.participants(share["id"], scope.blob_hashes)
+        return await run_in_threadpool(_share_bootstrap_response, scope, share, participants, role=role)
 
     @app.get("/api/share/{token}/skeleton", dependencies=public_access)
     async def share_skeleton(token: str, request: Request):

@@ -1571,3 +1571,62 @@ def test_participant_async_backpressure_timeout_closes_queue():
         assert peer.queue.empty()
 
     asyncio.run(exercise())
+
+
+def test_share_bootstrap_returns_json_response_via_threadpool_and_bypasses_jsonable_encoder(room_client, monkeypatch):
+    import fastapi.encoders
+    import fastapi.routing
+    from fastapi import Request
+    from fastapi.responses import JSONResponse
+
+    client, _ = room_client
+    created = create_share(client)
+    token = created["token"]
+    url = f"/api/share/{token}/bootstrap"
+
+    route = next(
+        r for r in client.app.routes
+        if getattr(r, "path", None) == "/api/share/{token}/bootstrap" and "GET" in getattr(r, "methods", set())
+    )
+    scope = {
+        "type": "http",
+        "app": client.app,
+        "http_version": "1.1",
+        "method": "GET",
+        "scheme": "http",
+        "path": url,
+        "raw_path": url.encode(),
+        "query_string": b"",
+        "headers": [],
+        "client": ("127.0.0.1", 12345),
+        "server": ("testserver", 80),
+    }
+    direct = asyncio.run(route.endpoint(token, Request(scope)))
+    assert isinstance(direct, JSONResponse)
+    assert direct.status_code == 200
+    assert direct.media_type == "application/json"
+    expected = json.loads(direct.body)
+
+    threadpool_funcs = []
+    real_run_in_threadpool = share_rooms.run_in_threadpool
+
+    async def tracked_run_in_threadpool(func, *args, **kwargs):
+        threadpool_funcs.append(func)
+        return await real_run_in_threadpool(func, *args, **kwargs)
+
+    def fail_jsonable_encoder(*args, **kwargs):
+        raise AssertionError("jsonable_encoder must not be called on GET /api/share/{token}/bootstrap")
+
+    monkeypatch.setattr(share_rooms, "run_in_threadpool", tracked_run_in_threadpool)
+    monkeypatch.setattr(fastapi.routing, "jsonable_encoder", fail_jsonable_encoder)
+    monkeypatch.setattr(fastapi.encoders, "jsonable_encoder", fail_jsonable_encoder)
+
+    response = client.get(url)
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("application/json")
+    assert response.json() == expected
+    assert response.headers["X-Robots-Tag"] == "noindex, nofollow"
+    assert response.headers["Referrer-Policy"] == "no-referrer"
+    assert response.headers["Cache-Control"] == "private, no-store"
+    assert share_rooms._share_bootstrap_response in threadpool_funcs
+

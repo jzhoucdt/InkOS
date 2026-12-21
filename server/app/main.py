@@ -1324,7 +1324,7 @@ def create_app(
         session_state = db.get_session_state(account)
         if session_state is not None:
             result["sessionState"] = session_state
-        return result
+        return JSONResponse(result)
 
     @app.get("/api/sync/bootstrap-metadata")
     def bootstrap_metadata(request: Request, account: Annotated[str, Depends(owner)], encoding: str | None = None):
