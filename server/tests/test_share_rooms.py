@@ -513,29 +513,198 @@ def test_share_expiry_and_expiry_bound_session(room_client, monkeypatch):
     assert client.post(unlock, json={"password": "password"}).status_code == 200
 
 
-def test_invalid_tokens_and_wrong_passwords_share_sliding_ip_limit(room_client, monkeypatch):
+def test_invalid_tokens_and_wrong_passwords_share_sliding_ip_limit(tmp_path, monkeypatch):
+    monkeypatch.setenv("INKOS_TRUSTED_PROXY_CIDRS", "10.0.0.0/8")
+    tick = 100.0
+    monkeypatch.setattr(share_rooms, "time", SimpleNamespace(monotonic=lambda: tick, time=lambda: 1_800_000_000))
+    db = Database(f"sqlite:///{tmp_path / 'share.sqlite3'}")
+    accounts = {"owner-token": "owner", "other-token": "other"}
+    base_app = create_app(db, require_auth=True, resolve_bearer=accounts.get, blob_dir=tmp_path / "blobs")
+
+    async def app(scope, receive, send):
+        if scope["type"] in {"http", "websocket"}:
+            scope = {**scope, "client": ("10.0.0.1", 50000)}
+        await base_app(scope, receive, send)
+
+    with TestClient(app) as client:
+        seed_workspace(client)
+        created = create_share(client, password="password")
+        info = f"/api/share/{created['token']}/info"
+        unlock = f"/api/share/{created['token']}/unlock"
+        # Rightmost untrusted hop is selected when peer is in INKOS_TRUSTED_PROXY_CIDRS.
+        first_ip = {"X-Real-IP": "198.51.100.99", "X-Forwarded-For": "198.51.100.20, 203.0.113.10, 10.0.0.2"}
+        second_ip = {"X-Forwarded-For": "203.0.113.10, 192.0.2.30"}
+        unknown = f"/api/share/{'a' * 43}/info"
+        for _ in range(19):
+            assert client.get(unknown, headers=first_ip).status_code == 404
+        tick += 30
+        assert client.post(unlock, json={"password": "wrong"}, headers=first_ip).status_code == 401
+        limited = client.get(info, headers=first_ip)
+        assert limited.status_code == 429
+        assert limited.headers["retry-after"] == "30"
+        assert_private(limited)
+        assert client.get(info, headers=second_ip).status_code == 200
+        assert client.get(info).status_code == 200
+        tick += 30
+        assert client.get(info, headers=first_ip).status_code == 200
+        assert client.get(f"/s/{created['token']}").headers["referrer-policy"] == "no-referrer"
+
+
+def test_spoofed_forwarding_headers_do_not_bypass_share_rate_limit(room_client, monkeypatch):
+    monkeypatch.delenv("INKOS_TRUSTED_PROXY_CIDRS", raising=False)
     client, _ = room_client
     tick = 100.0
     monkeypatch.setattr(share_rooms, "time", SimpleNamespace(monotonic=lambda: tick, time=lambda: 1_800_000_000))
     created = create_share(client, password="password")
-    info = f"/api/share/{created['token']}/info"
     unlock = f"/api/share/{created['token']}/unlock"
-    first_ip = {"X-Real-IP": "203.0.113.10", "X-Forwarded-For": "198.51.100.20"}
-    second_ip = {"X-Forwarded-For": "198.51.100.20, 192.0.2.30"}
-    unknown = f"/api/share/{'a' * 43}/info"
-    for _ in range(19):
-        assert client.get(unknown, headers=first_ip).status_code == 404
-    tick += 30
-    assert client.post(unlock, json={"password": "wrong"}, headers=first_ip).status_code == 401
-    limited = client.get(info, headers=first_ip)
+    for i in range(20):
+        headers = {
+            "X-Real-IP": f"203.0.113.{i + 1}",
+            "X-Forwarded-For": f"198.51.100.{i + 1}",
+        }
+        assert client.post(unlock, json={"password": "wrong"}, headers=headers).status_code == 401
+    limited = client.post(
+        unlock,
+        json={"password": "wrong"},
+        headers={"X-Real-IP": "192.0.2.21", "X-Forwarded-For": "192.0.2.21"},
+    )
     assert limited.status_code == 429
-    assert limited.headers["retry-after"] == "30"
     assert_private(limited)
-    assert client.get(info, headers=second_ip).status_code == 200
-    assert client.get(info).status_code == 200
-    tick += 30
-    assert client.get(info, headers=first_ip).status_code == 200
-    assert client.get(f"/s/{created['token']}").headers["referrer-policy"] == "no-referrer"
+
+
+def test_client_ip_trusted_proxy_right_to_left_and_malformed_fallbacks(monkeypatch):
+    def make_conn(host: str | None, headers: dict[str, str] | None = None):
+        client = SimpleNamespace(host=host) if host is not None else None
+        normalized = {k.lower(): v for k, v in (headers or {}).items()}
+        return SimpleNamespace(client=client, headers=normalized)
+
+    # Default: no trusted proxies configured; forwarding headers are ignored.
+    monkeypatch.delenv("INKOS_TRUSTED_PROXY_CIDRS", raising=False)
+    assert share_rooms._client_ip(make_conn("203.0.113.5", {
+        "X-Real-IP": "198.51.100.1",
+        "X-Forwarded-For": "198.51.100.2",
+    })) == "203.0.113.5"
+    assert share_rooms._client_ip(make_conn(None, {"X-Real-IP": "198.51.100.1"})) == "unknown"
+
+    # Configured trusted proxy CIDRs (including malformed entry ignored safely).
+    monkeypatch.setenv("INKOS_TRUSTED_PROXY_CIDRS", "10.0.0.0/8, 127.0.0.1, ::1, not-a-cidr")
+    # Untrusted peer still ignores forwarding headers.
+    assert share_rooms._client_ip(make_conn("198.51.100.5", {
+        "X-Forwarded-For": "203.0.113.9",
+        "X-Real-IP": "203.0.113.8",
+    })) == "198.51.100.5"
+    # Trusted peer walks X-Forwarded-For right-to-left and skips trusted hops.
+    assert share_rooms._client_ip(make_conn("10.0.0.1", {
+        "X-Forwarded-For": "192.0.2.1, 203.0.113.42, 10.0.0.2, 127.0.0.1",
+        "X-Real-IP": "198.51.100.99",
+    })) == "203.0.113.42"
+    # IPv4-mapped IPv6 peer matches IPv4 CIDR.
+    assert share_rooms._client_ip(make_conn("::ffff:127.0.0.1", {
+        "X-Forwarded-For": "203.0.113.77",
+    })) == "203.0.113.77"
+    # X-Real-IP used only when X-Forwarded-For is absent.
+    assert share_rooms._client_ip(make_conn("10.0.0.1", {
+        "X-Real-IP": "203.0.113.55",
+    })) == "203.0.113.55"
+    # Malformed / non-IP header values fall back safely to connection.client.host.
+    assert share_rooms._client_ip(make_conn("10.0.0.1", {
+        "X-Forwarded-For": "203.0.113.10, not-an-ip",
+        "X-Real-IP": "198.51.100.10",
+    })) == "10.0.0.1"
+    assert share_rooms._client_ip(make_conn("10.0.0.1", {
+        "X-Forwarded-For": "   ",
+        "X-Real-IP": "198.51.100.10",
+    })) == "10.0.0.1"
+    assert share_rooms._client_ip(make_conn("10.0.0.1", {
+        "X-Real-IP": "garbage",
+    })) == "10.0.0.1"
+    assert share_rooms._client_ip(make_conn("10.0.0.1", {
+        "X-Forwarded-For": "10.0.0.2, 127.0.0.1",
+    })) == "10.0.0.1"
+
+
+def test_sliding_window_enforces_max_entries_with_lru_eviction(monkeypatch):
+    tick = 100.0
+    monkeypatch.setattr(share_rooms, "time", SimpleNamespace(monotonic=lambda: tick, time=lambda: 1_800_000_000))
+    window = share_rooms.SlidingWindow(limit=2, window_seconds=60, max_entries=3)
+    window.check("k1", record=True)
+    window.check("k2", record=True)
+    window.check("k3", record=True)
+    assert list(window._entries.keys()) == ["k1", "k2", "k3"]
+    # Accessing k1 refreshes its LRU position so k2 becomes the oldest.
+    window.check("k1")
+    window.check("k4", record=True)
+    assert len(window._entries) == 3
+    assert list(window._entries.keys()) == ["k3", "k1", "k4"]
+    # Filling beyond cap stays strictly bounded at max_entries between sweeps.
+    for i in range(10):
+        window.check(f"extra-{i}", record=True)
+    assert len(window._entries) == 3
+
+
+def test_per_token_failure_bucket_slows_distributed_guesses(tmp_path, monkeypatch):
+    monkeypatch.setenv("INKOS_TRUSTED_PROXY_CIDRS", "10.0.0.0/8")
+    tick = 100.0
+    monkeypatch.setattr(share_rooms, "time", SimpleNamespace(monotonic=lambda: tick, time=lambda: 1_800_000_000))
+    db = Database(f"sqlite:///{tmp_path / 'share.sqlite3'}")
+    accounts = {"owner-token": "owner", "other-token": "other"}
+    base_app = create_app(db, require_auth=True, resolve_bearer=accounts.get, blob_dir=tmp_path / "blobs")
+
+    async def app(scope, receive, send):
+        if scope["type"] in {"http", "websocket"}:
+            scope = {**scope, "client": ("10.0.0.1", 50000)}
+        await base_app(scope, receive, send)
+
+    with TestClient(app) as client:
+        seed_workspace(client)
+        created = create_share(client, password="correct-password")
+        token = created["token"]
+        unlock = f"/api/share/{token}/unlock"
+        # Obtain a valid session first to verify existing valid sessions remain unaffected.
+        valid_session = client.post(
+            unlock,
+            json={"password": "correct-password"},
+            headers={"X-Forwarded-For": "198.51.100.1"},
+        ).json()["sessionToken"]
+
+        # 20 wrong-password guesses from 20 distinct IPs exhaust the per-token bucket.
+        for i in range(20):
+            resp = client.post(
+                unlock,
+                json={"password": f"guess-{i}"},
+                headers={"X-Forwarded-For": f"203.0.113.{i + 1}"},
+            )
+            assert resp.status_code == 401
+
+        # 21st attempt from a brand-new IP is rate-limited on both unlock and fork endpoints.
+        limited_unlock = client.post(
+            unlock,
+            json={"password": "correct-password"},
+            headers={"X-Forwarded-For": "203.0.113.200"},
+        )
+        assert limited_unlock.status_code == 429
+        assert_private(limited_unlock)
+
+        limited_fork = client.post(
+            f"/api/workspaces/{WORKSPACE}/fork",
+            json={"share_token": token, "password": "wrong"},
+            headers={**OTHER, "X-Forwarded-For": "203.0.113.201"},
+        )
+        assert limited_fork.status_code == 429
+
+        # Valid unlocked session still works.
+        assert client.get(
+            f"/api/share/{token}/info",
+            headers={SHARE_SESSION: valid_session, "X-Forwarded-For": "198.51.100.1"},
+        ).status_code == 200
+
+        # After the window expires, unlocking works again.
+        tick += 61
+        assert client.post(
+            unlock,
+            json={"password": "correct-password"},
+            headers={"X-Forwarded-For": "203.0.113.200"},
+        ).status_code == 200
 
 
 def test_bootstrap_replays_lww_and_stays_within_one_workspace(room_client):
