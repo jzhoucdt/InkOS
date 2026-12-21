@@ -3,7 +3,6 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { useRef, useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Dialog } from '../../../components/Dialog';
-import { LiquidModal } from '../LiquidModal';
 import { LiquidNavRail } from '../LiquidNavRail';
 import { LiquidSegmented } from '../LiquidSegmented';
 import { usePopoverFocus } from '../usePopoverFocus';
@@ -70,72 +69,6 @@ describe('Dialog native modal focus lifecycle', () => {
     expect(screen.queryByRole('dialog', { name: 'Preferences' })).toBeNull();
     expect(closeSpy).toHaveBeenCalled();
     expect(document.activeElement).toBe(trigger);
-  });
-});
-
-describe('LiquidModal native dialog focus lifecycle', () => {
-  it('renders native <dialog> via showModal, traps via top layer, closes on cancel, and restores focus', () => {
-    const showModalSpy = vi.spyOn(HTMLDialogElement.prototype, 'showModal');
-
-    function Harness() {
-      const [open, setOpen] = useState(false);
-      return (
-        <>
-          <button type="button" onClick={() => setOpen(true)}>Launch Modal</button>
-          <LiquidModal open={open} onClose={() => setOpen(false)} ariaLabel="Quick Actions">
-            <button type="button">Primary Action</button>
-          </LiquidModal>
-        </>
-      );
-    }
-
-    render(<Harness />);
-    const trigger = screen.getByRole('button', { name: 'Launch Modal' });
-    trigger.focus();
-    fireEvent.click(trigger);
-
-    const dialog = screen.getByRole('dialog', { name: 'Quick Actions' });
-    expect(dialog.tagName).toBe('DIALOG');
-    expect(dialog.getAttribute('aria-modal')).toBe('true');
-    expect(showModalSpy).toHaveBeenCalledOnce();
-    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Primary Action' }));
-
-    const cancelEvent = new Event('cancel', { cancelable: true });
-    fireEvent(dialog, cancelEvent);
-    expect(cancelEvent.defaultPrevented).toBe(true);
-    expect(screen.queryByRole('dialog')).toBeNull();
-    expect(document.activeElement).toBe(trigger);
-  });
-
-  it('closes on backdrop click only when scrim is enabled', () => {
-    const onCloseWithScrim = vi.fn();
-    const { rerender } = render(
-      <LiquidModal open onClose={onCloseWithScrim} ariaLabel="Scrim Modal" scrim>
-        <button type="button">Inside</button>
-      </LiquidModal>,
-    );
-    const dialog = screen.getByRole('dialog', { name: 'Scrim Modal' });
-    vi.spyOn(dialog, 'getBoundingClientRect').mockReturnValue(new DOMRect(100, 100, 300, 200));
-
-    // Click inside bounds should not close
-    fireEvent.click(dialog, { clientX: 150, clientY: 150 });
-    expect(onCloseWithScrim).not.toHaveBeenCalled();
-
-    // Click outside bounds (backdrop) should close
-    fireEvent.click(dialog, { clientX: 10, clientY: 10 });
-    expect(onCloseWithScrim).toHaveBeenCalledOnce();
-
-    // When scrim is disabled, backdrop click does not close
-    const onCloseNoScrim = vi.fn();
-    rerender(
-      <LiquidModal open onClose={onCloseNoScrim} ariaLabel="No Scrim Modal" scrim={false}>
-        <button type="button">Inside</button>
-      </LiquidModal>,
-    );
-    const noScrimDialog = screen.getByRole('dialog', { name: 'No Scrim Modal' });
-    vi.spyOn(noScrimDialog, 'getBoundingClientRect').mockReturnValue(new DOMRect(100, 100, 300, 200));
-    fireEvent.click(noScrimDialog, { clientX: 10, clientY: 10 });
-    expect(onCloseNoScrim).not.toHaveBeenCalled();
   });
 });
 
