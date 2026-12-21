@@ -701,6 +701,7 @@ export interface WorkspaceSettings {
   handedness: 'left' | 'right';
   wheelZoomSensitivity?: WheelZoomSensitivity;
   copyWithPaperBackground?: boolean;
+  singleKeyShortcutsEnabled?: boolean;
   thumbnailConcurrency: number;
   syncEnabled: boolean;
   minimizeToTray?: boolean;
