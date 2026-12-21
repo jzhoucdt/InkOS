@@ -134,22 +134,58 @@ interface LiveInk {
   geometry: PreparedStrokeGeometry;
 }
 
-const mountedCaches = new Map<InkTileCache, () => void>();
+interface MountedCacheEntry {
+  invalidate: () => void;
+  offscreen: boolean;
+  lastUsedAt: number;
+  lastUsedSeq: number;
+}
 
-function enforceGlobalPixelBudget(): void {
+let cacheAccessSeq = 0;
+const mountedCaches = new Map<InkTileCache, MountedCacheEntry>();
+
+function touchMountedCache(cache: InkTileCache): void {
+  const entry = mountedCaches.get(cache);
+  if (!entry) return;
+  entry.lastUsedAt = performance.now();
+  entry.lastUsedSeq = ++cacheAccessSeq;
+}
+
+export function setTileCacheVisibility(cache: InkTileCache, offscreen: boolean): void {
+  const entry = mountedCaches.get(cache);
+  if (!entry) return;
+  entry.offscreen = offscreen;
+  if (!offscreen) {
+    entry.lastUsedAt = performance.now();
+    entry.lastUsedSeq = ++cacheAccessSeq;
+  }
+}
+
+export function enforceGlobalPixelBudget(): void {
   let total = 0;
   for (const cache of mountedCaches.keys()) total += cache.stats().bytes / 4;
   if (total <= globalPixelBudget) return;
-  for (const cache of mountedCaches.keys()) {
+  const ordered = [...mountedCaches.entries()].sort(([, a], [, b]) =>
+    Number(b.offscreen) - Number(a.offscreen) ||
+    a.lastUsedAt - b.lastUsedAt ||
+    a.lastUsedSeq - b.lastUsedSeq
+  );
+  for (const [cache] of ordered) {
     if (total <= globalPixelBudget) break;
     const before = cache.stats().bytes / 4;
+    if (before <= 0) continue;
     cache.evictToPixelBudget(Math.max(0, Math.floor(before - (total - globalPixelBudget))));
     total -= before - cache.stats().bytes / 4;
   }
 }
 
-export function registerTileCache(cache: InkTileCache, invalidate: () => void): () => void {
-  mountedCaches.set(cache, invalidate);
+export function registerTileCache(cache: InkTileCache, invalidate: () => void, offscreen = false): () => void {
+  mountedCaches.set(cache, {
+    invalidate,
+    offscreen,
+    lastUsedAt: performance.now(),
+    lastUsedSeq: ++cacheAccessSeq,
+  });
   return () => { mountedCaches.delete(cache); cache.clear(); };
 }
 
@@ -168,7 +204,7 @@ export function getCanvasRenderStats() {
 }
 
 export function clearTileCaches(): void {
-  for (const [cache, invalidate] of mountedCaches) {
+  for (const [cache, { invalidate }] of mountedCaches) {
     cache.clear();
     invalidate();
   }
@@ -661,6 +697,7 @@ export class InkTileCache {
     for (const region of regions) this.paintRegion(ctx, frame, region, this.live);
     if (!this.live.length && oldLive.length) for (const tile of this.tiles.values()) releaseSplit(tile);
     this.evict(Math.max(64, Math.min(4096, (endX - startX) * (endY - startY) + 16)));
+    touchMountedCache(this);
     enforceGlobalPixelBudget();
   }
 
@@ -732,6 +769,7 @@ export class InkTileCache {
         releaseTile(tile);
         tile.bitmap = bitmap;
         this.contentDirty?.push(tile.bounds);
+        touchMountedCache(this);
         enforceGlobalPixelBudget();
       } else {
         canvas?.close();
@@ -746,6 +784,7 @@ export class InkTileCache {
   paintOverlay(ctx: CanvasRenderingContext2D, strokes: readonly Stroke[], liveStroke?: Stroke): void {
     const frame = this.frame;
     if (!frame || frame.width !== ctx.canvas.width || frame.height !== ctx.canvas.height) return;
+    touchMountedCache(this);
     this.frameStats = emptyFrameStats();
     this.recordIndex(frame.ink);
     const before = this.live;

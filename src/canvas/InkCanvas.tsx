@@ -67,11 +67,17 @@ import { drawStroke } from './strokeRenderer';
 import { detectStylusButton, isPenContact, resolveStylusButtonAction, shouldFinishButtonLasso, shouldStartButtonLasso,
   updateHeldStylusButton } from './stylusButtons';
 import type { HeldStylusButton } from './stylusButtons';
-import { InkTileCache, registerTileCache } from './tileCache';
+import { InkTileCache, registerTileCache, setTileCacheVisibility } from './tileCache';
 import { CanvasPaneOffscreenContext } from './canvasPaneVisibility';
 import { beginSelectionWheelEdit, computeWheelZoomScale, endSelectionWheelEdit, normalizeWheelDelta,
   ROUTED_WHEEL_EVENT, type WheelInput } from './wheelRouter';
 import './inkCanvas.css';
+
+function zeroDomCanvas(canvas: HTMLCanvasElement | null | undefined): void {
+  if (!canvas) return;
+  canvas.width = 0;
+  canvas.height = 0;
+}
 
 interface Props {
   targetId: CanvasTargetId;
@@ -629,10 +635,20 @@ function InkCanvasTarget({ targetId, paper: configuredPaper, artboard, initialOr
       if (!offscreenRef.current) repaintStatic.current?.();
     });
   }, []);
-  useEffect(() => {
-    const cleanups = stack.flatMap((entry) => entry.kind === 'ink' ? [registerTileCache(entry.cache, tilesReady)] : []);
+  useLayoutEffect(() => {
+    const cleanups = stack.flatMap((entry) => entry.kind === 'ink' ? [registerTileCache(entry.cache, tilesReady, offscreenRef.current)] : []);
     return () => cleanups.forEach((cleanup) => cleanup());
   }, [stack, tilesReady]);
+  useLayoutEffect(() => {
+    for (const entry of stack) if (entry.kind === 'ink') setTileCacheVisibility(entry.cache, offscreen);
+  }, [stack, offscreen]);
+  useLayoutEffect(() => () => {
+    zeroDomCanvas(paperCanvas.current);
+    for (const canvas of staticCanvases.current.values()) zeroDomCanvas(canvas);
+    zeroDomCanvas(liveCanvas.current);
+    zeroDomCanvas(activeCanvas.current);
+    zeroDomCanvas(selectionCanvas.current);
+  }, []);
 
   const local = useCallback((e: {clientX: number; clientY: number}): Point => {
     const rect = rootRect.current ?? root.current!.getBoundingClientRect();
@@ -1009,7 +1025,7 @@ function InkCanvasTarget({ targetId, paper: configuredPaper, artboard, initialOr
     const resize = () => {
       const { clientWidth: width, clientHeight: height } = element;
       const pixelBudget = finite ? 6_000_000 : 16_000_000;
-      const canvasCount = stack.filter((entry) => entry.kind === 'ink').length + 2 + Number(!!paper);
+      const canvasCount = stack.filter((entry) => entry.kind === 'ink').length + 2 + Number(!!paper) + Number(hasSelection);
       const aggregateBudget = finite ? 24_000_000 : 64_000_000;
       const dpr = Math.min(window.devicePixelRatio || 1, Math.sqrt(pixelBudget / Math.max(1, width * height)),
         Math.sqrt(aggregateBudget / Math.max(1, width * height * canvasCount)),
@@ -1021,7 +1037,7 @@ function InkCanvasTarget({ targetId, paper: configuredPaper, artboard, initialOr
     window.addEventListener('resize', resize);
     resize();
     return () => { observer.disconnect(); window.removeEventListener('resize', resize); };
-  }, [finite, stack, paper]);
+  }, [finite, stack, paper, hasSelection]);
 
   useLayoutEffect(() => {
     const element = root.current;
@@ -1097,7 +1113,8 @@ function InkCanvasTarget({ targetId, paper: configuredPaper, artboard, initialOr
       pendingStrokes.current = [];
     }
     if (offscreen) {
-      for (const entry of stack) if (entry.kind === 'ink') entry.cache.invalidateSurface();
+      liveLayer.clear(liveCanvas.current);
+      for (const entry of stack) if (entry.kind === 'ink') entry.cache.clear();
       return;
     }
     paintStatic(liveStrokes());
@@ -1108,7 +1125,7 @@ function InkCanvasTarget({ targetId, paper: configuredPaper, artboard, initialOr
     const current = gesture.current;
     if (laserTrails.current.length || (current?.kind === 'draw' && (current.magnetic?.expiresAt ?? 0) > performance.now())) renderActive();
   }, [camera.x, camera.y, zoom, viewport, storedStrokes, strokes, index,
-    visibleLayers, offscreen, liveStrokes, paintStatic, paintActive, renderActive, stack, targetId]);
+    visibleLayers, offscreen, liveLayer, liveStrokes, paintStatic, paintActive, renderActive, stack, targetId]);
 
   useLayoutEffect(() => {
     if (previewing) return;
@@ -2383,7 +2400,11 @@ function InkCanvasTarget({ targetId, paper: configuredPaper, artboard, initialOr
     }, () => notify('无法打开来源 PDF'));
   }
 
-  const canvasProps = { width: Math.round(viewport.width * viewport.dpr), height: Math.round(viewport.height * viewport.dpr), 'aria-hidden': true as const };
+  const canvasProps = {
+    width: offscreen ? 0 : Math.round(viewport.width * viewport.dpr),
+    height: offscreen ? 0 : Math.round(viewport.height * viewport.dpr),
+    'aria-hidden': true as const,
+  };
   const firstInk = stack.findIndex(({ kind }) => kind === 'ink');
   const lastInk = stack.reduce((last, entry, index) => entry.kind === 'ink' ? index : last, firstInk);
   const shownPageFrames = useMemo(() => {

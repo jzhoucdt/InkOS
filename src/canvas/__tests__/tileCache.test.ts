@@ -4,7 +4,7 @@ import type { Stroke } from '../../types/ink';
 import { prepareStrokeGeometry } from '../../workers/inkGeometry';
 import { strokeBounds } from '../geometry';
 import { drawStroke } from '../strokeRenderer';
-import { InkTileCache } from '../tileCache';
+import { InkTileCache, registerTileCache, setTileCacheVisibility } from '../tileCache';
 
 vi.mock('../strokeRenderer', () => ({ drawStroke: vi.fn() }));
 
@@ -371,5 +371,164 @@ describe('static ink tiles', () => {
 
     expect(vi.mocked(drawStroke).mock.calls.slice(-2).map(([, stroke]) => stroke.id)).toEqual(['upper', 'lower']);
     expect(cache.renderStats().repaintPixels).toBeGreaterThan(0);
+  });
+
+  it('evicts a later-mounted offscreen cache before earlier-mounted visible caches when exceeding globalPixelBudget', () => {
+    vi.stubGlobal('OffscreenCanvas', TestOffscreenCanvas);
+    const coords = [[200, 200], [550, 200], [200, 550], [550, 550]] as const;
+    const strokes: Stroke[] = coords.map(([x, y], i) => {
+      const base = makeStroke();
+      const points = [
+        { ...base.points[0], x, y },
+        { ...base.points[1], x: x + 20, y: y + 20 },
+      ];
+      return { ...base, id: `s-${i}`, points, bbox: strokeBounds({ ...base, points }) };
+    });
+    const fillCache = (cache: InkTileCache) => {
+      const ctx = makeContext();
+      ctx.canvas.width = 512 * 5;
+      ctx.canvas.height = 512 * 5;
+      setContent(cache, strokes);
+      cache.paint(ctx as unknown as CanvasRenderingContext2D, { x: -100, y: -100, zoom: 1 }, 5, 1, vi.fn());
+    };
+
+    const visibleCaches = Array.from({ length: 4 }, () => new InkTileCache());
+    const offscreenCache = new InkTileCache();
+    const cleanups: (() => void)[] = [];
+    try {
+      for (const cache of visibleCaches) {
+        cleanups.push(registerTileCache(cache, vi.fn(), false));
+        fillCache(cache);
+      }
+      const expectedFullBytes = visibleCaches[0].stats().bytes;
+      expect(expectedFullBytes).toBeGreaterThan(100_000_000);
+
+      // Mount offscreen cache AFTER all visible caches and mark it offscreen.
+      cleanups.push(registerTileCache(offscreenCache, vi.fn(), true));
+      fillCache(offscreenCache);
+
+      // Total exceeds 128,000,000 px (512 MiB); offscreen cache must be evicted first.
+      expect(offscreenCache.stats().bytes).toBeLessThan(expectedFullBytes);
+      for (const cache of visibleCaches) {
+        expect(cache.stats().bytes).toBe(expectedFullBytes);
+      }
+    } finally {
+      cleanups.forEach((cleanup) => cleanup());
+    }
+  });
+
+  it('evicts the least-recently-used visible cache instead of the earliest-mounted cache (LRU over FIFO)', () => {
+    vi.stubGlobal('OffscreenCanvas', TestOffscreenCanvas);
+    const coords = [[200, 200], [550, 200], [200, 550], [550, 550]] as const;
+    const strokes: Stroke[] = coords.map(([x, y], i) => {
+      const base = makeStroke();
+      const points = [
+        { ...base.points[0], x, y },
+        { ...base.points[1], x: x + 20, y: y + 20 },
+      ];
+      return { ...base, id: `lru-${i}`, points, bbox: strokeBounds({ ...base, points }) };
+    });
+    const fillCache = (cache: InkTileCache) => {
+      const ctx = makeContext();
+      ctx.canvas.width = 512 * 5;
+      ctx.canvas.height = 512 * 5;
+      setContent(cache, strokes);
+      cache.paint(ctx as unknown as CanvasRenderingContext2D, { x: -100, y: -100, zoom: 1 }, 5, 1, vi.fn());
+      return ctx;
+    };
+
+    let clock = 100;
+    const now = vi.spyOn(performance, 'now').mockImplementation(() => clock);
+    const caches = Array.from({ length: 5 }, () => new InkTileCache());
+    const cleanups: (() => void)[] = [];
+    try {
+      const contexts = caches.slice(0, 4).map((cache) => {
+        clock += 100;
+        cleanups.push(registerTileCache(cache, vi.fn(), false));
+        return fillCache(cache);
+      });
+      const fullBytes = caches[0].stats().bytes;
+      expect(fullBytes).toBeGreaterThan(100_000_000);
+
+      // Re-use the earliest-mounted cache (caches[0]) so caches[1] becomes the LRU visible cache.
+      clock += 100;
+      caches[0].paint(contexts[0] as unknown as CanvasRenderingContext2D, { x: -100, y: -100, zoom: 1 }, 5, 1, vi.fn());
+
+      // Mount and paint the 5th visible cache, exceeding globalPixelBudget.
+      clock += 100;
+      cleanups.push(registerTileCache(caches[4], vi.fn(), false));
+      fillCache(caches[4]);
+
+      expect(caches[0].stats().bytes).toBe(fullBytes);
+      expect(caches[1].stats().bytes).toBeLessThan(fullBytes);
+      expect(caches[2].stats().bytes).toBe(fullBytes);
+      expect(caches[3].stats().bytes).toBe(fullBytes);
+      expect(caches[4].stats().bytes).toBe(fullBytes);
+    } finally {
+      now.mockRestore();
+      cleanups.forEach((cleanup) => cleanup());
+    }
+  });
+
+  it('evicts offscreen caches in LRU order before touching visible caches', () => {
+    vi.stubGlobal('OffscreenCanvas', TestOffscreenCanvas);
+    const coords = [[200, 200], [550, 200], [200, 550], [550, 550]] as const;
+    const strokes: Stroke[] = coords.map(([x, y], i) => {
+      const base = makeStroke();
+      const points = [
+        { ...base.points[0], x, y },
+        { ...base.points[1], x: x + 20, y: y + 20 },
+      ];
+      return { ...base, id: `off-lru-${i}`, points, bbox: strokeBounds({ ...base, points }) };
+    });
+    const fillCache = (cache: InkTileCache) => {
+      const ctx = makeContext();
+      ctx.canvas.width = 512 * 5;
+      ctx.canvas.height = 512 * 5;
+      setContent(cache, strokes);
+      cache.paint(ctx as unknown as CanvasRenderingContext2D, { x: -100, y: -100, zoom: 1 }, 5, 1, vi.fn());
+      return ctx;
+    };
+
+    let clock = 100;
+    const now = vi.spyOn(performance, 'now').mockImplementation(() => clock);
+    const visible = Array.from({ length: 3 }, () => new InkTileCache());
+    const offscreenOlder = new InkTileCache();
+    const offscreenNewer = new InkTileCache();
+    const cleanups: (() => void)[] = [];
+    try {
+      for (const cache of visible.slice(0, 2)) {
+        clock += 100;
+        cleanups.push(registerTileCache(cache, vi.fn(), false));
+        fillCache(cache);
+      }
+      const fullBytes = visible[0].stats().bytes;
+
+      clock += 100;
+      cleanups.push(registerTileCache(offscreenNewer, vi.fn(), false));
+      const newerCtx = fillCache(offscreenNewer);
+
+      clock += 100;
+      cleanups.push(registerTileCache(offscreenOlder, vi.fn(), false));
+      fillCache(offscreenOlder);
+
+      // Refresh offscreenNewer so offscreenOlder is the LRU offscreen cache, then move both offscreen.
+      clock += 100;
+      offscreenNewer.paint(newerCtx as unknown as CanvasRenderingContext2D, { x: -100, y: -100, zoom: 1 }, 5, 1, vi.fn());
+      setTileCacheVisibility(offscreenNewer, true);
+      setTileCacheVisibility(offscreenOlder, true);
+
+      // Painting a 5th cache pushes total above globalPixelBudget and must evict offscreenOlder first.
+      clock += 100;
+      cleanups.push(registerTileCache(visible[2], vi.fn(), false));
+      fillCache(visible[2]);
+
+      expect(offscreenOlder.stats().bytes).toBeLessThan(fullBytes);
+      expect(offscreenNewer.stats().bytes).toBe(fullBytes);
+      for (const cache of visible) expect(cache.stats().bytes).toBe(fullBytes);
+    } finally {
+      now.mockRestore();
+      cleanups.forEach((cleanup) => cleanup());
+    }
   });
 });
