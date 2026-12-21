@@ -668,12 +668,16 @@ export const StudyWorkspaceView = memo(function StudyWorkspaceView({ doc: rootDo
 
   // Lazily load sources for visible PDF/DOCX panes.
   const visibleResourceKey = visiblePanes.map((p) => p.resourceId).join(',');
+  const preloadedSourceId = preloadedSource?.id;
   useEffect(() => {
-    const visibleDocuments = new Map(visiblePanes.flatMap((pane) => {
-      const resource = config.resources.find(({ id }) => id === pane.resourceId);
+    void blobNonce;
+    const visibleIds = visibleResourceKey ? visibleResourceKey.split(',') : [];
+    const { resources } = latest.current.config;
+    const visibleDocuments = new Map(visibleIds.flatMap((resourceId) => {
+      const resource = resources.find(({ id }) => id === resourceId);
       if (!resource || (resource.kind !== 'pdf' && resource.kind !== 'docx')) return [];
       const docId = resource.docId ?? resource.id;
-      return docId === preloadedSource?.id ? [] : [[docId, resource] as const];
+      return docId === preloadedSourceId ? [] : [[docId, resource] as const];
     }));
     const requests = blobRequests.current;
     for (const [docId, request] of requests) {
@@ -769,8 +773,7 @@ export const StudyWorkspaceView = memo(function StudyWorkspaceView({ doc: rootDo
         if (requests.get(docId) === request) requests.delete(docId);
       });
     }
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [visibleResourceKey, documents, blobNonce, preloadedSource?.id, updateBlob]);
+  }, [visibleResourceKey, documents, blobNonce, preloadedSourceId, doc.id, updateBlob]);
 
   const retryBlob = useCallback((docId: string) => {
     if (blobsRef.current.get(docId)?.error === authExpiredMessage) onAuthExpired?.();
@@ -1044,10 +1047,15 @@ export const StudyWorkspaceView = memo(function StudyWorkspaceView({ doc: rootDo
     state.startLinkingDraft({ workspaceId: doc.id, source: anchor, suggestedLabel });
   }, [doc.id, readOnly]);
 
+  const resourcesKey = JSON.stringify(config.resources);
+  const stableResourcesRef = useRef({ key: resourcesKey, value: config.resources });
+  if (stableResourcesRef.current.key !== resourcesKey) {
+    stableResourcesRef.current = { key: resourcesKey, value: config.resources };
+  }
+  const stableResources = stableResourcesRef.current.value;
   const linkContext = useMemo<SpatialLinkContextValue>(() => ({
-    workspaceId: doc.id, resources: config.resources, allDocs: linkDocuments, jumpToLink, jumpToAnchor, linkRegion,
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }), [doc.id, JSON.stringify(config.resources), linkDocuments, jumpToLink, jumpToAnchor, linkRegion]);
+    workspaceId: doc.id, resources: stableResources, allDocs: linkDocuments, jumpToLink, jumpToAnchor, linkRegion,
+  }), [doc.id, stableResources, linkDocuments, jumpToLink, jumpToAnchor, linkRegion]);
 
   // Esc cancels a pending link; Alt+← walks back through link jumps.
   useEffect(() => {

@@ -56,20 +56,31 @@ export function SpatialLinkHoverPeek({
   const [preview, setPreview] = useState<SpatialAnchorPreview | null | 'loading'>('loading');
   const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
   const cardRef = useRef<HTMLElement>(null);
+  const { targetId, docId, kind, resourceId } = anchor;
   const { minX, minY, maxX, maxY } = anchor.bbox;
-  const cover = useInkStore(({ documents }) => anchor.kind === 'document'
-    ? documents.find(({ id, trashedAt }) => id === anchor.docId && trashedAt === null)?.coverDataUrl : undefined);
+  const latestRef = useRef({ anchor, allDocs });
+  latestRef.current = { anchor, allDocs };
+  const cover = useInkStore(({ documents }) => kind === 'document'
+    ? documents.find(({ id, trashedAt }) => id === docId && trashedAt === null)?.coverDataUrl : undefined);
 
   useEffect(() => {
-    if (anchor.kind === 'document' || anchor.resourceId) {
+    if (kind === 'document' || resourceId) {
       setPreview(cover ? { dataUrl: cover, width: 160, height: 120 } : null);
       return;
     }
     let active = true;
     setPreview('loading');
     const state = useInkStore.getState();
-    renderSpatialAnchorPreview(anchor, {
-      documents: allDocs,
+    const { anchor: currentAnchor, allDocs: currentDocs } = latestRef.current;
+    renderSpatialAnchorPreview({
+      ...currentAnchor,
+      targetId,
+      docId,
+      kind,
+      resourceId,
+      bbox: { minX, minY, maxX, maxY },
+    }, {
+      documents: currentDocs,
       strokesByTarget: state.strokesByTarget,
       notesByTarget: state.notesByTarget,
       clipsByTarget: state.clipsByTarget,
@@ -79,8 +90,7 @@ export function SpatialLinkHoverPeek({
       scratchpadPaper: state.scratchpadPaper,
     }).then((result) => { if (active) setPreview(result); }, () => { if (active) setPreview(null); });
     return () => { active = false; };
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [anchor.targetId, anchor.docId, anchor.kind, cover, minX, minY, maxX, maxY]);
+  }, [targetId, docId, kind, resourceId, cover, minX, minY, maxX, maxY]);
 
   // Re-measure whenever content size changes (shimmer → image) so the card never clips off-screen.
   useLayoutEffect(() => {
