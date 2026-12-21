@@ -57,7 +57,7 @@ from .collab_canvas import CanvasRuleError, canvas_authorship, canvas_privacy
 from .services.acl_service import AclService, PermissionDeniedError, TreeAclService, UserIdentity
 from .services.collab_policy import can_fork_export, share_role
 from .services.mcp_tokens import register_token_routes, verify_mcp_token
-from .services.sync_service import ConflictError, SyncService, resolve_target
+from .services.sync_service import ConflictError, SyncService, resolve_target, target_identity
 from .blob_transfer import (
     DEFAULT_UPLOAD_TTL_SECONDS,
     MAX_BLOB_BYTES,
@@ -1307,10 +1307,20 @@ def create_app(
                 share = db.current_workspace_share(source, workspaceId, run=run) if workspaceId else None
                 if share and share.get("link_access") is not None:
                     operations = canvas_authorship(db, run, source, workspaceId, operations)
+                target_cache: dict[tuple[str, str], tuple[str, str, str | None]] = {}
+                role_cache: dict[tuple[str, str], str | None] = {}
                 visible = []
                 for op in operations:
-                    kind, key, _ = resolve_target(db, run, op)
-                    if acl.resolve_effective_role(account, kind, key, run=run):
+                    target_key = target_identity(op)
+                    resolved = target_cache.get(target_key)
+                    if resolved is None:
+                        resolved = resolve_target(db, run, op)
+                        target_cache[target_key] = resolved
+                    kind, key, _ = resolved
+                    role_key = (kind, key)
+                    if role_key not in role_cache:
+                        role_cache[role_key] = acl.resolve_effective_role(account, kind, key, run=run)
+                    if role_cache[role_key]:
                         if filtered := privacy.filter_op(op, account):
                             visible.append(filtered)
                 operations = visible

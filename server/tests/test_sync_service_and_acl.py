@@ -531,3 +531,303 @@ def test_acl_get_node_lazily_registers_owned_legacy_workspace(acl_db):
         assert body["permanentUrl"] == "/w/legacy-ws"
         # After registration, non-owner gets 403 rather than 404.
         assert client.get("/api/acl/nodes/workspace/legacy-ws", headers={"user": "bob"}).status_code == 403
+
+
+def _trace_queries(db, monkeypatch):
+    queries: list[str] = []
+    original_connect = db._connect
+
+    def traced_connect():
+        conn = original_connect()
+        conn.set_trace_callback(queries.append)
+        return conn
+
+    monkeypatch.setattr(db, "_connect", traced_connect)
+    return queries
+
+
+def _stroke_op(index: int, doc_id: str = "doc-1", *, op_prefix: str = "st", layer_id: str | None = None,
+               timestamp: int | None = None):
+    value = {"id": f"{op_prefix}-{index}", "points": [[index, index], [index + 1, index + 1]]}
+    if layer_id is not None:
+        value["layerId"] = layer_id
+    return {
+        "opId": f"{op_prefix}-op-{index}",
+        "collection": "strokes",
+        "documentId": doc_id,
+        "entityId": f"{op_prefix}-{index}",
+        "action": "put",
+        "timestamp": timestamp if timestamp is not None else 100 + index,
+        "value": value,
+    }
+
+
+@pytest.mark.parametrize("with_acl_hierarchy", [False, True])
+def test_pull_operations_memoizes_acl_lookups_for_500_strokes(acl_db, monkeypatch, with_acl_hierarchy):
+    app = create_app(acl_db, require_auth=True, resolve_bearer={"a": "alice", "b": "bob"}.get)
+    alice_headers = {"Authorization": "Bearer a"}
+    bob_headers = {"Authorization": "Bearer b"}
+
+    if with_acl_hierarchy:
+        ws = acl_db.upsert_acl_node("workspace", "ws-bench", owner="alice")
+        folder = acl_db.upsert_acl_node("folder", "folder-bench", ws["id"])
+        acl_db.upsert_acl_node("document", "doc-bench", folder["id"])
+        acl_db.upsert_acl_entry(ws["id"], "bob", "user", "editor")
+
+    doc_op = {
+        "opId": "doc-bench-init",
+        "collection": "documents",
+        "documentId": "doc-bench",
+        "entityId": "doc-bench",
+        "action": "put",
+        "timestamp": 1,
+        "value": {
+            "id": "doc-bench",
+            "kind": "board",
+            "title": "Bench",
+            **({"parentWorkspaceId": "ws-bench"} if with_acl_hierarchy else {}),
+        },
+    }
+    strokes = [_stroke_op(i, "doc-bench") for i in range(500)]
+    acl_db.append_operations("alice", [doc_op, *strokes])
+    with TestClient(app) as client:
+        queries = _trace_queries(acl_db, monkeypatch)
+        pull = client.get("/api/sync/ops", headers=alice_headers, params={"since": 0, "limit": 1000})
+        assert pull.status_code == 200
+        assert len(pull.json()["operations"]) == 501
+
+        sql_statements = [q for q in queries if not q.strip().upper().startswith(("BEGIN", "COMMIT", "ROLLBACK", "PRAGMA"))]
+        assert len(sql_statements) <= 16, f"Expected <=16 SQL queries, got {len(sql_statements)}: {sql_statements}"
+        assert sum("acl_nodes" in q for q in sql_statements) <= 6
+        assert sum("acl_entries" in q for q in sql_statements) <= 3
+
+        if with_acl_hierarchy:
+            queries.clear()
+            bob_pull = client.get(
+                "/api/sync/ops", headers=bob_headers, params={"since": 0, "limit": 1000, "workspaceId": "ws-bench"},
+            )
+            assert bob_pull.status_code == 200
+            assert len(bob_pull.json()["operations"]) == 501
+            bob_sql = [q for q in queries if not q.strip().upper().startswith(("BEGIN", "COMMIT", "ROLLBACK", "PRAGMA"))]
+            assert sum("acl_nodes" in q for q in bob_sql) <= 9
+            assert sum("acl_entries" in q for q in bob_sql) <= 5
+
+
+def test_push_operations_memoizes_acl_owner_and_document_lookups(acl_db, monkeypatch):
+    app = create_app(acl_db, require_auth=True, resolve_bearer={"a": "alice", "b": "bob"}.get)
+    alice_headers = {"Authorization": "Bearer a"}
+    bob_headers = {"Authorization": "Bearer b"}
+
+    ws = acl_db.upsert_acl_node("workspace", "ws-write", owner="alice")
+    folder = acl_db.upsert_acl_node("folder", "folder-write", ws["id"])
+    acl_db.upsert_acl_node("document", "doc-write", folder["id"])
+    acl_db.upsert_acl_entry(ws["id"], "bob", "user", "editor")
+
+    doc_op = {
+        "opId": "doc-write-init",
+        "collection": "documents",
+        "documentId": "doc-write",
+        "entityId": "doc-write",
+        "action": "put",
+        "timestamp": 1,
+        "value": {"id": "doc-write", "kind": "board", "title": "Write Bench", "parentWorkspaceId": "ws-write"},
+    }
+    with TestClient(app) as client:
+        assert client.post("/api/sync/ops", headers=alice_headers, json={"operations": [doc_op]}).status_code == 200
+
+        def push_and_count(count: int, prefix: str):
+            queries = _trace_queries(acl_db, monkeypatch)
+            ops = [_stroke_op(i, "doc-write", op_prefix=prefix, timestamp=1000 + i) for i in range(count)]
+            resp = client.post("/api/sync/ops", headers=bob_headers, json={"operations": ops})
+            assert resp.status_code == 200
+            assert len(resp.json()["cursors"]) == count
+            return {
+                "acl_nodes": sum("FROM acl_nodes" in q for q in queries),
+                "acl_entries": sum("FROM acl_entries" in q for q in queries),
+                "workspace_owner": sum("FROM acl_entries e JOIN acl_nodes n" in q for q in queries),
+                "entity_history": sum("FROM entity_heads h" in q for q in queries),
+            }
+
+        small = push_and_count(20, "small")
+        large = push_and_count(500, "large")
+
+    # ACL and workspace_owner lookups stay constant single-digit counts regardless of stroke count.
+    assert small["acl_nodes"] == large["acl_nodes"] <= 8
+    assert small["acl_entries"] == large["acl_entries"] <= 8
+    assert small["workspace_owner"] == large["workspace_owner"] <= 2
+    # entity_history runs once per stroke + once for document_at (not twice per stroke).
+    assert small["entity_history"] == 21
+    assert large["entity_history"] == 501
+
+
+def test_apply_batch_invalidates_target_and_auth_cache_on_bind_child(acl_db):
+    ws = acl_db.upsert_acl_node("workspace", "ws-bind", owner="alice")
+    acl_db.upsert_acl_entry(ws["id"], "bob", "user", "editor")
+    acl_db.set_workspace_share_policy(
+        "alice", "ws-bind", new_id="share-bind", token="tok-bind",
+        token_hash=hashlib.sha256(b"tok-bind").hexdigest(),
+        changes={"link_access": "auth_edit", "permission": "edit"},
+    )
+    acl = TreeAclService(acl_db, allow_unregistered=True)
+    auth_calls = []
+    original_assert_write = acl.assert_can_write
+
+    def spy_assert_write(actor, res_kind, res_id, *, run=None):
+        auth_calls.append((res_kind, res_id))
+        return original_assert_write(actor, res_kind, res_id, run=run)
+
+    acl.assert_can_write = spy_assert_write
+    service = SyncService(acl_db, acl)
+    alice = UserIdentity("alice", author_name="Alice")
+
+    # Stroke 1 before attachment (personal), document put triggers bind_child, stroke 2 after attachment (shared).
+    batch = [
+        _stroke_op(1, "doc-bind", op_prefix="pre", timestamp=10),
+        {
+            "opId": "attach-doc-bind",
+            "collection": "documents",
+            "documentId": "doc-bind",
+            "entityId": "doc-bind",
+            "action": "put",
+            "timestamp": 11,
+            "value": {"id": "doc-bind", "kind": "board", "title": "Attached", "parentWorkspaceId": "ws-bind"},
+        },
+        _stroke_op(2, "doc-bind", op_prefix="post", timestamp=12),
+    ]
+    service.apply_batch(batch, alice)
+
+    # Authorization must be re-checked after bind_child clears target/auth caches.
+    assert len(auth_calls) == 2
+    with acl_db.transaction() as run:
+        rows = {
+            row["op_id"]: dict(row)
+            for row in run("SELECT op_id, ops_namespace, namespace_id, payload FROM operations").fetchall()
+        }
+    assert rows["pre-op-1"]["ops_namespace"] == "personal"
+    assert rows["attach-doc-bind"]["ops_namespace"] == "shared"
+    assert rows["attach-doc-bind"]["namespace_id"] == "ws-bind"
+    assert rows["post-op-2"]["ops_namespace"] == "shared"
+    assert rows["post-op-2"]["namespace_id"] == "ws-bind"
+    assert json.loads(rows["post-op-2"]["payload"]).get("authorUserId") == "alice"
+
+
+def test_apply_batch_invalidates_document_cache_on_mid_batch_layer_edit(acl_db):
+    from server.app.collab_canvas import CanvasRuleError
+
+    ws = acl_db.upsert_acl_node("workspace", "ws-layer", owner="alice")
+    acl_db.upsert_acl_node("document", "doc-layer", ws["id"])
+    service = SyncService(acl_db, TreeAclService(acl_db))
+    alice = UserIdentity("alice")
+
+    # Initial document has only a shared layer.
+    service.apply_operation({
+        "opId": "doc-layer-v1",
+        "collection": "documents",
+        "documentId": "doc-layer",
+        "entityId": "doc-layer",
+        "action": "put",
+        "timestamp": 1,
+        "value": {
+            "id": "doc-layer",
+            "kind": "board",
+            "parentWorkspaceId": "ws-layer",
+            "layers": [{"id": "shared-1", "visibility": "shared"}],
+        },
+    }, alice)
+
+    # Same batch: stroke 1 warms document_at cache, doc v2 adds a private layer, stroke 2 targets that private layer.
+    service.apply_batch([
+        _stroke_op(1, "doc-layer", op_prefix="pub", layer_id="shared-1", timestamp=10),
+        {
+            "opId": "doc-layer-v2",
+            "collection": "documents",
+            "documentId": "doc-layer",
+            "entityId": "doc-layer",
+            "action": "put",
+            "timestamp": 11,
+            "value": {
+                "id": "doc-layer",
+                "kind": "board",
+                "parentWorkspaceId": "ws-layer",
+                "layers": [
+                    {"id": "shared-1", "visibility": "shared"},
+                    {"id": "priv-alice", "visibility": "private", "ownerUserId": "alice"},
+                ],
+            },
+        },
+        _stroke_op(2, "doc-layer", op_prefix="priv", layer_id="priv-alice", timestamp=12),
+    ], alice)
+
+    with acl_db.transaction() as run:
+        rows = {
+            row["op_id"]: json.loads(row["payload"])
+            for row in run("SELECT op_id, payload FROM operations WHERE op_id IN ('pub-op-1', 'priv-op-2')").fetchall()
+        }
+    assert "privateOwnerUserId" not in rows["pub-op-1"]
+    assert rows["priv-op-2"]["privateOwnerUserId"] == "alice"
+
+    # Changing a layer to private mid-batch must also reject moving an existing public stroke onto it in the same batch.
+    with pytest.raises(CanvasRuleError) as exc_info:
+        service.apply_batch([
+            _stroke_op(3, "doc-layer", op_prefix="pub", layer_id="shared-1", timestamp=20),
+            {
+                "opId": "doc-layer-v3",
+                "collection": "documents",
+                "documentId": "doc-layer",
+                "entityId": "doc-layer",
+                "action": "put",
+                "timestamp": 21,
+                "value": {
+                    "id": "doc-layer",
+                    "kind": "board",
+                    "parentWorkspaceId": "ws-layer",
+                    "layers": [
+                        {"id": "shared-1", "visibility": "shared"},
+                        {"id": "priv-alice", "visibility": "private", "ownerUserId": "alice"},
+                        {"id": "priv-alice-2", "visibility": "private", "ownerUserId": "alice"},
+                    ],
+                },
+            },
+            {
+                **_stroke_op(1, "doc-layer", op_prefix="pub", layer_id="priv-alice-2", timestamp=22),
+                "opId": "move-pub-to-priv",
+            },
+        ], alice)
+    assert exc_info.value.code == "PRIVATE_LAYER_FORBIDDEN"
+
+
+def test_entity_history_accepts_pre_resolved_workspace_owner_and_acl_cache_bypass(acl_db, monkeypatch):
+    ws = acl_db.upsert_acl_node("workspace", "ws-hist", owner="alice")
+    acl_db.upsert_acl_node("document", "doc-hist", ws["id"])
+    acl = TreeAclService(acl_db)
+    service = SyncService(acl_db, acl)
+    service.apply_operation({
+        "opId": "doc-hist-1",
+        "collection": "documents",
+        "documentId": "doc-hist",
+        "entityId": "doc-hist",
+        "action": "put",
+        "timestamp": 1,
+        "value": {"id": "doc-hist", "kind": "board", "parentWorkspaceId": "ws-hist"},
+    }, UserIdentity("alice"))
+
+    queries = _trace_queries(acl_db, monkeypatch)
+    with acl_db.transaction(consistent_read=True) as run:
+        # TreeAclService._cache must remain bypassed when run is provided.
+        assert acl.resolve_effective_role("alice", "document", "doc-hist", run=run) == "owner"
+        assert acl._cache == {}
+
+        queries.clear()
+        without_owner = acl_db.entity_history(run, "alice", "documents", "doc-hist", "ws-hist", document_id="doc-hist")
+        owner_queries_default = sum("FROM acl_entries e JOIN acl_nodes n" in q for q in queries)
+
+        queries.clear()
+        with_owner = acl_db.entity_history(
+            run, "alice", "documents", "doc-hist", "ws-hist", document_id="doc-hist", workspace_owner="alice",
+        )
+        owner_queries_cached = sum("FROM acl_entries e JOIN acl_nodes n" in q for q in queries)
+
+    assert without_owner == with_owner
+    assert owner_queries_default == 1
+    assert owner_queries_cached == 0
+
