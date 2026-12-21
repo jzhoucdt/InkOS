@@ -41,9 +41,11 @@ struct StreamEntry {
     expires_at: Option<u64>,
     cache: HashMap<u64, Vec<u8>>,
     cache_order: VecDeque<u64>,
-    in_flight: HashMap<u64, watch::Receiver<Option<Result<Vec<u8>, String>>>>,
+    in_flight: HashMap<u64, InFlightChunkRx>,
     resolved_url: Arc<tokio::sync::RwLock<Option<String>>>,
 }
+
+type InFlightChunkRx = watch::Receiver<Option<Result<Vec<u8>, String>>>;
 
 impl Default for LocalStreamerState {
     fn default() -> Self {
@@ -115,7 +117,7 @@ async fn register_stream(
     state: &Arc<LocalStreamerState>,
     request: RegisterDirectStreamRequest,
 ) -> Result<RegisterDirectStreamResponse, String> {
-    let _port = ensure_server(&state).await?;
+    let _port = ensure_server(state).await?;
     let mut inner = state
         .inner
         .lock()
@@ -467,7 +469,7 @@ async fn stream_range_response(
         }
         pos = chunk_start.saturating_add(to as u64);
         let next_idx = pos / CHUNK_SIZE;
-        if pos <= end && pos % CHUNK_SIZE == 0 {
+        if pos <= end && pos.is_multiple_of(CHUNK_SIZE) {
             prefetch_chunks(
                 state.clone(),
                 stream_id.to_owned(),
@@ -723,12 +725,10 @@ async fn probe_head(
 ) -> Result<(Option<u64>, Option<String>), String> {
     let (bytes, total, ct) = fetch_upstream(state, entry, Some((0, 0))).await?;
     Ok((
-        total.or_else(|| {
-            if bytes.is_empty() {
-                None
-            } else {
-                Some(bytes.len() as u64)
-            }
+        total.or(if bytes.is_empty() {
+            None
+        } else {
+            Some(bytes.len() as u64)
         }),
         ct,
     ))
@@ -942,7 +942,7 @@ async fn write_response_with_headers(
     for (k, v) in headers {
         out.push_str(&format!("{k}: {v}\r\n"));
     }
-    out.push_str(&format!("\r\n"));
+    out.push_str("\r\n");
     socket
         .write_all(out.as_bytes())
         .await
@@ -1577,7 +1577,7 @@ mod tests {
             );
             let body = response.bytes().await.unwrap();
             assert_eq!(body.len(), end - 123 + 1);
-            assert_eq!(body[0], (123 % 251) as u8);
+            assert_eq!(body[0], 123);
             assert_eq!(body[body.len() - 1], (end % 251) as u8);
         });
     }

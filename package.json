@@ -16,7 +16,7 @@
     "dev": "vite",
     "preview": "vite preview",
     "build": "tsc --noEmit && vite build",
-    "lint": "tsc --noEmit",
+    "lint": "tsc --noEmit && biome lint src",
     "test": "vitest run",
     "test:a11y": "playwright test",
     "tauri": "tauri",
@@ -46,6 +46,7 @@
   },
   "devDependencies": {
     "@axe-core/playwright": "^4.14.1",
+    "@biomejs/biome": "^2.6.11",
     "@playwright/test": "^1.66.1",
     "@tailwindcss/vite": "^4.3.5",
     "@tauri-apps/cli": "^2.13.0",

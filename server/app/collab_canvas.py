@@ -350,7 +350,7 @@ def merge_document_layers(value, previous, actor, owner, protect):
     if "layers" not in value:
         return {**value, "layers": list(prior.values())} if prior else value
     layers = document_layers(value)
-    if not isinstance(value["layers"], list) or len(layers) != len(value["layers"]) or len({l["id"] for l in layers}) != len(layers):
+    if not isinstance(value["layers"], list) or len(layers) != len(value["layers"]) or len({layer["id"] for layer in layers}) != len(layers):
         raise CanvasRuleError("INVALID_LAYER", "Expected uniquely identified canvas layers")
     result = []
     for layer in layers:
