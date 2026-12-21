@@ -1350,8 +1350,12 @@ def test_socket_catch_up_backpressure_and_cursor_order(room_client, monkeypatch,
         if host:
             assert [host.receive_json()["op"]["cursor"] for _ in batch] == cursors
         guest = stack.enter_context(client.websocket_connect(f"{public}/ws?cursor={since}"))
-        assert "catchUpTruncated" not in welcome(guest)
-        assert [guest.receive_json()["op"]["cursor"] for _ in batch] == cursors
+        greeting = welcome(guest)
+        if count <= share_rooms._MAX_CATCHUP_OPS:
+            assert "catchUpTruncated" not in greeting
+            assert [guest.receive_json()["op"]["cursor"] for _ in batch] == cursors
+        else:
+            assert greeting["catchUpTruncated"] is True
         following = operation("notes", "following")
         cursor = push(client, following)[0]
         assert guest.receive_json()["op"] == {**following, "cursor": cursor}
@@ -1402,3 +1406,191 @@ def test_participant_async_backpressure_timeout_closes_queue():
         assert peer.queue.empty()
 
     asyncio.run(exercise())
+
+
+def test_stalled_peer_evicted_non_blocking_during_room_catch_up(room_client, monkeypatch):
+    import asyncio
+    import time
+
+    client, db = room_client
+    created = create_share(client)
+    share_id = created["share"]["id"]
+    service = client.app.state.share_service
+    share = db.get_share_by_id(share_id)
+
+    async def forbid_send_async(self, message, **kwargs):
+        raise AssertionError("send_async must not be called during room catch-up")
+
+    monkeypatch.setattr(share_rooms._Participant, "send_async", forbid_send_async)
+
+    async def exercise():
+        scope = service.scope(share, watermark=True)
+        room = share_rooms._Room(share, scope, scope.cursor)
+        stalled = share_rooms._Participant("stalled", "Stalled", "#111111", "guest")
+        healthy = share_rooms._Participant("healthy", "Healthy", "#222222", "guest")
+        for _ in range(share_rooms._MAX_PENDING_MESSAGES):
+            stalled.send({"type": "ping"})
+        assert stalled.queue.full()
+        room.peers[stalled.client_id] = stalled
+        room.peers[healthy.client_id] = healthy
+        service.hub.rooms[share_id] = room
+
+        op = operation("notes", "non-blocking-fanout")
+        cursor = db.append_operations("owner", [op])[0]
+
+        started = time.perf_counter()
+        async with service._room_changes(share_id):
+            await service._catch_up_room(room)
+        elapsed = time.perf_counter() - started
+
+        assert elapsed < 0.5
+        assert stalled.closing is True
+        assert stalled.queue.get_nowait() == (None, 4429)
+        assert not healthy.closing
+        delivered, code = healthy.queue.get_nowait()
+        assert code is None
+        assert delivered["type"] == "op"
+        assert delivered["op"]["opId"] == op["opId"]
+        assert delivered["op"]["cursor"] == cursor
+
+        # Verify _catch_up_peer also evicts a full queue without blocking on send_async.
+        stalled_reconnect = share_rooms._Participant("stalled-2", "Stalled2", "#333333", "guest")
+        for _ in range(share_rooms._MAX_PENDING_MESSAGES):
+            stalled_reconnect.send({"type": "ping"})
+        peer_start = time.perf_counter()
+        await service._catch_up_peer(room, stalled_reconnect, cursor - 1)
+        assert time.perf_counter() - peer_start < 0.5
+        assert stalled_reconnect.closing is True
+        assert stalled_reconnect.queue.get_nowait() == (None, 4429)
+
+    try:
+        asyncio.run(exercise())
+    finally:
+        service.hub.rooms.pop(share_id, None)
+
+
+def test_notify_commit_non_blocking_coalesced_and_shutdown(room_client, monkeypatch, caplog):
+    import asyncio
+    import logging
+    import threading
+    import time
+
+    client, db = room_client
+    created = create_share(client)
+    share_id = created["share"]["id"]
+    service = client.app.state.share_service
+    share = db.get_share_by_id(share_id)
+
+    loop = asyncio.new_event_loop()
+    ready = threading.Event()
+
+    def run_loop():
+        asyncio.set_event_loop(loop)
+        ready.set()
+        loop.run_forever()
+
+    thread = threading.Thread(target=run_loop, daemon=True)
+    thread.start()
+    ready.wait(timeout=5)
+    previous_loop = service.event_loop
+    service.event_loop = loop
+
+    try:
+        scope = service.scope(share, watermark=True)
+        room = share_rooms._Room(share, scope, scope.cursor)
+        healthy = share_rooms._Participant("healthy", "Healthy", "#222222", "guest")
+        room.peers[healthy.client_id] = healthy
+        service.hub.rooms[share_id] = room
+
+        lock_acquired = asyncio.Event()
+        release_lock = asyncio.Event()
+
+        async def hold_room_lock():
+            async with service._room_changes(share_id):
+                lock_acquired.set()
+                await release_lock.wait()
+
+        holder = asyncio.run_coroutine_threadsafe(hold_room_lock(), loop)
+        asyncio.run_coroutine_threadsafe(lock_acquired.wait(), loop).result(timeout=2)
+
+        # Call notify_commit from a worker thread (this thread) while the room lock is held.
+        ops = [operation("notes", f"async-notify-{i}") for i in range(5)]
+        cursors = [db.append_operations("owner", [op])[0] for op in ops]
+
+        started = time.perf_counter()
+        for op in ops:
+            service.notify_commit("owner", [op])
+        elapsed = time.perf_counter() - started
+        assert elapsed < 0.1
+
+        # Wait until all scheduled callbacks have run on the event loop; verify coalescing.
+        async def inspect_scheduled():
+            await asyncio.sleep(0)
+            return len(service._catch_up_tasks), share_id in service._catch_up_tasks
+
+        task_count, tracked = asyncio.run_coroutine_threadsafe(inspect_scheduled(), loop).result(timeout=2)
+        assert task_count == 1
+        assert tracked is True
+
+        # Release the room lock and verify all operations are delivered in strict cursor order.
+        loop.call_soon_threadsafe(release_lock.set)
+        holder.result(timeout=2)
+
+        async def wait_for_delivery():
+            received = []
+            for _ in ops:
+                message, code = await asyncio.wait_for(healthy.queue.get(), timeout=2.0)
+                assert code is None
+                received.append(message["op"]["cursor"])
+            while share_id in service._catch_up_tasks:
+                await asyncio.sleep(0.005)
+            return received
+
+        assert asyncio.run_coroutine_threadsafe(wait_for_delivery(), loop).result(timeout=5) == cursors
+        assert not service._catch_up_tasks
+
+        # Verify background exceptions are logged by the done callback.
+        original_catch_up_room = service._catch_up_room
+
+        async def failing_catch_up_room(_room, until=None):
+            raise RuntimeError("boom-catch-up")
+
+        monkeypatch.setattr(service, "_catch_up_room", failing_catch_up_room)
+        with caplog.at_level(logging.ERROR, logger=share_rooms.__name__):
+            service.notify_commit("owner", [ops[0]])
+
+            async def wait_tasks_clear():
+                await asyncio.sleep(0.05)
+                while share_id in service._catch_up_tasks:
+                    await asyncio.sleep(0.005)
+
+            asyncio.run_coroutine_threadsafe(wait_tasks_clear(), loop).result(timeout=2)
+        assert any("Background room catch-up failed" in record.message for record in caplog.records)
+        monkeypatch.setattr(service, "_catch_up_room", original_catch_up_room)
+
+        # Verify shutdown cancels and drains tracked tasks cleanly.
+        lock_acquired_2 = asyncio.Event()
+        release_lock_2 = asyncio.Event()
+
+        async def hold_room_lock_2():
+            async with service._room_changes(share_id):
+                lock_acquired_2.set()
+                await release_lock_2.wait()
+
+        holder_2 = asyncio.run_coroutine_threadsafe(hold_room_lock_2(), loop)
+        asyncio.run_coroutine_threadsafe(lock_acquired_2.wait(), loop).result(timeout=2)
+        service.notify_commit("owner", [ops[0]])
+        task_count_2, tracked_2 = asyncio.run_coroutine_threadsafe(inspect_scheduled(), loop).result(timeout=2)
+        assert task_count_2 == 1 and tracked_2 is True
+
+        asyncio.run_coroutine_threadsafe(service.shutdown(), loop).result(timeout=2)
+        assert service.event_loop is None
+        assert not service._catch_up_tasks
+        loop.call_soon_threadsafe(release_lock_2.set)
+        holder_2.result(timeout=2)
+    finally:
+        service.hub.rooms.pop(share_id, None)
+        service.event_loop = previous_loop
+        loop.call_soon_threadsafe(loop.stop)
+        thread.join(timeout=5)
+        loop.close()

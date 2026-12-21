@@ -475,6 +475,7 @@ def create_app(
                     stop.set()
                     if watcher:
                         await watcher
+                    await share_service.shutdown()
                     await compute_queue.close()
                     await collector
         finally:

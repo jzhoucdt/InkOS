@@ -418,9 +418,10 @@ def test_collaborator_commit_reaches_live_room(acl_db):
             assert guest.receive_json()["type"] == "presence"
             result = client.post("/api/internal/sync/apply", headers=bob, json=note(2))
             assert result.status_code == 200
+            expected_cursor = result.json()["cursors"][0]
+            assert guest.receive_json()["op"] == {**note(2), "cursor": expected_cursor}
             room = app.state.room_hub.rooms[share["share"]["id"]]
-            assert room.cursor == result.json()["cursors"][0]
-            assert guest.receive_json()["op"] == {**note(2), "cursor": room.cursor}
+            assert room.cursor == expected_cursor
 
 
 def test_http_revert_coalesces_repeated_edits_and_reports_skips(acl_db):

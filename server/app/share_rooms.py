@@ -46,7 +46,7 @@ _SESSION_TTL = 24 * 60 * 60
 _MAX_FRAME_BYTES = 65_536
 _MAX_PARTICIPANTS = 32
 _MAX_PENDING_MESSAGES = 512
-_MAX_CATCHUP_OPS = 2000
+_MAX_CATCHUP_OPS = _MAX_PENDING_MESSAGES // 2
 _MAX_ADVERTISED_BLOBS = 256
 _P2P_SIGNALS = ("p2p_have", "p2p_want", "p2p_offer", "p2p_answer", "p2p_ice")
 _WINDOW_SECONDS = 60
@@ -753,6 +753,8 @@ class ShareService:
         self._session_key = secrets.token_bytes(32)
         self._room_locks: dict[str, _RoomLock] = {}
         self._http_generation = 0
+        self._catch_up_tasks: dict[str, asyncio.Task] = {}
+        self._catch_up_dirty: set[str] = set()
 
     @asynccontextmanager
     async def _room_changes(self, share_id: str) -> AsyncIterator[None]:
@@ -810,7 +812,7 @@ class ShareService:
     def _read_catch_up(self, share: dict, scope: WorkspaceScope, since: int, until: int | None = None):
         namespace = share["workspace_id"] if self.db.get_acl_node("workspace", share["workspace_id"]) else None
         operations, has_more = self.db.read_operations(
-            share["owner"], since, 1000, until=until, namespace_id=namespace,
+            share["owner"], since, _MAX_CATCHUP_OPS, until=until, namespace_id=namespace,
         )
         if any(op["collection"] == "documents" for op in operations):
             scope = self.scope(share)
@@ -849,7 +851,7 @@ class ShareService:
                 for peer in tuple(room.peers.values()):
                     rendered = privacy.filter_op(op, peer.user_id)
                     if rendered is not None:
-                        await peer.send_async({"type": "op", "clientId": "http", "op": encode_room_stroke(rendered)})
+                        peer.send({"type": "op", "clientId": "http", "op": encode_room_stroke(rendered)})
             room.cursor = cursor
             if not has_more:
                 return
@@ -862,9 +864,11 @@ class ShareService:
             )
             privacy = scope.privacy
             for op in operations:
+                if peer.closing:
+                    return
                 rendered = privacy.filter_op(op, peer.user_id)
                 if rendered is not None:
-                    await peer.send_async({"type": "op", "clientId": "http", "op": encode_room_stroke(rendered)})
+                    peer.send({"type": "op", "clientId": "http", "op": encode_room_stroke(rendered)})
             if not has_more or cursor == since:
                 return
             since = cursor
@@ -876,6 +880,71 @@ class ShareService:
         await self.catch_up_http(owner, operations)
         return cursors
 
+    def _schedule_room_catch_up(self, share_id: str, loop: asyncio.AbstractEventLoop) -> None:
+        existing = self._catch_up_tasks.get(share_id)
+        if existing is not None and not existing.done():
+            self._catch_up_dirty.add(share_id)
+            return
+        task = loop.create_task(self._run_room_catch_up(share_id))
+        self._catch_up_tasks[share_id] = task
+        task.add_done_callback(lambda done_task, sid=share_id: self._on_catch_up_done(sid, done_task))
+
+    async def _run_room_catch_up(self, share_id: str) -> None:
+        try:
+            while True:
+                self._catch_up_dirty.discard(share_id)
+                async with self._room_changes(share_id):
+                    room = self.hub.rooms.get(share_id)
+                    if room is None or not room.peers:
+                        return
+                    await self._catch_up_room(room)
+                if share_id not in self._catch_up_dirty:
+                    return
+        finally:
+            if self._catch_up_tasks.get(share_id) is asyncio.current_task():
+                del self._catch_up_tasks[share_id]
+
+    def _on_catch_up_done(self, share_id: str, task: asyncio.Task) -> None:
+        if self._catch_up_tasks.get(share_id) is task:
+            del self._catch_up_tasks[share_id]
+        if task.cancelled():
+            return
+        exc = task.exception()
+        if exc is not None:
+            _LOGGER.exception("Background room catch-up failed for share %s", share_id, exc_info=exc)
+        if share_id in self._catch_up_dirty:
+            loop = self.event_loop
+            if loop is not None and loop.is_running() and share_id not in self._catch_up_tasks:
+                self._schedule_room_catch_up(share_id, loop)
+
+    def _schedule_catch_up_http(self, owner, operations) -> None:
+        loop = self.event_loop
+        if loop is None or not loop.is_running():
+            return
+        self._http_generation += 1
+        document_ids = {doc_id for op in operations if (doc_id := op.get("documentId"))}
+        structural = any(op.get("collection") == "documents" for op in operations)
+        for room in tuple(self.hub.rooms.values()):
+            if not room.peers:
+                continue
+            share_id = room.share["id"]
+            if (
+                (structural and room.share["owner"] == owner)
+                or not document_ids.isdisjoint(room.scope.documents)
+                or (room.share["owner"] == owner and share_id in self._catch_up_tasks)
+            ):
+                self._schedule_room_catch_up(share_id, loop)
+
+    async def shutdown(self) -> None:
+        self.event_loop = None
+        self._catch_up_dirty.clear()
+        tasks = list(self._catch_up_tasks.values())
+        self._catch_up_tasks.clear()
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+
     def notify_commit(self, owner, operations):
         # MCP may run in a different worker pool from the ASGI application.
         loop = self.event_loop
@@ -886,9 +955,12 @@ class ShareService:
         except RuntimeError:
             caller = None
         if caller is loop:
-            loop.create_task(self.catch_up_http(owner, operations))
+            self._schedule_catch_up_http(owner, operations)
         else:
-            asyncio.run_coroutine_threadsafe(self.catch_up_http(owner, operations), loop).result()
+            try:
+                loop.call_soon_threadsafe(self._schedule_catch_up_http, owner, operations)
+            except RuntimeError:
+                return
 
     async def disconnect_member(self, workspace_id, account):
         for share_id, room in tuple(getattr(self.hub, "rooms", {}).items()):
@@ -1458,9 +1530,10 @@ class ShareService:
                 if requested_cursor is None:
                     requested_cursor = latest_cursor
                 window = await run_in_threadpool(self.db.read_cursor_window, share["owner"])
+                max_catchup_ops = min(_MAX_CATCHUP_OPS, _MAX_PENDING_MESSAGES // 2)
                 truncated = requested_cursor < latest_cursor and (
                     (requested_cursor > 0 and requested_cursor < window["oldestRetainedCursor"])
-                    or latest_cursor - requested_cursor > _MAX_CATCHUP_OPS
+                    or latest_cursor - requested_cursor > max_catchup_ops
                 )
                 existing_room = self.hub.rooms.get(share["id"])
                 if existing_room is not None:
