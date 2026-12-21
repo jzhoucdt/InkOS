@@ -1,3 +1,4 @@
+import { getHardwareProfile } from '../../runtime/hardwareProfile';
 import { enterWritingFreeze, exitWritingFreeze } from '../../runtime/writingFreeze';
 
 export const SPRINGS = {
@@ -165,6 +166,9 @@ export function getRefractScales(): Readonly<Record<string, number>> {
   for (const bucket of REFRACT_BUCKETS) scales[bucket.id] = getDisplacementField(bucket).scale;
   return scales;
 }
+export function resetRefractionFilterCacheForTest(): void {
+  displacementFields.clear();
+}
 export function mountRefractionFilters(): void {
   const svg = document.getElementById('lg-svg-defs'); if (!svg) return;
   const defs = document.createElementNS('http://www.w3.org/2000/svg', 'defs');
@@ -183,14 +187,27 @@ export function mountRefractionFilters(): void {
   }
   svg.replaceChildren(defs);
 }
-export function detectDefaultTier(): 'full' | 'specular' {
-  const chromium = typeof window !== 'undefined' && (!!(window as Window & { chrome?: unknown }).chrome || /Edg|Chrome|Chromium/.test(navigator.userAgent));
-  return typeof navigator !== 'undefined' && /Safari/.test(navigator.userAgent) && !chromium ? 'specular' : 'full';
+function ensureRefractionFiltersMounted(): void {
+  if (typeof document === 'undefined') return;
+  const svg = document.getElementById('lg-svg-defs');
+  if (!svg || svg.childElementCount > 0) return;
+  mountRefractionFilters();
 }
 export type OpticalTier = 'full' | 'specular' | 'satin';
+export function detectDefaultTier(): OpticalTier {
+  const profile = getHardwareProfile();
+  if (profile.tier === 'constrained' || profile.prefersReducedTransparency || profile.softwareRenderer) {
+    return 'satin';
+  }
+  if (profile.engine !== 'chromium') {
+    return 'specular';
+  }
+  return 'full';
+}
 function applyOpticalTier(tier: OpticalTier): void {
   document.documentElement.dataset.opticalTier = tier;
   telemetry.tier = tier;
+  if (tier === 'full') ensureRefractionFiltersMounted();
   emitTelemetry();
 }
 export function setOpticalTier(tier: OpticalTier, _options: { source?: 'default' | 'user' } = {}): void {
@@ -399,11 +416,25 @@ export function mountSpringLens(container: HTMLElement, options: {
   const getItems = () => [...container.querySelectorAll<HTMLElement>(options.itemSelector || 'button:not(:disabled)')];
   const setOpen = (open: boolean) => lens.classList.toggle('is-liquid-open', open);
   const cancelFrame = () => { if (frame) cancelAnimationFrame(frame); frame = 0; };
+  const prefersReducedMotion = () => getHardwareProfile().prefersReducedMotion;
+  const snapTo = (box: { x: number; y: number; w: number; h: number }) => {
+    for (const key of ['x', 'y', 'w', 'h'] as const) { position[key].x = box[key]; position[key].v = 0; }
+    cancelFrame();
+    lastTime = 0;
+    lens.style.width = `${box.w}px`;
+    lens.style.height = `${box.h}px`;
+    lens.style.transform = `translate3d(${box.x}px, ${box.y}px, 0)`;
+    setOpen(false);
+  };
   const paint = (now: number) => {
     frame = 0;
     if (!target) return;
     const active = getActive();
     if (active && !dragging) target = measureRelativeBox(container, active);
+    if (prefersReducedMotion()) {
+      snapTo(target);
+      return;
+    }
     const dt = lastTime ? Math.min(0.04, Math.max(0.004, (now - lastTime) / 1000)) : 1 / 60;
     lastTime = now;
     const omega = dragging ? SPRINGS.DRAG.omega : pressed ? SPRINGS.PRESS.omega : SPRINGS.SLIDE.omega;
@@ -432,13 +463,8 @@ export function mountSpringLens(container: HTMLElement, options: {
     const active = getActive();
     if (!active) return;
     target = measureRelativeBox(container, active);
-    if (!animate) {
-      for (const key of ['x', 'y', 'w', 'h'] as const) { position[key].x = target[key]; position[key].v = 0; }
-      cancelFrame();
-      lens.style.width = `${target.w}px`;
-      lens.style.height = `${target.h}px`;
-      lens.style.transform = `translate3d(${target.x}px, ${target.y}px, 0)`;
-      setOpen(false);
+    if (!animate || prefersReducedMotion()) {
+      snapTo(target);
     } else if (!frame) frame = requestAnimationFrame(paint);
   };
   const setLiquidPreview = (open: boolean) => setOpen(open);
@@ -458,6 +484,12 @@ export function mountSpringLens(container: HTMLElement, options: {
     dragging = false;
     pressed = true;
     suppressClick = false;
+    if (prefersReducedMotion()) {
+      const box = measureRelativeBox(container, item);
+      target = box;
+      snapTo(box);
+      return;
+    }
     setOpen(true);
     if (!frame) frame = requestAnimationFrame(paint);
     pressTimer = setTimeout(() => { if (pointerId !== null) setOpen(true); }, 90);
@@ -470,14 +502,16 @@ export function mountSpringLens(container: HTMLElement, options: {
       dragging = true;
       suppressClick = true;
       if (pressTimer) clearTimeout(pressTimer);
-      setOpen(true);
+      if (!prefersReducedMotion()) setOpen(true);
     }
     if (!dragging) return;
     const box = measureRelativeBox(container, item);
     target = box;
     if (lastDragItem !== item) options.onDragSelect?.(item);
     lastDragItem = item;
-    if (!frame) frame = requestAnimationFrame(paint);
+    if (prefersReducedMotion()) {
+      snapTo(box);
+    } else if (!frame) frame = requestAnimationFrame(paint);
   };
   const onPointerUp = (event: PointerEvent) => {
     if (pointerId !== event.pointerId) return;

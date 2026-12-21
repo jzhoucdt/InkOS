@@ -1,12 +1,11 @@
 import { useEffect } from 'react';
-import { detectDefaultTier, installCursorLight, installGlassMotionListeners, installKeyboardFocusGuard, mountRefractionFilters, setOpticalTier } from './glassEngine';
+import { detectDefaultTier, installCursorLight, installGlassMotionListeners, installKeyboardFocusGuard, setOpticalTier } from './glassEngine';
 
 let mounted = false;
 export function LiquidGlassDefs() {
   useEffect(() => {
     if (!mounted) {
       mounted = true;
-      mountRefractionFilters();
       setOpticalTier(detectDefaultTier(), { source: 'default' });
     }
     const removeKeyboardGuard = installKeyboardFocusGuard();

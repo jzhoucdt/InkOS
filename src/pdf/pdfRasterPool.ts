@@ -1,9 +1,11 @@
+import { getHardwareProfile } from '../runtime/hardwareProfile';
 import { isWritingFrozen, subscribeWritingFreeze } from '../runtime/writingFreeze';
 
-export const MAX_PDF_RASTER_PIXELS = 8_000_000;
+const initialPdfBudgets = getHardwareProfile().budgets.pdfRaster;
+export const MAX_PDF_RASTER_PIXELS = initialPdfBudgets.maxRasterPixels;
 export const MAX_PDF_RASTER_EDGE = 8192;
-export const MAX_PDF_RASTER_IN_FLIGHT = 2;
-export const MAX_PDF_POOL_PIXELS = 48_000_000;
+export const MAX_PDF_RASTER_IN_FLIGHT = initialPdfBudgets.maxInFlight;
+export const MAX_PDF_POOL_PIXELS = initialPdfBudgets.maxPoolPixels;
 
 export enum PdfRasterPriority {
   Background,
@@ -43,9 +45,9 @@ export class PdfRasterPool {
   private unsubscribeFreeze?: () => void;
 
   constructor(
-    readonly maxInFlight: number,
-    readonly maxPixels: number,
-    readonly replacementPixels: number,
+    readonly maxInFlight: number = getHardwareProfile().budgets.pdfRaster.maxInFlight,
+    readonly maxPixels: number = getHardwareProfile().budgets.pdfRaster.maxPoolPixels,
+    readonly replacementPixels: number = getHardwareProfile().budgets.pdfRaster.maxRasterPixels,
   ) {}
 
   get usage() {
@@ -191,11 +193,11 @@ export class PdfRasterPool {
 
 export const pdfRasterPool = new PdfRasterPool(MAX_PDF_RASTER_IN_FLIGHT, MAX_PDF_POOL_PIXELS, MAX_PDF_RASTER_PIXELS);
 
-export function pdfRasterSize(width: number, height: number, dpr: number) {
+export function pdfRasterSize(width: number, height: number, dpr: number, maxRasterPixels = getHardwareProfile().budgets.pdfRaster.maxRasterPixels) {
   const density = Math.min(Math.max(1, dpr || 1), MAX_PDF_RASTER_EDGE / Math.max(width, height, 1),
-    Math.sqrt(MAX_PDF_RASTER_PIXELS / Math.max(1, width * height)));
+    Math.sqrt(maxRasterPixels / Math.max(1, width * height)));
   const extent = (length: number, scale: number) => Math.min(MAX_PDF_RASTER_EDGE, Math.max(1, Math.ceil(length * scale)));
-  const fits = (scale: number) => extent(width, scale) * extent(height, scale) <= MAX_PDF_RASTER_PIXELS;
+  const fits = (scale: number) => extent(width, scale) * extent(height, scale) <= maxRasterPixels;
   let scale = density;
   if (!fits(scale)) {
     // Test the rounded dimensions while preserving a single uniform render scale.

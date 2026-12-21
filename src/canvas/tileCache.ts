@@ -12,10 +12,9 @@ import { strokeBounds } from './geometry';
 import { StrokeSegmentCache } from './strokeSegmentCache';
 import { drawStroke } from './strokeRenderer';
 import { strokeFadeOpacity } from '../sync/workspaceSyncUiState';
+import { getHardwareProfile } from '../runtime/hardwareProfile';
 
 const tileSize = 512;
-const pixelBudget = 32_000_000;
-const globalPixelBudget = 128_000_000;
 const maxBitmapSize = 4096;
 const maxBatch = 256;
 const maxTilesPerPaint = 512;
@@ -136,14 +135,14 @@ interface LiveInk {
 
 const mountedCaches = new Map<InkTileCache, () => void>();
 
-function enforceGlobalPixelBudget(): void {
+function enforceGlobalPixelBudget(budget = getHardwareProfile().budgets.tileCache.globalPixelBudget): void {
   let total = 0;
   for (const cache of mountedCaches.keys()) total += cache.stats().bytes / 4;
-  if (total <= globalPixelBudget) return;
+  if (total <= budget) return;
   for (const cache of mountedCaches.keys()) {
-    if (total <= globalPixelBudget) break;
+    if (total <= budget) break;
     const before = cache.stats().bytes / 4;
-    cache.evictToPixelBudget(Math.max(0, Math.floor(before - (total - globalPixelBudget))));
+    cache.evictToPixelBudget(Math.max(0, Math.floor(before - (total - budget))));
     total -= before - cache.stats().bytes / 4;
   }
 }
@@ -386,10 +385,17 @@ function exposedRegions(viewport: BBox, covered: BBox): BBox[] {
   ].filter((box) => box.maxX > box.minX && box.maxY > box.minY);
 }
 
+export interface InkTileCacheBudgets {
+  pixelBudget?: number;
+  globalPixelBudget?: number;
+}
+
 /** The static ink layer is tiled independently from paper, objects and live ink. */
 export class InkTileCache {
   private readonly tiles = new Map<string, Tile>();
   private readonly segments = new StrokeSegmentCache();
+  private readonly pixelBudgetOverride?: number;
+  private readonly globalPixelBudgetOverride?: number;
   private content?: Content;
   private orderedStrokes: readonly Stroke[] = [];
   private geometry = new WeakMap<Stroke, PreparedStrokeGeometry>();
@@ -403,6 +409,19 @@ export class InkTileCache {
   private live: LiveInk[] = [];
   private frameStats = emptyFrameStats();
   private readonly countDraw = () => { this.frameStats.drawStrokeCalls++; };
+
+  constructor(budgets?: InkTileCacheBudgets) {
+    this.pixelBudgetOverride = budgets?.pixelBudget;
+    this.globalPixelBudgetOverride = budgets?.globalPixelBudget;
+  }
+
+  get pixelBudget(): number {
+    return this.pixelBudgetOverride ?? getHardwareProfile().budgets.tileCache.pixelBudget;
+  }
+
+  get globalPixelBudget(): number {
+    return this.globalPixelBudgetOverride ?? getHardwareProfile().budgets.tileCache.globalPixelBudget;
+  }
 
   renderStats() {
     return { ...this.frameStats, segments: this.segments.stats(), raster: getInkRasterWorkerStats() };
@@ -555,9 +574,10 @@ export class InkTileCache {
     const maxVisible = (Math.ceil(ctx.canvas.width / tilePixels) + 1) * (Math.ceil(ctx.canvas.height / tilePixels) + 1);
     const maxTilePixels = Math.ceil(tilePixels) + 2 * bitmapGutter;
     const zoomSettled = camera.zoom === rasterZoom;
+    const currentPixelBudget = this.pixelBudget;
     // Transient alpha stays out of worker and bitmap caches.
     let canRasterize = !content.fade && zoomSettled && maxTilePixels <= maxBitmapSize &&
-      maxTilePixels ** 2 * maxVisible <= pixelBudget;
+      maxTilePixels ** 2 * maxVisible <= currentPixelBudget;
 
     const viewport = { minX: 0, minY: 0, maxX: width, maxY: height };
     const bounds = worldBounds({ screenScale, offsetX, offsetY }, viewport);
@@ -601,7 +621,7 @@ export class InkTileCache {
       const nextRow = row + 1;
       if (nextRow === row) break;
     }
-    canRasterize &&= visibleBitmapPixels <= pixelBudget;
+    canRasterize &&= visibleBitmapPixels <= currentPixelBudget;
     const frame = { screenScale, offsetX, offsetY, width, height, zoom, rasterZoom, visible, ink, focused: focusedStrokes };
     this.frame = frame;
     this.live = this.prepareOverlay(frame, overlay, liveStroke, oldFrame?.zoom === zoom ? oldLive : []);
@@ -661,7 +681,7 @@ export class InkTileCache {
     for (const region of regions) this.paintRegion(ctx, frame, region, this.live);
     if (!this.live.length && oldLive.length) for (const tile of this.tiles.values()) releaseSplit(tile);
     this.evict(Math.max(64, Math.min(4096, (endX - startX) * (endY - startY) + 16)));
-    enforceGlobalPixelBudget();
+    enforceGlobalPixelBudget(this.globalPixelBudget);
   }
 
   private recordIndex(ink: ViewportInk): void {
@@ -732,7 +752,7 @@ export class InkTileCache {
         releaseTile(tile);
         tile.bitmap = bitmap;
         this.contentDirty?.push(tile.bounds);
-        enforceGlobalPixelBudget();
+        enforceGlobalPixelBudget(this.globalPixelBudget);
       } else {
         canvas?.close();
         if (!canvas) this.markPendingTilesDirty(current);
@@ -886,7 +906,7 @@ export class InkTileCache {
         const extra = bitmap.width * bitmap.height * (Number(left > 0) + Number(replayFrom > left && !reuse));
         let otherPixels = 0;
         for (const cache of mountedCaches.keys()) if (cache !== this) otherPixels += cache.stats().bytes / 4;
-        if (this.stats().bytes / 4 + extra > Math.min(pixelBudget, globalPixelBudget - otherPixels)) return false;
+        if (this.stats().bytes / 4 + extra > Math.min(this.pixelBudget, this.globalPixelBudget - otherPixels)) return false;
         const geometry = this.tileGeometry(frame, placement);
         const before = left > 0 ? rasterize(tile, placement, screenScale, zoom, content, geometry, null, this.countDraw, 0, left) : undefined;
         const after = reuse ? tile.bitmap : replayFrom > left ?
@@ -937,10 +957,11 @@ export class InkTileCache {
   }
 
   private evict(limit: number): void {
+    const budget = this.pixelBudget;
     let pixels = 0;
     for (const tile of this.tiles.values()) pixels += tilePixelCount(tile);
     for (const [key, tile] of this.tiles) {
-      if (this.tiles.size <= limit && pixels <= pixelBudget) break;
+      if (this.tiles.size <= limit && pixels <= budget) break;
       pixels -= tilePixelCount(tile);
       releaseTile(tile);
       this.tiles.delete(key);

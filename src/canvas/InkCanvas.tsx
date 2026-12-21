@@ -2,6 +2,7 @@ import { memo, useCallback, useContext, useEffect, useEffectEvent, useLayoutEffe
 import type { DragEvent, PointerEvent as ReactPointerEvent } from 'react';
 import { isTauri } from '@tauri-apps/api/core';
 import { recordInkDiagnosticFrame, recordInkDiagnosticInput } from '../runtime/desktopDiagnostics';
+import { getHardwareProfile } from '../runtime/hardwareProfile';
 import { useShallow } from 'zustand/react/shallow';
 import { collectLeftExpressionStrokes, detectTrailingEquals, resolveHandwrittenMathPipeline } from '../engine/handwrittenMath';
 import { appendStrokeContactPoint, filterCoalescedMicroNoise, isValidCoalescedPoint } from '../engine/inkFilter';
@@ -1008,9 +1009,10 @@ function InkCanvasTarget({ targetId, paper: configuredPaper, artboard, initialOr
     const element = root.current!;
     const resize = () => {
       const { clientWidth: width, clientHeight: height } = element;
-      const pixelBudget = finite ? 6_000_000 : 16_000_000;
+      const { inkCanvas } = getHardwareProfile().budgets;
+      const pixelBudget = finite ? inkCanvas.finitePixelBudget : inkCanvas.infinitePixelBudget;
       const canvasCount = stack.filter((entry) => entry.kind === 'ink').length + 2 + Number(!!paper);
-      const aggregateBudget = finite ? 24_000_000 : 64_000_000;
+      const aggregateBudget = finite ? inkCanvas.finiteAggregateBudget : inkCanvas.infiniteAggregateBudget;
       const dpr = Math.min(window.devicePixelRatio || 1, Math.sqrt(pixelBudget / Math.max(1, width * height)),
         Math.sqrt(aggregateBudget / Math.max(1, width * height * canvasCount)),
         8192 / Math.max(1, width, height));

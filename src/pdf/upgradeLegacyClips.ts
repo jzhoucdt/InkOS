@@ -4,6 +4,7 @@ import { useInkStore } from '../store/useInkStore';
 import { type PdfClipCard } from '../types/ink';
 import { capturePdfRegionToDataUrl, computeClipCaptureScale } from './pdfClipCapture';
 import { extractInlineImageToBlob } from '../sync/clipBlobStorage';
+import { getHardwareProfile } from '../runtime/hardwareProfile';
 
 const checkedLegacyClips = new Set<string>();
 let upgradeQueue: Promise<unknown> = Promise.resolve();
@@ -84,8 +85,9 @@ export async function upgradeLegacyClips(pdf: PDFDocumentProxy, docId: string, s
         signal.throwIfAborted();
         const width = Math.max(1, clip.sourceRect.maxX - clip.sourceRect.minX);
         const height = Math.max(1, clip.sourceRect.maxY - clip.sourceRect.minY);
-        // Store a retina capture even when the source is reopened on a standard-density display.
-        const dpr = Math.max(2, window.devicePixelRatio || 1);
+        // Store a retina capture on capable devices, but avoid forcing 2x DPR on constrained 1x displays.
+        const minDpr = getHardwareProfile().budgets.pdfClip.minLegacyDpr;
+        const dpr = Math.max(minDpr, window.devicePixelRatio || 1);
         const scale = computeClipCaptureScale(width, height, dpr);
         if (pixels > 0 && pixels < width * 2.8 && pixels < 2600 && pixels < width * scale) {
           const page = await pdf.getPage(clip.sourcePage);
