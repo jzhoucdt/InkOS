@@ -55,13 +55,12 @@ def verify_mcp_token(raw_token, db, acl_service):
             # cached grants by their expiry and checks changes from other processes.
             role = acl_service.resolve_effective_role(row["user_id"], "workspace", workspace, run=run)
             if not role:
-                run("UPDATE mcp_sessions SET revoked_at = ? WHERE token_hash = ?", (now, digest))
+                db.revoke_mcp_session_by_hash(run, digest, now)
             else:
                 scope = _limit_scope(scope, role)
                 if (row["last_acl_check"] is None or now - row["last_acl_check"] >= row["acl_cache_ttl"]
                         or scope != row["scope"]):
-                    run("UPDATE mcp_sessions SET scope = ?, last_acl_check = ? WHERE token_hash = ? AND revoked_at IS NULL",
-                        (scope, now, digest))
+                    db.update_mcp_session_scope(run, digest, scope, now)
     if workspace and not role:
         raise PermissionDeniedError("Workspace access revoked")
     return UserIdentity(row["user_id"], scope=scope, via="mcp", role=role, workspace_id=workspace,
@@ -90,10 +89,7 @@ def register_token_routes(app, db, acl, owner):
                     raise HTTPException(403, "Insufficient workspace permissions")
             elif scopes & {"admin", "write_any_layer"}:
                 raise HTTPException(403, "Elevated tokens require a workspace")
-            run("""INSERT INTO mcp_sessions
-                   (token_hash, user_id, scope, workspace_id, issued_at, expires_at, last_acl_check, acl_cache_ttl)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
-                (digest, user, scope, body.workspaceId, now, body.expiresAt, now, body.aclCacheTtl))
+            db.create_mcp_session(run, digest, user, scope, body.workspaceId, now, body.expiresAt, body.aclCacheTtl)
             return {"token": raw, **_public(db.get_mcp_session(digest, run=run))}
 
     @app.get("/api/mcp/tokens")

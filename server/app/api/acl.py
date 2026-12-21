@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field, model_validator
 from starlette.concurrency import run_in_threadpool
 
+from ..acl_db import AclDatabaseMixin
 from ..services.acl_service import PermissionDeniedError, UserIdentity
 from ..services.collab_policy import link_access
 
@@ -56,29 +57,24 @@ def link_info(link):
 
 
 def has_dailyos_profiles(db, run):
-    if getattr(db, "postgres", False):
-        return run("SELECT to_regclass('dailyos_profiles') AS tbl").fetchone()["tbl"] is not None
-    return run("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'dailyos_profiles'").fetchone() is not None
+    return AclDatabaseMixin.has_dailyos_profiles(db, run)
 
 
-def user_display_name(run, principal_id, has_profiles):
+def user_display_name(db, run, principal_id, has_profiles):
     if has_profiles:
-        profile = run("SELECT nickname, phone FROM dailyos_profiles WHERE account_id = ?", (principal_id,)).fetchone()
+        profile = db.get_dailyos_profile(run, principal_id)
         if profile:
             name = (profile["nickname"] or "").strip() or (profile["phone"] or "").strip()
             if name:
                 return name
 
-    account = run("SELECT username FROM accounts WHERE id = ?", (principal_id,)).fetchone()
-    if account:
-        username = account["username"].strip()
+    username = db.get_account_username(run, principal_id)
+    if username:
+        username = username.strip()
         if username and not username.startswith("oidc-"):
             return username
 
-    identity = run(
-        "SELECT email, phone FROM user_identities WHERE local_user_id = ? ORDER BY created_at DESC LIMIT 1",
-        (principal_id,),
-    ).fetchone()
+    identity = db.get_latest_user_identity_contact(run, principal_id)
     if identity:
         name = (identity["email"] or "").strip() or (identity["phone"] or "").strip()
         if name:
@@ -112,13 +108,13 @@ def register_acl_routes(app, db, acl, owner):
                      "expires_at": modern["expires_at"]} if mode != "off" else None)
         entries = []
         if admin:
-            has_profiles = has_dailyos_profiles(db, run)
-            for row in run("SELECT * FROM acl_entries WHERE node_id = ? ORDER BY principal_id", (node_id,)):
+            has_profiles = db.has_dailyos_profiles(run)
+            for row in db.list_acl_entries(run, node_id):
                 display_name = row["principal_id"]
                 if row["principal_kind"] == "user":
                     profile = db.collaboration_profile(run, row["principal_id"])
                     display_name = (profile["display_name"] or row["principal_id"]) if profile else (
-                        user_display_name(run, row["principal_id"], has_profiles)
+                        user_display_name(db, run, row["principal_id"], has_profiles)
                     )
                 entries.append({
                     "principalId": row["principal_id"], "principalKind": row["principal_kind"],
@@ -143,11 +139,7 @@ def register_acl_routes(app, db, acl, owner):
                     acl.assert_can_admin(UserIdentity(user), kind, key, run=run)
                 elif create:
                     # A legacy resource can only be registered by its existing owner.
-                    resource = run(
-                        "SELECT owner FROM metadata WHERE id = ? AND kind IN ('documents', 'folders') AND owner <> ?",
-                        (key, user),
-                    ).fetchone()
-                    if resource:
+                    if db.has_other_owner_metadata(run, key, user):
                         raise HTTPException(403, "Access denied")
                     node = db.upsert_acl_node(kind, key, owner=user, run=run)
                 else:
@@ -166,11 +158,7 @@ def register_acl_routes(app, db, acl, owner):
             meta_kind = "folders" if res_kind == "folder" else "documents"
             owned = (
                 res_kind in ("workspace", "document", "folder")
-                and run(
-                    "SELECT 1 FROM metadata WHERE id = ? AND kind = ? AND owner = ?",
-                    (res_id, meta_kind, user),
-                ).fetchone()
-                is not None
+                and db.owns_metadata_resource(run, res_id, meta_kind, user)
             )
             if not owned:
                 raise HTTPException(404, "Unknown node")
@@ -203,8 +191,7 @@ def register_acl_routes(app, db, acl, owner):
             return describe(run, updated, user)
 
     def check_owner_grant(run, node, user, principal_id, role=None):
-        current = run("SELECT role FROM acl_entries WHERE node_id = ? AND principal_id = ?",
-                      (node["id"], principal_id)).fetchone()
+        current = db.get_acl_entry(run, node["id"], principal_id)
         if role == "owner" or (current and current["role"] == "owner"):
             if acl.resolve_effective_role(user, node["res_kind"], node["res_id"], run=run) != "owner":
                 raise HTTPException(403, "Only the owner can manage ownership")
@@ -225,8 +212,7 @@ def register_acl_routes(app, db, acl, owner):
             with edit(res_kind, res_id, user, create=False) as (run, node):
                 check_owner_grant(run, node, user, principal_id)
                 workspace_owner = db.workspace_owner(run, res_id, None) if res_kind == "workspace" else None
-                member = run("SELECT principal_kind FROM acl_entries WHERE node_id = ? AND principal_id = ?",
-                             (node["id"], principal_id)).fetchone()
+                member = db.get_acl_entry(run, node["id"], principal_id)
                 detached = workspace_owner and member and member["principal_kind"] == "user"
                 if detached:
                     db.remove_workspace_member(workspace_owner, res_id, principal_id, "keep", run=run)

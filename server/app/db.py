@@ -29,6 +29,7 @@ from .cloud_storage_db import (
 from .collab_storage import CollaborationDatabaseMixin
 from .collab_canvas import CanvasPrivacy, canvas_privacy
 from .config import DEFAULT_DB_POOL_SIZE, positive_int_env
+from .db_constants import SHARE_ANNOTATIONS, _SNAPSHOT_METADATA
 from .room_strokes import is_room_stroke_retry
 from .stroke_codec import compact_stroke_value
 from .snapshot_json import CHUNK_SIZE, SnapshotPayload, copy_span, json_members, write_response
@@ -66,17 +67,12 @@ class SeatLimitError(Exception):
         self.seat_limit = seat_limit
         self.active_seats = active_seats
         super().__init__("Seat limit reached")
-SHARE_ANNOTATIONS = ("strokes", "notes", "clips", "images", "docRefs", "pageFrames", "spatialLinks")
 MAX_SYNC_RESPONSE_BYTES = 2_000_000
 WORKSPACE_CHECKPOINT_INTERVAL = 200
 # Python object overhead depends on the mix of point dictionaries, strings and numbers.
 MAX_CACHED_BUNDLE_JSON_BYTES = 48 * 1024 * 1024
 logger = logging.getLogger(__name__)
 _SYNC_READ_BATCH_SIZE = 16
-_SNAPSHOT_METADATA = (
-    "doc_id, id, created_at, kind, label, storage_path, byte_size, summary, head_cursor, "
-    "ops_namespace, storage_backend, storage_key, checksum_sha256, canvas_private"
-)
 _BUNDLE_LOOKUP = (
     "FROM snapshots WHERE owner = ? AND doc_id = ? AND kind = 'bundle' "
     "AND ops_namespace = 'personal' AND tombstone_at IS NULL"
@@ -589,6 +585,66 @@ class Database(AclDatabaseMixin, CloudStorageDatabaseMixin, CollaborationDatabas
             return run("""UPDATE mcp_sessions SET revoked_at = ?
                           WHERE token_hash = ? AND user_id = ? AND revoked_at IS NULL""",
                        (now, token_hash, user_id)).rowcount
+
+    @staticmethod
+    def revoke_mcp_session_by_hash(run, token_hash, now):
+        run("UPDATE mcp_sessions SET revoked_at = ? WHERE token_hash = ?", (now, token_hash))
+
+    @staticmethod
+    def update_mcp_session_scope(run, token_hash, scope, now):
+        run("UPDATE mcp_sessions SET scope = ?, last_acl_check = ? WHERE token_hash = ? AND revoked_at IS NULL",
+            (scope, now, token_hash))
+
+    @staticmethod
+    def create_mcp_session(run, token_hash, user_id, scope, workspace_id, issued_at, expires_at, acl_cache_ttl):
+        run("""INSERT INTO mcp_sessions
+               (token_hash, user_id, scope, workspace_id, issued_at, expires_at, last_acl_check, acl_cache_ttl)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+            (token_hash, user_id, scope, workspace_id, issued_at, expires_at, issued_at, acl_cache_ttl))
+
+    @staticmethod
+    def get_oidc_identity_account(run, provider, external_sub):
+        row = run(
+            "SELECT local_user_id FROM user_identities WHERE provider = ? AND external_sub = ?",
+            (provider, external_sub),
+        ).fetchone()
+        return row["local_user_id"] if row else None
+
+    @staticmethod
+    def find_accounts_by_usernames(run, email, phone):
+        rows = run("SELECT id FROM accounts WHERE username IN (?, ?)", (email, phone)).fetchall()
+        return [row["id"] for row in rows]
+
+    @staticmethod
+    def claim_oidc_identity(run, identity_id, provider, external_sub, local_user_id, org, email, phone, created_at):
+        inserted = run(
+            """INSERT INTO user_identities
+               (id, provider, external_sub, local_user_id, org, email, phone, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (provider, external_sub) DO NOTHING""",
+            (identity_id, provider, external_sub, local_user_id, org, email, phone, created_at),
+        )
+        return inserted.rowcount > 0
+
+    def list_owned_blobs(self, run, owner, hashes):
+        identifiers, args = self._ids(hashes)
+        return {
+            row["sha256"]
+            for row in run(f"SELECT sha256 FROM blob_owners WHERE owner = ? AND sha256 IN ({identifiers})",
+                           (owner, args))
+        }
+
+    @staticmethod
+    def list_mcp_operation_targets(run, since, head):
+        rows = run("""SELECT DISTINCT owner, namespace_id FROM operations
+                      WHERE cursor > ? AND cursor <= ? AND via = 'mcp'""", (since, head))
+        return {(row["owner"], row["namespace_id"]) for row in rows}
+
+    def resolve_blob_owner(self, run, sha256, preferred_owner, candidate_owners):
+        candidates, args = self._ids({preferred_owner, *candidate_owners})
+        row = run(f"""SELECT owner FROM blob_owners WHERE sha256 = ? AND owner IN ({candidates})
+                      ORDER BY CASE WHEN owner = ? THEN 0 ELSE 1 END, owner LIMIT 1""",
+                  (sha256, args, preferred_owner)).fetchone()
+        return row["owner"] if row else None
 
     def _migrate_media(self, run):
         run("""CREATE TABLE IF NOT EXISTS blobs (

@@ -51,16 +51,8 @@ class DraftExport(BaseModel):
     format: Literal["json", "canvas"] = "json"
 
 
-def workspace_root(run, owner, workspace_id):
-    row = run(
-        "SELECT payload, timestamp FROM metadata WHERE owner = ? AND kind = 'documents' AND id = ?",
-        (owner, workspace_id),
-    ).fetchone()
-    if row:
-        document = json.loads(row["payload"])
-        if not document.get("deleted") and document.get("trashedAt") is None and not document.get("parentWorkspaceId"):
-            return document, row["timestamp"]
-    return None, None
+def workspace_root(db, run, owner, workspace_id):
+    return db.get_workspace_root_metadata(run, owner, workspace_id)
 
 
 def _role(db, acl, run, owner, workspace_id, account):
@@ -75,7 +67,7 @@ def _managed_workspace(db, acl, run, workspace_id, account):
     owner = db.workspace_owner(run, workspace_id, account)
     if _role(db, acl, run, owner, workspace_id, account) not in _MANAGERS:
         raise HTTPException(403, "Manage permission required")
-    document, _ = workspace_root(run, owner, workspace_id)
+    document, _ = workspace_root(db, run, owner, workspace_id)
     if document is None:
         raise HTTPException(404, "Workspace not found")
     return owner
@@ -94,17 +86,8 @@ def _register_workspace(db, run, source, workspace_id):
     return node
 
 
-def _members(run, workspace_id):
-    rows = run(
-        """SELECT e.principal_id AS user_id, e.role, e.granted_at, e.expires_at,
-                  p.display_name, p.avatar_url, p.masked_contact
-           FROM acl_entries e JOIN acl_nodes n ON e.node_id = n.id
-           LEFT JOIN collaboration_member_profiles p ON p.user_id = e.principal_id
-           WHERE n.res_kind = 'workspace' AND n.res_id = ? AND e.principal_kind = 'user'
-             AND (e.expires_at IS NULL OR e.expires_at > ?) ORDER BY e.granted_at, e.principal_id""",
-        (workspace_id, int(time.time())),
-    ).fetchall()
-    return [dict(row) for row in rows]
+def _members(db, run, workspace_id):
+    return db.list_workspace_members(run, workspace_id)
 
 
 def _public_policy(share):
@@ -122,13 +105,7 @@ def _public_policy(share):
 
 
 def _find_local_member(db, contact):
-    with db.transaction() as run:
-        row = run(
-            """SELECT local_user_id AS id FROM user_identities WHERE LOWER(email) = LOWER(?) OR phone = ?
-               UNION SELECT id FROM accounts WHERE LOWER(username) = LOWER(?) LIMIT 2""",
-            (contact, contact, contact),
-        ).fetchall()
-    return {"id": row[0]["id"]} if len(row) == 1 else None
+    return db.find_local_member_by_contact(contact)
 
 
 def _contact(value):
@@ -189,20 +166,14 @@ def register_collab_routes(app, db, acl, owner, authenticated, access_guard, *, 
     @app.get("/api/workspaces/shared-with-me")
     def shared_with_me(account: str = Depends(authenticated)):
         with db.transaction(consistent_read=True) as run:
-            rows = run(
-                """SELECT n.res_id AS workspace_id, e.role FROM acl_entries e
-                   JOIN acl_nodes n ON n.id = e.node_id
-                   WHERE n.res_kind = 'workspace' AND e.principal_kind = 'user' AND e.principal_id = ?
-                     AND e.role <> 'owner' AND (e.expires_at IS NULL OR e.expires_at > ?)""",
-                (account, int(time.time())),
-            ).fetchall()
+            rows = db.list_shared_workspace_grants(run, account)
             workspaces = []
             for row in rows:
                 workspace_id, role = row["workspace_id"], row["role"]
                 source = db.workspace_owner(run, workspace_id, None)
                 if source is None or source == account:
                     continue
-                document, updated_at = workspace_root(run, source, workspace_id)
+                document, updated_at = workspace_root(db, run, source, workspace_id)
                 if document is None:
                     continue
                 share = db.current_workspace_share(source, workspace_id, run=run)
@@ -223,7 +194,7 @@ def register_collab_routes(app, db, acl, owner, authenticated, access_guard, *, 
         with db.transaction(consistent_read=True) as run:
             source = _managed_workspace(db, acl, run, workspace_id, account)
             return {"workspace_id": workspace_id, **_public_policy(db.current_workspace_share(source, workspace_id, run=run)),
-                    "members": _members(run, workspace_id)}
+                    "members": _members(db, run, workspace_id)}
 
     @app.put(path + "/share-policy")
     async def put_share_policy(workspace_id: Id, body: SharePolicy, request: Request, account: str = Depends(owner)):
@@ -250,7 +221,7 @@ def register_collab_routes(app, db, acl, owner, authenticated, access_guard, *, 
                     source, workspace_id, new_id="share_" + secrets.token_urlsafe(16),
                     token=token, token_hash=_token_hash(token), changes=changes, run=run,
                 )
-                result = {"workspace_id": workspace_id, **_public_policy(share), "members": _members(run, workspace_id)}
+                result = {"workspace_id": workspace_id, **_public_policy(share), "members": _members(db, run, workspace_id)}
             return share, result
 
         share, result = await run_in_threadpool(save)
@@ -293,7 +264,7 @@ def register_collab_routes(app, db, acl, owner, authenticated, access_guard, *, 
                 db.upsert_acl_entry(node["id"], target, "user", role, account, run=run)
                 db.put_collaboration_profile(run, target, **profile)
                 _cache_owner_name(db, run, source, account, request.state.account_access.display_name)
-                return next(member for member in _members(run, workspace_id) if member["user_id"] == target)
+                return next(member for member in _members(db, run, workspace_id) if member["user_id"] == target)
 
         member = await run_in_threadpool(grant)
         acl.invalidate()
@@ -357,7 +328,7 @@ def register_collab_routes(app, db, acl, owner, authenticated, access_guard, *, 
                 role = role or share_role(db, current, account, run=run)
             if not role:
                 raise HTTPException(403, "Access denied")
-            if workspace_root(run, source, workspace_id)[0] is None:
+            if workspace_root(db, run, source, workspace_id)[0] is None:
                 raise HTTPException(404, "Workspace not found")
             if not can_fork_export(current, role):
                 raise AccessError(403, "FORK_EXPORT_DISABLED", "Saving copies and exporting are disabled")

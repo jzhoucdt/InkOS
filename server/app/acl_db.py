@@ -1,6 +1,7 @@
 """Portable ACL persistence. Mutations and session changes share one transaction."""
 
 from contextlib import contextmanager
+import json
 import secrets
 import time
 from uuid import uuid4
@@ -175,3 +176,99 @@ class AclDatabaseMixin:
                           JOIN acl_nodes n ON n.id = l.node_id
                           WHERE token = ? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)""",
                        (token, int(time.time()))).fetchone()
+
+    def has_dailyos_profiles(self, run):
+        if getattr(self, "postgres", False):
+            return run("SELECT to_regclass('dailyos_profiles') AS tbl").fetchone()["tbl"] is not None
+        return run("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'dailyos_profiles'").fetchone() is not None
+
+    @staticmethod
+    def get_dailyos_profile(run, principal_id):
+        row = run("SELECT nickname, phone FROM dailyos_profiles WHERE account_id = ?", (principal_id,)).fetchone()
+        return dict(row) if row else None
+
+    @staticmethod
+    def get_account_username(run, account_id):
+        row = run("SELECT username FROM accounts WHERE id = ?", (account_id,)).fetchone()
+        return row["username"] if row else None
+
+    @staticmethod
+    def get_latest_user_identity_contact(run, principal_id):
+        row = run(
+            "SELECT email, phone FROM user_identities WHERE local_user_id = ? ORDER BY created_at DESC LIMIT 1",
+            (principal_id,),
+        ).fetchone()
+        return dict(row) if row else None
+
+    @staticmethod
+    def list_acl_entries(run, node_id):
+        return [dict(row) for row in run("SELECT * FROM acl_entries WHERE node_id = ? ORDER BY principal_id", (node_id,))]
+
+    @staticmethod
+    def get_acl_entry(run, node_id, principal_id):
+        row = run(
+            "SELECT role, principal_kind FROM acl_entries WHERE node_id = ? AND principal_id = ?",
+            (node_id, principal_id),
+        ).fetchone()
+        return dict(row) if row else None
+
+    @staticmethod
+    def has_other_owner_metadata(run, entity_id, user_id):
+        return run(
+            "SELECT owner FROM metadata WHERE id = ? AND kind IN ('documents', 'folders') AND owner <> ?",
+            (entity_id, user_id),
+        ).fetchone() is not None
+
+    @staticmethod
+    def owns_metadata_resource(run, entity_id, meta_kind, user_id):
+        return run(
+            "SELECT 1 FROM metadata WHERE id = ? AND kind = ? AND owner = ?",
+            (entity_id, meta_kind, user_id),
+        ).fetchone() is not None
+
+    @staticmethod
+    def get_workspace_root_metadata(run, owner, workspace_id):
+        row = run(
+            "SELECT payload, timestamp FROM metadata WHERE owner = ? AND kind = 'documents' AND id = ?",
+            (owner, workspace_id),
+        ).fetchone()
+        if row:
+            document = json.loads(row["payload"])
+            if not document.get("deleted") and document.get("trashedAt") is None and not document.get("parentWorkspaceId"):
+                return document, row["timestamp"]
+        return None, None
+
+    @staticmethod
+    def list_workspace_members(run, workspace_id, now=None):
+        now = int(time.time()) if now is None else now
+        rows = run(
+            """SELECT e.principal_id AS user_id, e.role, e.granted_at, e.expires_at,
+                      p.display_name, p.avatar_url, p.masked_contact
+               FROM acl_entries e JOIN acl_nodes n ON e.node_id = n.id
+               LEFT JOIN collaboration_member_profiles p ON p.user_id = e.principal_id
+               WHERE n.res_kind = 'workspace' AND n.res_id = ? AND e.principal_kind = 'user'
+                 AND (e.expires_at IS NULL OR e.expires_at > ?) ORDER BY e.granted_at, e.principal_id""",
+            (workspace_id, now),
+        ).fetchall()
+        return [dict(row) for row in rows]
+
+    def find_local_member_by_contact(self, contact):
+        with self.transaction() as run:
+            rows = run(
+                """SELECT local_user_id AS id FROM user_identities WHERE LOWER(email) = LOWER(?) OR phone = ?
+                   UNION SELECT id FROM accounts WHERE LOWER(username) = LOWER(?) LIMIT 2""",
+                (contact, contact, contact),
+            ).fetchall()
+        return {"id": rows[0]["id"]} if len(rows) == 1 else None
+
+    @staticmethod
+    def list_shared_workspace_grants(run, account, now=None):
+        now = int(time.time()) if now is None else now
+        rows = run(
+            """SELECT n.res_id AS workspace_id, e.role FROM acl_entries e
+               JOIN acl_nodes n ON n.id = e.node_id
+               WHERE n.res_kind = 'workspace' AND e.principal_kind = 'user' AND e.principal_id = ?
+                 AND e.role <> 'owner' AND (e.expires_at IS NULL OR e.expires_at > ?)""",
+            (account, now),
+        ).fetchall()
+        return [dict(row) for row in rows]

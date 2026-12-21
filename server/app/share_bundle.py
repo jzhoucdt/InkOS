@@ -11,6 +11,7 @@ import logging
 import os
 from threading import Lock
 import time
+from typing import Any
 
 from fastapi import HTTPException, Request, Response
 from starlette.concurrency import run_in_threadpool
@@ -18,9 +19,9 @@ from starlette.concurrency import run_in_threadpool
 from .blob_transfer import SHA256_RE, build_blob_response
 from .stroke_codec import compact_stroke_value
 from .collab_canvas import canvas_authorship, canvas_privacy
-from .db import SHARE_ANNOTATIONS
-from .share_rooms import (
-    SHARE_SESSION_HEADER, ShareService, WorkspaceScope, _bootstrap_share, build_workspace_bootstrap,
+from .db_constants import SHARE_ANNOTATIONS
+from .share_types import (
+    SHARE_SESSION_HEADER, WorkspaceScope, _bootstrap_share, build_workspace_bootstrap,
     validate_share_operation,
 )
 
@@ -271,7 +272,7 @@ def _remember(entries: OrderedDict, key: tuple, entry) -> None:
 class ShareBundleStore:
     """Bound the checkpoints and published manifests retained by one process."""
 
-    def __init__(self, service: ShareService):
+    def __init__(self, service: Any):
         self.service = service
         self._lock = Lock()
         self._build_locks = tuple(Lock() for _ in range(32))

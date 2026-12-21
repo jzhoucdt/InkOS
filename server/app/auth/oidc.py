@@ -110,26 +110,22 @@ def _local_account(db, issuer, claims, org):
     subject = claims["sub"]
     email = _verified(claims, "email")
     phone = _verified(claims, "phone_number") or _verified(claims, "phone")
-    lookup = "SELECT local_user_id FROM user_identities WHERE provider = ? AND external_sub = ?"
     with db.transaction(write=True) as run:
-        linked = run(lookup, (issuer, subject)).fetchone()
+        linked = db.get_oidc_identity_account(run, issuer, subject)
         if linked:
-            return linked["local_user_id"]
+            return linked
         # Existing local accounts store a case-folded username, including email/phone logins.
-        matches = run("SELECT id FROM accounts WHERE username IN (?, ?)", (email, phone)).fetchall()
+        matches = db.find_accounts_by_usernames(run, email, phone)
         if len(matches) > 1:
             raise HTTPException(409, "Verified contact details match different accounts")
-        account_id = matches[0]["id"] if matches else uuid4().hex
+        account_id = matches[0] if matches else uuid4().hex
         # Claim the unique identity before creating its account. Concurrent callbacks
         # then use the winning transaction, without leaving an orphan account.
-        inserted = run(
-            """INSERT INTO user_identities
-               (id, provider, external_sub, local_user_id, org, email, phone, created_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (provider, external_sub) DO NOTHING""",
-            (uuid4().hex, issuer, subject, account_id, org, email, phone, int(time.time())),
+        claimed = db.claim_oidc_identity(
+            run, uuid4().hex, issuer, subject, account_id, org, email, phone, int(time.time()),
         )
-        if inserted.rowcount == 0:
-            return run(lookup, (issuer, subject)).fetchone()["local_user_id"]
+        if not claimed:
+            return db.get_oidc_identity_account(run, issuer, subject)
         if not matches:
             db.create_oidc_account(
                 run, account_id, f"oidc-{account_id}", secrets.token_bytes(16), secrets.token_bytes(32),

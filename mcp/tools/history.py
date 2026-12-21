@@ -6,6 +6,7 @@ from typing import Literal
 from server.app.services.acl_service import PermissionDeniedError
 from server.app.services.mcp_tokens import _limit_scope
 
+from ..ink_helpers import ink_get_workspace_overview
 from ..ink_store import (
     append_operations, create_workspace_snapshot, document_id_for_target, list_workspace_snapshots,
     make_operation, millis, resolve_workspace, workspace_entities,
@@ -16,8 +17,6 @@ from .common import (COLLECTIONS, Id, UNTRUSTED_CONTENT_NOTICE, batch_id, check_
 
 def workspace_overview(workspaceId: Id | None = None, documentId: Id | None = None) -> dict:
     """List visible workspaces, or inspect a workspace's resources, panes, links and snapshot count."""
-    from ..ink_mcp_server import ink_get_workspace_overview
-
     with session():
         return ink_get_workspace_overview(workspace_id=workspaceId, doc_id=documentId)
 

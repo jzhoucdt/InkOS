@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from server.app.services.acl_service import PermissionDeniedError
 from server.app.services.spatial_index import normalize_bbox
+from ..ink_helpers import _new_vector, ink_render_page_overview, ink_render_region
 from ..ink_render import open_pdf_page, pdf_text
 from ..ink_store import (
     append_operations, as_bbox, cached_clusters, find_cluster, live_entities, make_operation, millis, parse_target,
@@ -97,8 +98,6 @@ class Annotation(BaseModel):
 
 
 def _annotation(canvas, operation, item):
-    from ..ink_mcp_server import _new_vector
-
     key = item.entityId or uuid4().hex
     box = box_value(item.bbox)
     if box is None and item.clusterId:
@@ -315,8 +314,6 @@ def extract_content(canvasTargetId: Id, operation: Literal["text", "ocr", "previ
                     author_filter: str | None = None, layer_filter: str | None = None,
                     annotate_authors: bool = False) -> dict:
     """Read PDF text and notes, recognize the rendered region with local OCR, or render PNG with ruler metadata."""
-    from ..ink_mcp_server import ink_render_page_overview, ink_render_region
-
     with session() as (store, owner):
         canvas = Canvas(store, owner, canvasTargetId)
         semantic_layers = {}

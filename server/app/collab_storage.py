@@ -9,6 +9,7 @@ from uuid import uuid4
 from .access_guard import AccessError
 from .cloud_storage_db import WORKSPACE_COLLECTIONS, WorkspaceInventory, blob_references
 from .collab_canvas import CanvasPrivacy
+from .db_constants import SHARE_ANNOTATIONS, _SNAPSHOT_METADATA
 from .services.collab_policy import explicit_role
 
 
@@ -175,7 +176,6 @@ class CollaborationDatabaseMixin:
                               AND (owner = ? OR ? = 1)
                       ) ORDER BY cursor""", (*personal_args, workspace_id, owner, int(canonical_owner))).fetchall()
         operations = [(row, json.loads(row['payload'])) for row in ops]
-        from .db import _SNAPSHOT_METADATA
 
         snapshot_status = '' if old_snapshots else 'AND s.tombstone_at IS NULL'
         stored = run(f"""SELECT {_SNAPSHOT_METADATA}, state, payload AS extras, tombstone_at
@@ -202,8 +202,6 @@ class CollaborationDatabaseMixin:
         return metadata, members, title, operations, snapshots, privacy
 
     def fork_workspace(self, source_owner, workspace_id, caller, *, title=None, access, authorize=None, now=None):
-        from .db import SHARE_ANNOTATIONS
-
         now = int(time.time()) if now is None else now
         new_workspace = uuid4().hex
         with self._documents_lock, self._cloud_workspace_write({source_owner, caller}, lock_media=True) as run:
@@ -427,8 +425,6 @@ class CollaborationDatabaseMixin:
                 'detached_expires_at': draft['expires_at'] if draft else None}
 
     def _public_member_elements(self, data, target_id):
-        from .db import SHARE_ANNOTATIONS
-
         _, _, _, operations, snapshots, privacy = data
         collections = {*SHARE_ANNOTATIONS, 'elements'}
         winners = {}
@@ -521,8 +517,6 @@ class CollaborationDatabaseMixin:
 
     @staticmethod
     def _private_draft_payload(user, data):
-        from .db import SHARE_ANNOTATIONS
-
         metadata, members, _, operations, snapshots, privacy = data
         private_items = {}
         for row, state, extras in snapshots:
