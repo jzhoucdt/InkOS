@@ -132,6 +132,24 @@ def thumbnail_key(sha256: str, batch_index: int | None = None) -> str:
     return f"{storage_prefix()}/thumbnails/{sha256}/{name}"
 
 
+def converted_pdf_key(sha256: str) -> str:
+    if not SHA256.fullmatch(sha256):
+        raise ValueError("Invalid converted PDF SHA-256")
+    return f"{storage_prefix()}/converted/pptx/{sha256[:2]}/{sha256}.pdf"
+
+
+def share_bundle_chunk_key(share_id: str, digest: str, encoding: str = "gzip") -> str:
+    if not SHA256.fullmatch(digest) or encoding not in {"identity", "gzip", "zstd"}:
+        raise ValueError("Invalid share bundle chunk key")
+    return f"{storage_prefix()}/share-bundles/{_segment(share_id)}/{digest}.{encoding}"
+
+
+def share_bundle_manifest_key(share_id: str, kind: str, version_hash: str) -> str:
+    if not SHA256.fullmatch(version_hash) or kind not in {"skeleton", "checkpoint"}:
+        raise ValueError("Invalid share bundle manifest key")
+    return f"{storage_prefix()}/share-bundles/{_segment(share_id)}/manifests/{kind}-{version_hash}.json"
+
+
 def validate_content_md5(content_md5: str | None, data: bytes | None = None) -> None:
     if not content_md5 or len(base64.b64decode(content_md5, validate=True)) != 16:
         raise ValueError("Content-MD5 must be a base64 encoded MD5 digest")

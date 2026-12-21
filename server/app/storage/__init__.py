@@ -6,12 +6,23 @@ from pathlib import Path
 
 from .base import (
     DEFAULT_PART_SIZE, MediaStorage, ObjectMeta, PresignedDownload, PresignedMultipartUpload,
-    PresignedPart, PresignedUpload, backup_key, blob_key, snapshot_key, storage_prefix, thumbnail_key,
-    validate_content_md5,
+    PresignedPart, PresignedUpload, backup_key, blob_key, converted_pdf_key, share_bundle_chunk_key,
+    share_bundle_manifest_key, snapshot_key, storage_prefix, thumbnail_key, validate_content_md5,
 )
 from .dual_write import DualWriteStorage
 from .local_disk import LocalDiskStorage
 from .s3_storage import S3CompatibleStorage
+
+
+def primary_storage(storage: MediaStorage | None) -> MediaStorage | None:
+    if storage is None:
+        return None
+    return storage.primary if isinstance(storage, DualWriteStorage) else storage
+
+
+def is_remote_storage(storage: MediaStorage | None) -> bool:
+    primary = primary_storage(storage)
+    return primary is not None and primary.backend != "local"
 
 
 def create_storage(
@@ -48,6 +59,7 @@ def create_storage(
 __all__ = [
     "DEFAULT_PART_SIZE", "DualWriteStorage", "LocalDiskStorage", "MediaStorage", "ObjectMeta",
     "PresignedDownload", "PresignedMultipartUpload", "PresignedPart", "PresignedUpload",
-    "S3CompatibleStorage", "backup_key", "blob_key", "create_storage", "snapshot_key",
-    "storage_prefix", "thumbnail_key", "validate_content_md5",
+    "S3CompatibleStorage", "backup_key", "blob_key", "converted_pdf_key", "create_storage",
+    "is_remote_storage", "primary_storage", "share_bundle_chunk_key", "share_bundle_manifest_key",
+    "snapshot_key", "storage_prefix", "thumbnail_key", "validate_content_md5",
 ]
