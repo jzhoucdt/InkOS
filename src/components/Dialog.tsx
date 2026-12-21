@@ -1,5 +1,6 @@
 import { X } from 'lucide-react';
-import { useEffect, useId, useRef, type ReactNode } from 'react';
+import { useId, useRef, type ReactNode } from 'react';
+import { useNativeDialogFocus } from '../ui/glass/useNativeDialogFocus';
 
 /** Native modal `<dialog>` with a glass sheet or a two-material surface. */
 export function Dialog({ title, onClose, className = '', children, headless = false, subtitle, twoMaterial = false }: {
@@ -12,14 +13,10 @@ export function Dialog({ title, onClose, className = '', children, headless = fa
   const dialog = useRef<HTMLDialogElement>(null);
   const titleId = useId();
 
-  useEffect(() => {
-    const element = dialog.current;
-    element?.showModal();
-    return () => element?.close();
-  }, []);
+  useNativeDialogFocus(dialog, { onFallbackEscape: onClose });
 
   return (
-    <dialog ref={dialog} className={`ink-dialog ink-material-l3 ${twoMaterial ? 'ink-dialog-two-material' : 'lg-modal'} ${className}`} aria-labelledby={titleId}
+    <dialog ref={dialog} tabIndex={-1} className={`ink-dialog ink-material-l3 ${twoMaterial ? 'ink-dialog-two-material' : 'lg-modal'} ${className}`} aria-labelledby={titleId}
       onCancel={(event) => { event.preventDefault(); onClose(); }}
       onClick={(event) => {
         if (event.target !== event.currentTarget) return;

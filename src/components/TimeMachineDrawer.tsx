@@ -1,10 +1,11 @@
 import { ChevronRight, History, X } from 'lucide-react';
-import { useEffect, useId, useMemo, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useInkStore } from '../store/useInkStore';
 import { AUTO_SNAPSHOT_MAX_COUNT, captureWorkspaceSnapshot, deleteWorkspaceSnapshot, formatSnapshotSummary } from '../store/timeMachine';
 import type { RestoreProgress } from '../store/timeMachine';
 import type { InkDocument, WorkspaceSnapshotEntry } from '../types/ink';
 import { LiquidPillButton } from '../ui/glass/LiquidPillButton';
+import { useNativeDialogFocus } from '../ui/glass/useNativeDialogFocus';
 import './timeMachine.css';
 
 interface TimeMachineDrawerProps {
@@ -70,10 +71,18 @@ export function TimeMachineDrawer({ doc, onClose, onRestore, restoring, restoreS
   const [saving, setSaving] = useState(false);
   const [autoExpandedOverride, setAutoExpandedOverride] = useState<boolean>();
   const [error, setError] = useState('');
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const drawerTitleId = useId();
   const milestoneTitleId = useId();
   const autoListId = useId();
   const autoExpanded = autoExpandedOverride ?? (manualSnapshots.length === 0 || autoSnapshots.length <= 3);
   const showTeaser = autoExpandedOverride === undefined && !autoExpanded;
+
+  useNativeDialogFocus(dialogRef, {
+    onFallbackEscape: () => {
+      if (!restoring) onClose();
+    },
+  });
 
   useEffect(() => {
     void refreshWorkspaceSnapshots(doc.id).catch(() => setError('无法加载快照'));
@@ -152,19 +161,43 @@ export function TimeMachineDrawer({ doc, onClose, onRestore, restoring, restoreS
   }
 
   return (
-    <div className="tm-drawer-overlay" aria-label="版本时光机">
-      <aside className="tm-drawer lg-modal" data-dial-zone="time-machine" role="dialog" aria-label="版本时光机">
-        <span className="lg-refract-backdrop" data-refract-bucket="sidebar" aria-hidden="true" />
-        <div className="tm-drawer-header">
-          <History size={16} strokeWidth={1.5} aria-hidden="true" className="tm-header-icon" />
-          <div className="tm-drawer-title">
-            <span className="tm-drawer-title-main">版本时光机</span>
-            <span className="tm-drawer-title-sub">{doc.title}</span>
-          </div>
-          <button type="button" className="ink-dialog-close-btn" aria-label="关闭时光机" disabled={restoring} onClick={onClose}>
-            <X size={14} strokeWidth={1.5} aria-hidden="true" />
-          </button>
+    <dialog
+      ref={dialogRef}
+      tabIndex={-1}
+      role="dialog"
+      className="tm-drawer lg-modal"
+      data-dial-zone="time-machine"
+      aria-label="版本时光机"
+      aria-labelledby={drawerTitleId}
+      aria-modal="true"
+      onCancel={(event) => {
+        event.preventDefault();
+        if (!restoring) onClose();
+      }}
+      onClick={(event) => {
+        if (restoring || event.target !== event.currentTarget) return;
+        const rect = event.currentTarget.getBoundingClientRect();
+        if (
+          event.clientX < rect.left
+          || event.clientX > rect.right
+          || event.clientY < rect.top
+          || event.clientY > rect.bottom
+        ) {
+          onClose();
+        }
+      }}
+    >
+      <span className="lg-refract-backdrop" data-refract-bucket="sidebar" aria-hidden="true" />
+      <div className="tm-drawer-header">
+        <History size={16} strokeWidth={1.5} aria-hidden="true" className="tm-header-icon" />
+        <div className="tm-drawer-title">
+          <h2 id={drawerTitleId} className="tm-drawer-title-main">版本时光机</h2>
+          <span className="tm-drawer-title-sub">{doc.title}</span>
         </div>
+        <button type="button" className="ink-dialog-close-btn" aria-label="关闭时光机" disabled={restoring} onClick={onClose}>
+          <X size={14} strokeWidth={1.5} aria-hidden="true" />
+        </button>
+      </div>
 
         <form className="tm-save-bar" onSubmit={(e) => { e.preventDefault(); void handleSave(); }}>
           <input className="tm-save-input ink-glass-input" aria-label="里程碑名称" placeholder="输入里程碑名称，如「推完麦克斯韦速率分布」…"
@@ -206,7 +239,6 @@ export function TimeMachineDrawer({ doc, onClose, onRestore, restoring, restoreS
           </section>
         </div>
         <footer className="tm-drawer-footer">{`自动快照仅存本机 · 滚动保留最近 ${AUTO_SNAPSHOT_MAX_COUNT} 版`}</footer>
-      </aside>
-    </div>
+    </dialog>
   );
 }

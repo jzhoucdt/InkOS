@@ -23,6 +23,12 @@
   top: 64px;
   right: 14px;
   bottom: 18px;
+  left: auto;
+  margin: 0;
+  padding: 0;
+  max-width: none;
+  max-height: none;
+  height: auto;
   width: min(352px, calc(100vw - 24px));
   display: flex;
   flex-direction: column;
@@ -30,6 +36,10 @@
   border-radius: var(--r-panel, 20px);
   pointer-events: auto;
   animation: tm-drawer-in 220ms var(--ease-fluid);
+}
+
+.tm-drawer.lg-modal::backdrop {
+  background: transparent;
 }
 
 @keyframes tm-drawer-in {
@@ -74,6 +84,7 @@
 }
 
 .tm-drawer-title-main {
+  margin: 0;
   color: var(--ink-text-primary);
   font-size: var(--ink-fs-lg);
   font-weight: 650;
