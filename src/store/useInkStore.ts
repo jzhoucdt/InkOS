@@ -13,6 +13,7 @@ import { hasLegacyTranscriptionStrokeIds, sanitizeInkTranscription, stripLegacyT
 import { computePointsBBox, sliceStrokeByEraser, StrokeSpatialIndex } from '../engine/spatialIndex';
 import { clampMarginPx } from '../pdf/margin';
 import { listPdfPages } from '../pdf/pdfPageOrder';
+import { pageFrameBitmapKey, previewBitmapCache } from '../pdf/previewBitmapCache';
 import { multiWindowSync } from '../sync/multiWindowSync';
 import { revertBatch } from '../sync/aclClient';
 import { coalesceSyncOperation, createSyncOperation, createSyncPatchOperation, documentIdForTarget, setActiveSyncAccountResolver, type SyncOperation } from '../sync/syncClient';
@@ -2233,6 +2234,16 @@ export const useInkStore = create<InkStore>()((set, get, api) => {
     });
   }
 
+  function otherWorkspaceReferencesDoc(
+    cache: WorkspaceCache, workspaceId: string, docId: string, documents: readonly InkDocument[],
+  ): boolean {
+    return get().hydratedWorkspaceIds.some((otherId) => {
+      if (otherId === workspaceId) return false;
+      const other = cache.entries.get(otherId);
+      return Boolean(other?.scope?.docIds.has(docId) || workspaceContentScope(otherId, documents).docIds.has(docId));
+    });
+  }
+
   async function evictWorkspace(
     workspaceId: string, options?: { deleted?: boolean; documents?: readonly InkDocument[] }, onlyIfOverLimit = false,
   ): Promise<void> {
@@ -2295,6 +2306,13 @@ export const useInkStore = create<InkStore>()((set, get, api) => {
       hydratingWorkspaceIds: state.hydratingWorkspaceIds.filter((id) => id !== workspaceId),
     });
     for (const [target, session] of removedSessions) resetPublishedErasePreview(target, session);
+    const evictedDocIds = new Set(scope.docIds);
+    for (const docId of entry.scope?.docIds ?? []) evictedDocIds.add(docId);
+    for (const docId of evictedDocIds) {
+      if (otherWorkspaceReferencesDoc(cache, workspaceId, docId, state.documents)) continue;
+      previewBitmapCache.invalidate(docId);
+      previewBitmapCache.invalidate(pageFrameBitmapKey(docId));
+    }
     invalidateAnchorPreviewCache();
   }
 

@@ -1,5 +1,6 @@
 import type { CanvasPageFrame } from '../types/ink';
 import { releaseCanvas } from './pdfClipCapture';
+import type { PdfRasterSurface } from './pdfRasterPool';
 
 export const PREVIEW_BITMAP_CACHE_CAPACITY = 6;
 
@@ -16,6 +17,10 @@ export interface PreviewBitmap<TCanvas extends HTMLCanvasElement = HTMLCanvasEle
   metadata: PreviewBitmapMetadata;
   /** The raster pool owns the pixels and removes this entry when it releases them. */
   borrowed?: boolean;
+  /** Pool surface currently owning this bitmap when backed by pdfRasterPool. */
+  surface?: PdfRasterSurface;
+  /** Releases the backing pool surface when this unmounted cache entry is evicted or invalidated. */
+  releasePool?: () => void;
 }
 
 /** Shared least-recently-used cache for rendered page bitmaps. */
@@ -73,7 +78,8 @@ export class PreviewBitmapCache<TCanvas extends HTMLCanvasElement = HTMLCanvasEl
     const entry = this.entries.get(key);
     if (!entry) return;
     this.entries.delete(key);
-    if (!entry.borrowed) this.release(entry.canvas);
+    if (entry.releasePool) entry.releasePool();
+    else if (!entry.borrowed) this.release(entry.canvas);
   }
 }
 
