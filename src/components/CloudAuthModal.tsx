@@ -11,6 +11,7 @@ import {
   registerLifeosId, sendLifeosSmsCode, validateInviteCode, type LifeosIdConfig,
 } from '../sync/ssoClient';
 import { createSyncClient, normalizeSyncUrl, SyncHttpError, type AuthSession, type PhoneAuthConfig, type StandaloneAuthConfig } from '../sync/syncClient';
+import { formatCanvasError } from '../sync/formatCanvasError';
 import { assertWorkspaceSyncAccount } from '../sync/workspaceSync';
 import { ensurePreCloudMergeSafetySnapshot } from '../sync/localSafetySnapshot';
 import { applyCanonicalOriginMigration, isHostedCloudMode } from '../sync/canonicalOrigin';
@@ -41,18 +42,12 @@ function lifeosLink(value: unknown, fallback: string, serverUrl: string): string
 }
 
 function errorMessage(error: unknown): string {
-  if (error instanceof SyncHttpError) {
-    if (error.status === 401) return '登录失败，请检查账号和凭据';
-    if (error.status === 429) return '请求过于频繁，请稍后再试';
-    if (error.status >= 500) return '云端服务暂不可用，请稍后再试';
-  }
-  if (error instanceof TypeError) return '无法连接云端服务器，请检查地址和网络';
-  return error instanceof Error ? error.message : '请求失败，请重试';
+  return formatCanvasError(error, '请求失败，请重试');
 }
 
 function captchaRequired(reason: unknown): boolean {
   return reason instanceof SyncHttpError && (reason.status === 400 || reason.status === 403)
-    && /captcha|人机|滑块/i.test(`${reason.code ?? ''} ${reason.message}`);
+    && /captcha|人机|滑块/i.test(`${reason.code ?? ''} ${reason.detail ?? ''} ${reason.message}`);
 }
 
 const requiresInvite = (config: LifeosIdConfig) => ['invite', 'invite-only', 'invite_only', 'invite-required', 'invite_required']
@@ -86,6 +81,7 @@ export function CloudAuthModal({ onClose, onSuccess, serverUrl: suppliedServerUr
   const [sendNotice, setSendNotice] = useState('');
   const [resendAt, setResendAt] = useState(0);
   const [phoneConfig, setPhoneConfig] = useState<{ url: string; value?: PhoneAuthConfig; error?: string }>();
+  const [retryingPhoneConfig, setRetryingPhoneConfig] = useState(false);
   const [lifeosConfigState, setLifeosConfigState] = useState<{ url: string; value: LifeosIdConfig }>();
   const [standaloneConfigState, setStandaloneConfigState] = useState<{ url: string; value?: StandaloneAuthConfig; checked: boolean }>();
   const [idConfigProbe, setIdConfigProbe] = useState<{ url: string; available: boolean; missing: boolean }>();
@@ -398,7 +394,7 @@ export function CloudAuthModal({ onClose, onSuccess, serverUrl: suppliedServerUr
       if (!url.trim()) throw new Error('请先在设置中配置同步服务器地址');
       const serverUrl = normalizeSyncUrl(url);
       const client = createSyncClient({ serverUrl });
-      const device = { device_name: 'InkOS Web', platform: 'web' };
+      const device = { device_name: 'Folven Canvas Web', platform: 'web' };
       let result: AuthSession;
       if (standaloneMode) {
         if (tab === 'register') {
@@ -491,9 +487,20 @@ export function CloudAuthModal({ onClose, onSuccess, serverUrl: suppliedServerUr
             { value: 'login', label: '登录', disabled: Boolean(busy) },
             { value: 'register', label: '注册', disabled: Boolean(busy || !registrationEnabled) },
           ]} />
-        {configError && <div className="ink-cloud-auth-message" role="status">
+        {configError && <div className="ink-cloud-auth-message" role="alert">
           <span>{configError}</span>
-          <LiquidPillButton variant="subtle" size="sm" bucket="lg-refract-pill-sm" onClick={() => { void loadPhoneConfig(true).catch(() => undefined); }}>重试</LiquidPillButton>
+          <LiquidPillButton variant="subtle" size="sm" bucket="lg-refract-pill-sm" disabled={retryingPhoneConfig}
+            onClick={() => {
+              if (retryingPhoneConfig) return;
+              setRetryingPhoneConfig(true);
+              void loadPhoneConfig(true)
+                .catch((reason: unknown) => {
+                  setPhoneConfig({ url, error: errorMessage(reason) });
+                })
+                .finally(() => setRetryingPhoneConfig(false));
+            }}>
+            {retryingPhoneConfig ? '重试中…' : '重试'}
+          </LiquidPillButton>
         </div>}
         <div className="apple-inset-card ink-cloud-auth-card">
           {standaloneMode && <>

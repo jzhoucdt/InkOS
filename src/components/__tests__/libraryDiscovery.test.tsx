@@ -49,13 +49,13 @@ describe('local-first bookshelf discovery', () => {
     await render();
     const discovery = mount.querySelector('.fv-welcome-discovery')!;
     expect(discovery.previousElementSibling?.className).toBe('fv-welcome-actions');
-    expect(discovery.textContent).toContain('需要多端同步、多人实时协作，或接入 AI MCP？');
+    expect(discovery.textContent).toContain('需要多端同步、多人实时协作，或连接 AI 助手？');
     expect(discovery.textContent).toContain('配置同步与 AI →');
     await act(() => discovery.querySelector('button')!.click());
     const status = mount.querySelector<HTMLButtonElement>('#library-sidebar .lib-sidebar-sync-card')!;
     expect(status.nextElementSibling?.className).toBe('lib-sidebar-footer');
     expect(status.textContent).toContain('仅本机运行');
-    expect(status.textContent).toContain('开启同步 · 协作 · AI MCP →');
+    expect(status.textContent).toContain('开启同步 · 协作 · AI 助手 →');
     expect(status.querySelector('svg')?.getAttribute('width')).toBe('15');
     await act(() => status.click());
     expect(settingsOpened).toHaveBeenCalledTimes(2);
@@ -79,7 +79,7 @@ describe('local-first bookshelf discovery', () => {
     await render({ isInitialCloudHydrating: state === 'hydrating' });
     expect(mount.querySelector('.fv-welcome')?.getAttribute('data-welcome-state')).toBe(state);
     expect(mount.querySelector('.fv-welcome-discovery')).toBeNull();
-    expect(mount.querySelector('.lib-sidebar-sync-card')?.textContent).toContain(state === 'self-hosted' ? '自托管已同步' : '织野云已同步 · MCP 就绪');
+    expect(mount.querySelector('.lib-sidebar-sync-card')?.textContent).toContain(state === 'self-hosted' ? '自托管已同步' : '织野云已同步 · AI 助手就绪');
   });
 
   it('keeps the same connected status card in the mobile sidebar drawer', async () => {
@@ -115,8 +115,8 @@ describe('local-first bookshelf discovery', () => {
   it('uses English discovery copy when the document language is English', async () => {
     document.documentElement.lang = 'en-US';
     await render();
-    expect(mount.querySelector('.fv-welcome-discovery')?.textContent).toContain('Need multi-device sync, live collaboration, or AI MCP?');
+    expect(mount.querySelector('.fv-welcome-discovery')?.textContent).toContain('Need multi-device sync, live collaboration, or AI assistant integration?');
     expect(mount.querySelector('.fv-welcome-discovery button')?.textContent).toBe('Set up sync & AI →');
-    expect(mount.querySelector('.lib-sidebar-sync-card')?.textContent).toBe('Local-onlySync · Collab · AI MCP →');
+    expect(mount.querySelector('.lib-sidebar-sync-card')?.textContent).toBe('Local-onlySync · Collab · AI Assistant →');
   });
 });

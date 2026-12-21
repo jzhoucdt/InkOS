@@ -4,6 +4,7 @@ import { useCollabStore } from '../store/collabStore';
 import { formatTransferBytes, formatTransferSpeed, transferDisplayName, useTransferStore, type PdfOpenError, type TransferItem } from '../store/transferStore';
 import { useInkStore } from '../store/useInkStore';
 import { formatSyncStage, type SyncProgressState } from '../sync/syncProgress';
+import { formatCanvasError } from '../sync/formatCanvasError';
 import { useSyncDisplay } from '../sync/syncDisplay';
 import { LiquidPillButton } from '../ui/glass/LiquidPillButton';
 import { LiquidSurface } from '../ui/glass/LiquidSurface';
@@ -95,6 +96,13 @@ function SyncButton({ onSync }: { onSync?: () => void }) {
 }
 
 function TransferRow({ item, pdfOpenError }: { item: TransferItem; pdfOpenError?: PdfOpenError | null }) {
+  const [pendingAction, setPendingAction] = useState<'local-only' | 'retry' | null>(null);
+  const [actionError, setActionError] = useState('');
+  const mounted = useRef(true);
+  useEffect(() => () => { mounted.current = false; }, []);
+  useEffect(() => {
+    setActionError('');
+  }, [item.status, item.updatedAt]);
   const percent = transferPercent(item);
   const unreadable = pdfOpenError && item.direction === 'download' && item.status === 'done'
     && (item.documentId === pdfOpenError.documentId || (item.sha256 && item.sha256 === pdfOpenError.sha256));
@@ -104,6 +112,20 @@ function TransferRow({ item, pdfOpenError }: { item: TransferItem; pdfOpenError?
   const name = transferDisplayName(item.name);
   const canRetry = !item.terminal || (item.errorCode === 'QUOTA_EXCEEDED' && Boolean(item.retry));
   const makeLocalOnly = item.terminal ? item.makeLocalOnly : undefined;
+  const displayError = item.error ? formatCanvasError(item.error, '传输失败') : '传输失败';
+
+  async function runRowAction(kind: 'local-only' | 'retry', work: (() => void | Promise<unknown>) | undefined, fallback: string) {
+    if (!work || pendingAction) return;
+    setPendingAction(kind);
+    setActionError('');
+    try {
+      await work();
+    } catch (reason) {
+      if (mounted.current) setActionError(formatCanvasError(reason, fallback));
+    } finally {
+      if (mounted.current) setPendingAction(null);
+    }
+  }
   return <li className="transfer-queue-row" data-transfer-channel={item.channel} data-transfer-row-status={unreadable ? 'error' : item.status}>
     <div className="transfer-queue-row-heading">
       <Direction className="transfer-queue-direction" size={13} strokeWidth={1.5} aria-hidden="true" />
@@ -125,15 +147,20 @@ function TransferRow({ item, pdfOpenError }: { item: TransferItem; pdfOpenError?
         {item.status === 'done' && <span>已完成</span>}
       </div>
       {item.status === 'error' && <div className="transfer-queue-error" data-transfer-error-code={item.errorCode}>
-        <span className="transfer-queue-error-message">{item.error || '传输失败'}</span>
+        <span className="transfer-queue-error-message">{displayError}</span>
         {(makeLocalOnly || canRetry) && <div className="transfer-queue-error-actions">
           {makeLocalOnly && <LiquidPillButton size="sm" variant="subtle" bucket="lg-refract-pill-sm"
-            className="transfer-queue-action" onClick={() => { void Promise.resolve().then(makeLocalOnly).catch(() => undefined); }}>
-            改为仅本地
+            className="transfer-queue-action" disabled={pendingAction !== null}
+            onClick={() => { void runRowAction('local-only', makeLocalOnly, '切换为仅本地失败，请重试'); }}>
+            {pendingAction === 'local-only' ? '处理中…' : '改为仅本地'}
           </LiquidPillButton>}
           {canRetry && <LiquidPillButton size="sm" variant="subtle" bucket="lg-refract-pill-sm" className="transfer-queue-action"
-            disabled={!item.retry} onClick={() => { void Promise.resolve(item.retry?.()).catch(() => undefined); }}>重试</LiquidPillButton>}
+            disabled={!item.retry || pendingAction !== null}
+            onClick={() => { void runRowAction('retry', item.retry, '重试失败，请稍后再试'); }}>
+            {pendingAction === 'retry' ? '重试中…' : '重试'}
+          </LiquidPillButton>}
         </div>}
+        {actionError && <p className="transfer-queue-action-error" role="alert">{actionError}</p>}
       </div>}
     </>}
   </li>;

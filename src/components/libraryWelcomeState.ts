@@ -33,7 +33,7 @@ export function resolveLibraryWelcomeLocale(language: string): 'zh' | 'en' {
 
 export const libraryWelcomeCopy = {
   zh: {
-    discovery: '需要多端同步、多人实时协作，或接入 AI MCP？', discoveryAction: '配置同步与 AI →',
+    discovery: '需要多端同步、多人实时协作，或连接 AI 助手？', discoveryAction: '配置同步与 AI →',
     label: '欢迎', dismiss: '关闭欢迎', create: '新建工作区', import: '导入 PDF / 文件',
     local: '欢迎。你的数据存在本地，第一天就是这样，之后也是。先建一个工作区，或者拖入一份 PDF 随手写点什么——随你。',
     cloud: '欢迎。这里已经接上织野云服务，但画布仍会先落在本机——随时可导出，也能随时退回离线。先建一个工作区，或者拖入一份 PDF 随手写点什么——随你。',
@@ -41,7 +41,7 @@ export const libraryWelcomeCopy = {
     hydrating: '正在把云端的工作区拉回这台设备，稍等片刻就好……',
   },
   en: {
-    discovery: 'Need multi-device sync, live collaboration, or AI MCP?', discoveryAction: 'Set up sync & AI →',
+    discovery: 'Need multi-device sync, live collaboration, or AI assistant integration?', discoveryAction: 'Set up sync & AI →',
     label: 'Welcome', dismiss: 'Dismiss welcome', create: 'New workspace', import: 'Import PDF / files',
     local: "Welcome. Your data lives locally on your device — day one, and every day after. Create a workspace or drop in a PDF whenever you're ready.",
     cloud: 'Welcome. Folven Cloud is connected, and your canvases still land on this device first—export anytime, or step back offline whenever you like. Start a workspace or drop in a PDF.',
@@ -57,7 +57,7 @@ export function resolveLibrarySidebarStatus(settings: WelcomeSyncSettings & {
   const english = locale === 'en';
   if (!settings.syncEnabled) return {
     state: 'local', primary: english ? 'Local-only' : '仅本机运行',
-    secondary: english ? 'Sync · Collab · AI MCP →' : '开启同步 · 协作 · AI MCP →',
+    secondary: english ? 'Sync · Collab · AI Assistant →' : '开启同步 · 协作 · AI 助手 →',
   };
   const mode = resolveLibraryWelcomeState({ ...settings, syncStatus: undefined, isInitialCloudHydrating: false });
   const cloud = mode === 'cloud';
@@ -72,6 +72,6 @@ export function resolveLibrarySidebarStatus(settings: WelcomeSyncSettings & {
   const syncing = /^正在同步|^syncing/i.test(settings.syncStatus ?? '') || Boolean(settings.syncProgress
     && !['idle', 'done', 'pending', 'aborted', 'failed'].includes(settings.syncProgress.stage));
   if (syncing) return { state: 'syncing', primary: english ? `Syncing ${label}…` : `${label}同步中…`, secondary: undefined };
-  return { state: 'ready', primary: english ? `${label} synced${cloud ? ' · MCP ready' : ''}`
-    : `${label}已同步${cloud ? ' · MCP 就绪' : ''}`, secondary: undefined };
+  return { state: 'ready', primary: english ? `${label} synced${cloud ? ' · AI ready' : ''}`
+    : `${label}已同步${cloud ? ' · AI 助手就绪' : ''}`, secondary: undefined };
 }

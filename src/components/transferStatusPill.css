@@ -403,6 +403,17 @@ html.is-kbd-nav .transfer-pill-anchor > button[data-transfer-pill].dynamic-statu
   margin-inline-start: auto;
 }
 
+.transfer-queue-action-error {
+  flex: 1 0 100%;
+  margin: 4px 0 0;
+  padding: 5px 8px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--danger, #d93025) 11%, var(--lg-well-bg));
+  color: color-mix(in srgb, var(--danger, #d93025) 45%, var(--ink-text-primary));
+  font-size: 10.5px;
+  line-height: 1.4;
+}
+
 .transfer-queue-empty {
   border-top: 0.5px solid var(--ink-hairline);
   margin-top: 8px;

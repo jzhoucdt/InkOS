@@ -3,15 +3,15 @@ import { libraryWelcomeCopy, resolveLibrarySidebarStatus, resolveLibraryWelcomeL
 
 describe('library welcome state', () => {
   it('offers the locked local-first discovery copy in both languages', () => {
-    expect(libraryWelcomeCopy.zh.discovery).toBe('需要多端同步、多人实时协作，或接入 AI MCP？');
+    expect(libraryWelcomeCopy.zh.discovery).toBe('需要多端同步、多人实时协作，或连接 AI 助手？');
     expect(libraryWelcomeCopy.zh.discoveryAction).toBe('配置同步与 AI →');
-    expect(libraryWelcomeCopy.en.discovery).toBe('Need multi-device sync, live collaboration, or AI MCP?');
+    expect(libraryWelcomeCopy.en.discovery).toBe('Need multi-device sync, live collaboration, or AI assistant integration?');
     expect(libraryWelcomeCopy.en.discoveryAction).toBe('Set up sync & AI →');
   });
 
   it.each([
     [{ syncEnabled: false }, 'local', '仅本机运行'],
-    [{ syncEnabled: true, syncMode: 'cloud' as const, authToken: 'token' }, 'ready', '织野云已同步 · MCP 就绪'],
+    [{ syncEnabled: true, syncMode: 'cloud' as const, authToken: 'token' }, 'ready', '织野云已同步 · AI 助手就绪'],
     [{ syncEnabled: true, syncMode: 'self-hosted' as const, authToken: 'token' }, 'ready', '自托管已同步'],
     [{ syncEnabled: true, syncMode: 'cloud' as const, authToken: 'token', syncStatus: '正在同步 · 拉取' }, 'syncing', '织野云同步中…'],
     [{ syncEnabled: true, syncMode: 'self-hosted' as const, authToken: 'token', syncStatus: 'Syncing' }, 'syncing', '自托管同步中…'],
@@ -24,10 +24,10 @@ describe('library welcome state', () => {
 
   it('uses English sidebar copy and respects non-official self-hosted endpoints', () => {
     expect(resolveLibrarySidebarStatus({ syncEnabled: false }, 'en')).toMatchObject({
-      primary: 'Local-only', secondary: 'Sync · Collab · AI MCP →',
+      primary: 'Local-only', secondary: 'Sync · Collab · AI Assistant →',
     });
     expect(resolveLibrarySidebarStatus({ syncEnabled: true, syncMode: 'cloud', authToken: 'token' }, 'en').primary)
-      .toBe('Folven Cloud synced · MCP ready');
+      .toBe('Folven Cloud synced · AI ready');
     expect(resolveLibrarySidebarStatus({ syncEnabled: true, syncMode: 'cloud', authToken: 'token',
       serverUrl: 'https://custom.example', officialServerUrl: 'https://cloud.example' }, 'en').primary).toBe('Self-hosted synced');
   });

@@ -45,7 +45,7 @@ describe('personal handwriting settings', () => {
     document.body.append(mount);
     root = createRoot(mount);
     await act(() => root.render(<SettingsModal onClose={vi.fn()} />));
-    await click('OCR 与 Math Notes');
+    await click('手写识别与公式');
   });
 
   afterEach(async () => {

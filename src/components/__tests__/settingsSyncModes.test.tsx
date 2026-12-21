@@ -40,7 +40,9 @@ it('offers local, official cloud and self-hosted modes equally with local select
   expect(useInkStore.getState().workspaceSettings.syncEnabled).toBe(false);
   fireEvent.click(selfHosted);
   expect(screen.getByLabelText('服务器地址')).toBeTruthy();
-  expect(screen.getByLabelText('个人访问令牌 (PAT，可选)')).toBeTruthy();
+  expect(screen.queryByLabelText('个人访问令牌（可选）')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: /高级设置/ }));
+  expect(screen.getByLabelText('个人访问令牌（可选）')).toBeTruthy();
   fireEvent.click(local);
   expect(useInkStore.getState().workspaceSettings.syncEnabled).toBe(false);
   await act(async () => {});
