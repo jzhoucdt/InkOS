@@ -299,7 +299,7 @@ export const zhCN = {
   'topbar.settings': '设置',
   'topbar.moreActions': '更多操作',
   'topbar.zenMode': '禅模式',
-  'topbar.zenModeTitle': '禅模式 (Tab)',
+  'topbar.zenModeTitle': '禅模式 (Ctrl+Shift+\\)',
   'topbar.exitZen': '退出禅模式',
   'topbar.about': '关于与开源致谢',
 
@@ -411,6 +411,9 @@ export const zhCN = {
   'settings.input.wheelFast': '快速',
   'settings.input.copyPaperBg': '拷贝选区保留纸张背景',
   'settings.input.copyPaperBgDesc': 'Ctrl+C 粘贴到外部应用时自动附带当前纸张底色与留白；素幅内部粘贴仍保持透明矢量',
+  'settings.input.shortcutsSection': '键盘快捷键',
+  'settings.input.singleKeyShortcuts': '启用单键快捷键',
+  'settings.input.singleKeyShortcutsDesc': '关闭后将停用 T、=、+、-、0、F 等无修饰键的快捷键，避免语音输入或键盘导航时误触（Ctrl/Cmd 组合键不受影响）',
   'settings.input.pressureSection': '压感曲线',
   'settings.input.pressurePreset': '压感预设',
   'settings.input.pressurePresetDesc': 'γ 小于 1 更轻柔，大于 1 需要更大力度',

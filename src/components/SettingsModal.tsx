@@ -1,6 +1,7 @@
 import { liveQuery } from 'dexie';
 import { Check, Cpu, Database, Info, Link2, LogIn, LogOut, Moon, PenLine, RotateCcw, ScanText, Sun, Palette, X } from 'lucide-react';
 import { useEffect, useId, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react';
+import { allowsSingleKeyShortcuts } from '../canvas/canvasInteraction';
 import { PAPER_TONE_PRESETS, paperColors, paperLineColors, resolvePaperBackground, resolvePaperLineColor, resolvePaperTone } from '../canvas/paperRenderer';
 import { clearTileCaches, getTileCacheStats } from '../canvas/tileCache';
 import { useSyncDisplay } from '../sync/syncDisplay';
@@ -388,6 +389,11 @@ function InputSettings({ hudOpen, onToggleHud }: { hudOpen?: boolean; onToggleHu
       <Toggle label={t('settings.input.copyPaperBg')}
         desc={t('settings.input.copyPaperBgDesc')}
         checked={settings.copyWithPaperBackground !== false} change={(copyWithPaperBackground) => setSettings({ copyWithPaperBackground })} />
+    </Section>
+    <Section title={t('settings.input.shortcutsSection')}>
+      <Toggle label={t('settings.input.singleKeyShortcuts')}
+        desc={t('settings.input.singleKeyShortcutsDesc')}
+        checked={allowsSingleKeyShortcuts(settings)} change={(singleKeyShortcutsEnabled) => setSettings({ singleKeyShortcutsEnabled })} />
     </Section>
     <Section title={t('settings.input.pressureSection')}>
       <Row label={t('settings.input.pressurePreset')} desc={t('settings.input.pressurePresetDesc')}>
@@ -794,7 +800,7 @@ function AboutSettings({ onAbout, updater }: Pick<SettingsModalProps, 'onAbout' 
   const shortcuts: readonly [readonly string[], string][] = [
     [['Ctrl', 'K'], t('settings.about.shortcut.search')],
     [['Ctrl', 'F'], t('settings.about.shortcut.find')],
-    [['Tab'], t('settings.about.shortcut.zen')],
+    [['Ctrl', 'Shift', '\\'], t('settings.about.shortcut.zen')],
     [['Esc'], t('settings.about.shortcut.esc')],
     [['Space', t('settings.about.keyDrag')], t('settings.about.shortcut.pan')],
     [['Ctrl', t('settings.about.keyWheel')], t('settings.about.shortcut.zoom')],

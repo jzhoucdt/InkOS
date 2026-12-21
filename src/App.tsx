@@ -24,7 +24,7 @@ import { bindWorkspaceSidebarShortcut, hasWorkspaceFileDrag } from './components
 import { suiteConfig, useAppTheme } from './config/suiteConfig';
 import { t as translate, useI18n, useI18nStore } from './i18n';
 import { startLanguageSync } from './i18n/languageSync';
-import { boardTarget, CanvasInteractionProvider, isEditing, useCanvasInteraction } from './canvas/canvasInteraction';
+import { allowsSingleKeyShortcuts, boardTarget, CanvasInteractionProvider, isEditing, isShortcutBlocked, useCanvasInteraction } from './canvas/canvasInteraction';
 import { installGlobalWheelRouter } from './canvas/wheelRouter';
 import { inkDb } from './db/inkDb';
 import { accountSessionGeneration, accountSessionGuardNeedsRestore, finishAccountLogin, getAccountGuardState, hasForeignAccountCache,
@@ -76,7 +76,7 @@ import { purgeExpiredTrash } from './store/trashRetention';
 import { waitForShareSync } from './sync/syncForShare';
 import { emitWorkspaceDiagnostic } from './sync/workspaceDiagnostic';
 import { desktopExit, installWebExitGuard, pendingExitKey } from './sync/appExit';
-import type { CanvasTargetId, ExternalFileOrigin, InkDocument, InkSelection, SpatialAnchor, WorkspaceResource } from './types/ink';
+import type { CanvasTargetId, ExternalFileOrigin, InkDocument, InkSelection, SpatialAnchor, WorkspaceResource, WorkspaceSettings } from './types/ink';
 import type { FocusedExportContext, WorkspaceExportContext } from './export/exportEngine';
 import { LiquidPillButton, LiquidSurface } from './ui/glass';
 import { captureFolderDrop, extractFolderDrop, hashImportContent, type FolderDropExtraction } from './utils/folderDropImport';
@@ -93,6 +93,19 @@ const cloud = suiteConfig.cloud?.enabled ? suiteConfig.cloud : undefined;
 const syncUnavailableMessage = '请先连接云同步';
 
 type SyncConnection = Pick<SyncConfig, 'serverUrl' | 'authToken'>;
+
+export function resolveZoomShortcutAction(
+  event: KeyboardEvent,
+  settings?: Pick<WorkspaceSettings, 'singleKeyShortcutsEnabled'>,
+): 'fit' | 'in' | 'out' | null {
+  if (event.altKey || isShortcutBlocked(event)) return null;
+  const key = event.key.toLowerCase();
+  const modified = event.ctrlKey || event.metaKey;
+  if (!['+', '-', '0'].includes(key) && !(modified && key === '=')) return null;
+  if (!modified && !allowsSingleKeyShortcuts(settings)) return null;
+  if (key === '0') return 'fit';
+  return key === '-' ? 'out' : 'in';
+}
 
 function matchesSyncConnection(previous: SyncConnection | undefined, current: SyncConnection): boolean {
   return previous?.serverUrl === current.serverUrl && previous.authToken === current.authToken;
@@ -1112,8 +1125,7 @@ function AppWorkspace({ onImport, prepareSource, pptxToast, onDismissPptxToast, 
   useEffect(() => {
     if (mobileReader) return;
     function shortcut(event: KeyboardEvent) {
-      if (!doc || waitingForContent || modal || exportRequest || event.defaultPrevented || event.altKey || event.isComposing
-        || isEditing(event.target) || window.document.querySelector('dialog[open], [aria-modal="true"]')) return;
+      if (!doc || waitingForContent || modal || exportRequest || event.altKey || isShortcutBlocked(event)) return;
       const key = event.key.toLowerCase();
       const modified = event.ctrlKey || event.metaKey;
       if (modified && key === 'e') {
@@ -1121,12 +1133,13 @@ function AppWorkspace({ onImport, prepareSource, pptxToast, onDismissPptxToast, 
         if (!event.repeat) exportActive();
         return;
       }
-      if (!['+', '-', '0'].includes(key) && !(modified && key === '=')) return;
+      const zoomAction = resolveZoomShortcutAction(event, useInkStore.getState().workspaceSettings);
+      if (!zoomAction) return;
       event.preventDefault();
-      if (key === '0') fitActive();
+      if (zoomAction === 'fit') fitActive();
       else {
         const zoom = activeReader?.readingState.zoom ?? getCanvasCamera(historyTarget)?.zoom ?? canvasZoom;
-        setZoom(zoom * (key === '-' ? 1 / 1.2 : 1.2));
+        setZoom(zoom * (zoomAction === 'out' ? 1 / 1.2 : 1.2));
       }
     }
     window.addEventListener('keydown', shortcut);
@@ -1195,7 +1208,7 @@ function AppWorkspace({ onImport, prepareSource, pptxToast, onDismissPptxToast, 
     <MobileReaderCapture key={docId} onDesktop={showDesktop} onAuthExpired={showCloudAuth} />
     {loginDialog}
   </div>;
-  return <SyncDisplayContext.Provider value={syncDisplay.store}><div className="ink-app" data-handedness={settings.handedness}
+  return <SyncDisplayContext value={syncDisplay.store}><div className="ink-app" data-handedness={settings.handedness}
     onDragOver={(event) => { if (hasWorkspaceFileDrag(event.dataTransfer)) event.preventDefault(); }} onDrop={drop}>
     {exitGuard}
     {logoutDialog}
@@ -1372,7 +1385,7 @@ function AppWorkspace({ onImport, prepareSource, pptxToast, onDismissPptxToast, 
     }>
       <ExportModal {...exportRequest} onClose={() => setExportRequest(null)} />
     </Suspense>}
-  </div></SyncDisplayContext.Provider>;
+  </div></SyncDisplayContext>;
 }
 
 export function App({ pathname = typeof window === 'undefined' ? '' : window.location.pathname }: { pathname?: string } = {}) {

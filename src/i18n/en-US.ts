@@ -301,7 +301,7 @@ export const enUS: Record<MessageKey, string> = {
   'topbar.settings': 'Settings',
   'topbar.moreActions': 'More actions',
   'topbar.zenMode': 'Zen Mode',
-  'topbar.zenModeTitle': 'Zen Mode (Tab)',
+  'topbar.zenModeTitle': 'Zen Mode (Ctrl+Shift+\\)',
   'topbar.exitZen': 'Exit Zen Mode',
   'topbar.about': 'About & Licenses',
 
@@ -413,6 +413,9 @@ export const enUS: Record<MessageKey, string> = {
   'settings.input.wheelFast': 'Fast',
   'settings.input.copyPaperBg': 'Include Paper Background on Copy',
   'settings.input.copyPaperBgDesc': 'Attaches paper color and padding when pasting into external apps; internal pastes remain transparent vectors',
+  'settings.input.shortcutsSection': 'Keyboard Shortcuts',
+  'settings.input.singleKeyShortcuts': 'Enable Single-Key Shortcuts',
+  'settings.input.singleKeyShortcutsDesc': 'When off, disables unmodified shortcuts such as T, =, +, -, 0, and F to prevent accidental triggers during voice input or keyboard navigation (Ctrl/Cmd shortcuts remain active)',
   'settings.input.pressureSection': 'Pressure Curve',
   'settings.input.pressurePreset': 'Pressure Preset',
   'settings.input.pressurePresetDesc': 'γ < 1 feels softer; γ > 1 requires firmer pressure',

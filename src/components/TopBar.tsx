@@ -374,7 +374,7 @@ export function TopBar({ zoom, onZoomChange, onFit, onOpen, onSettings, onCloudA
           <MenuRow icon={ScanSearch} label={t('topbar.searchCommands')} hint="Ctrl K" onClick={onCommand} />
           <MenuRow icon={Settings} label={t('topbar.settings')} onClick={onSettings} />
           <RecentDropdown />
-          <MenuRow icon={Maximize2} label={t('topbar.zenMode')} hint="Tab" onClick={() => setZen(true)} />
+          <MenuRow icon={Maximize2} label={t('topbar.zenMode')} hint="Ctrl Shift \" onClick={() => setZen(true)} />
           <MenuRow icon={CircleHelp} label={t('topbar.about')} onClick={onAbout} />
         </div>
       </Popover>
