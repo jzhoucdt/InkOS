@@ -207,6 +207,29 @@ describe('Liquid Glass optical primitives', () => {
     expect(onClick).toHaveBeenCalledOnce();
   });
 
+  it('requires an accessible name for iconOnly pill buttons at compile time and exposes it at runtime', () => {
+    render(
+      <>
+        <LiquidPillButton iconOnly aria-label="Close panel">×</LiquidPillButton>
+        <span id="pill-refresh-label">Refresh list</span>
+        <LiquidPillButton iconOnly aria-labelledby="pill-refresh-label">↻</LiquidPillButton>
+      </>,
+    );
+    expect(screen.getByRole('button', { name: 'Close panel' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Refresh list' })).toBeTruthy();
+
+    // Compile-time guard: iconOnly buttons must provide aria-label or aria-labelledby.
+    const invalidIconOnlyCheck = () => (
+      <>
+        {/* @ts-expect-error iconOnly requires aria-label or aria-labelledby */}
+        <LiquidPillButton iconOnly>×</LiquidPillButton>
+        {/* @ts-expect-error iconOnly={true} requires aria-label or aria-labelledby */}
+        <LiquidPillButton iconOnly={true}>×</LiquidPillButton>
+      </>
+    );
+    expect(typeof invalidIconOnlyCheck).toBe('function');
+  });
+
   it('renders nav items and calls selection handlers', () => {
     const onSelect = vi.fn();
     render(<LiquidNavRail
