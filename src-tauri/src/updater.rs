@@ -439,14 +439,6 @@ pub(crate) async fn apply_downloaded_update(
     version: Option<String>,
     state: tauri::State<'_, StagedUpdateState>,
 ) -> Result<&'static str, String> {
-    if let Some(staged) = state.take_matching(version.as_deref()) {
-        trusted_release_url(&staged.url)?;
-        staged
-            .update
-            .install(&staged.bytes)
-            .map_err(|error| format!("Could not install signed update: {error}"))?;
-        app.restart();
-    }
     install_update(app, endpoint, version, state).await
 }
 #[cfg(desktop)]

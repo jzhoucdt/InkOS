@@ -385,7 +385,7 @@ export function TopBar({ zoom, onZoomChange, onFit, onOpen, onSettings, onCloudA
           <MenuRow icon={FilePlus2} label="导入 PDF / DOCX / .inkos" onClick={onOpen} />
           <div className="ws-more-actions-divider" role="separator" />
           {showOpenInDesktop && <MenuRow icon={Monitor} label="在桌面端打开" onClick={openInDesktop} />}
-          <MenuRow icon={Maximize2} label="禅模式" hint="Tab" onClick={() => setZen(true)} />
+          <MenuRow icon={Maximize2} label="禅模式" hint="Ctrl Shift \" onClick={() => setZen(true)} />
           <RecentDropdown menuRow />
           <MenuRow icon={CircleHelp} label="关于与开源致谢" onClick={onAbout} />
         </div>

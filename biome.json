@@ -1,0 +1,89 @@
+{
+	"$schema": "https://biomejs.dev/schemas/2.6.11/schema.json",
+	"files": {
+		"includes": ["src/**"]
+	},
+	"css": {
+		"parser": {
+			"tailwindDirectives": true
+		}
+	},
+	"linter": {
+		"enabled": true,
+		"rules": {
+			"preset": "recommended",
+			"a11y": "off",
+			"style": {
+				"noNonNullAssertion": "off",
+				"noDescendingSpecificity": "off",
+				"useTemplate": "off",
+				"useExponentiationOperator": "off",
+				"useImportType": "warn"
+			},
+			"complexity": {
+				"noImportantStyles": "off",
+				"noUselessEscapeInRegex": "off",
+				"noUselessStringRaw": "off",
+				"noUselessFragments": "off",
+				"noExtraBooleanCast": "off",
+				"noUselessContinue": "off",
+				"useIndexOf": "off",
+				"useOptionalChain": "warn",
+				"useArrowFunction": "warn",
+				"useMathMinMax": "warn"
+			},
+			"security": {
+				"noDangerouslySetInnerHtml": "warn"
+			},
+			"correctness": {
+				"useExhaustiveDependencies": "warn",
+				"useHookAtTopLevel": "error",
+				"noComponentHookFactories": "warn",
+				"noUnsafeOptionalChaining": "warn",
+				"noSwitchDeclarations": "warn",
+				"useJsxKeyInIterable": "warn",
+				"noChildrenProp": "warn",
+				"noVoidTypeReturn": "warn",
+				"noPrecisionLoss": "warn",
+				"noUnusedVariables": "warn",
+				"noUnusedImports": "warn",
+				"noUnusedFunctionParameters": "warn"
+			},
+			"suspicious": {
+				"noControlCharactersInRegex": "off",
+				"useIterableCallbackReturn": "warn",
+				"noShadowRestrictedNames": "warn",
+				"noAssignInExpressions": "warn",
+				"noImplicitAnyLet": "warn",
+				"noArrayIndexKey": "warn",
+				"noDuplicateProperties": "warn",
+				"noExplicitAny": "warn",
+				"noConfusingVoidType": "warn",
+				"noPrototypeBuiltins": "warn",
+				"noFocusedTests": "off"
+			}
+		}
+	},
+	"overrides": [
+		{
+			"includes": ["src/**/*.ts"],
+			"linter": {
+				"rules": {
+					"correctness": {
+						"useHookAtTopLevel": "off"
+					}
+				}
+			}
+		},
+		{
+			"includes": ["src/**/*.test.ts", "src/**/*.test.tsx"],
+			"linter": {
+				"rules": {
+					"suspicious": {
+						"noFocusedTests": "error"
+					}
+				}
+			}
+		}
+	]
+}

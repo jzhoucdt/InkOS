@@ -33,6 +33,7 @@ import {
 } from './syncClient';
 import { compactPendingSyncOps, putCoalescedSyncOps, readLatestPendingSyncOps } from './pendingSyncOps';
 import { registerLocalDevice, updateDeviceRecord } from './deviceSyncState';
+import { sha256Bytes, sha256Text } from '../utils/sha256';
 import { stripSyncOperationLegacyPayload } from './legacySyncPayload';
 import { WorkspacePullPreview } from './workspaceSyncUiState';
 import { blockedSyncDocumentIds, cleanDocumentForSync, cloudDocumentSources, hasLocalCoverSources, isBlobUploadBlocked,
@@ -150,14 +151,9 @@ function sourceHash(value: unknown): string | undefined {
   return typeof hash === 'string' && blobKeyPattern.test(hash) ? hash : undefined;
 }
 
-async function sha256(bytes: ArrayBuffer): Promise<string> {
-  const hash = await crypto.subtle.digest('SHA-256', bytes);
-  return Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, '0')).join('');
-}
-
 function scopeFor(config: SyncConfig): Promise<string> {
   const input = JSON.stringify([normalizeSyncUrl(config.serverUrl), config.accountId?.trim() || config.authToken?.trim() || '']);
-  return sha256(new TextEncoder().encode(input).buffer);
+  return sha256Text(input);
 }
 
 function assertAccountBinding(scope?: string, db = inkDb): void {
@@ -677,7 +673,7 @@ export async function downloadDocumentBlob(config: SyncConfig, hash: string, onP
             controller.signal, report);
         } else {
           blob = await client.downloadBlob(hash, report, { signal: controller.signal, priority: backgroundCache ? 'low' : undefined });
-          if (await sha256(await blob.arrayBuffer()) !== hash) throw new Error('文件校验失败，请重新下载');
+          if (await sha256Bytes(await blob.arrayBuffer()) !== hash) throw new Error('文件校验失败，请重新下载');
         }
         controller.signal.throwIfAborted();
         const db = inkDb;

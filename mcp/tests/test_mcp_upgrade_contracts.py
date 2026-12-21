@@ -162,7 +162,6 @@ def test_multi_tenant_actor_isolation_and_owner_only_archive(tmp_path, monkeypat
         alice_w = {"X-InkOS-Actor": "dailyos:alice", "X-InkOS-Actor-Role": "user", "X-InkOS-Scopes": "read,write"}
         bob_w = {"X-InkOS-Actor": "dailyos:bob", "X-InkOS-Actor-Role": "user", "X-InkOS-Scopes": "read,write"}
         alice_r = {"X-InkOS-Actor": "dailyos:alice", "X-InkOS-Actor-Role": "user", "X-InkOS-Scopes": "read"}
-        owner_h = {"X-InkOS-Actor": "dailyos:owner", "X-InkOS-Actor-Role": "owner", "X-InkOS-Scopes": "read,write"}
 
         ws_a = rpc(client, "tools/call", {"name": "manage_workspace", "arguments": {
             "operation": "create", "workspaceId": "ws-alice", "title": "Alice Board",

@@ -64,8 +64,9 @@ describe('zen mode', () => {
     });
   }
 
-  function press(key: string) {
-    return act(() => { window.dispatchEvent(new KeyboardEvent('keydown', { key, cancelable: true })); });
+  function press(key: string, init: KeyboardEventInit = {}) {
+    const event = new KeyboardEvent('keydown', { key, cancelable: true, ...init });
+    return act(() => { window.dispatchEvent(event); return event; });
   }
 
   it('ignores the initial mouse enter until 700 ms elapse and the pointer leaves', async () => {
@@ -113,10 +114,21 @@ describe('zen mode', () => {
     expect(useInkStore.getState().zenMode).toBe(false);
   });
 
-  it('toggles with Tab', async () => {
-    await press('Tab');
+  it('toggles with Ctrl+Shift+\\ and Cmd+Shift+\\, leaving Tab for native focus traversal', async () => {
+    const tabEvent = await press('Tab');
+    expect(tabEvent.defaultPrevented).toBe(false);
+    expect(useInkStore.getState().zenMode).toBe(false);
+
+    const shiftTabEvent = await press('Tab', { shiftKey: true });
+    expect(shiftTabEvent.defaultPrevented).toBe(false);
+    expect(useInkStore.getState().zenMode).toBe(false);
+
+    const ctrlShiftBackslash = await press('|', { code: 'Backslash', ctrlKey: true, shiftKey: true });
+    expect(ctrlShiftBackslash.defaultPrevented).toBe(true);
     expect(useInkStore.getState().zenMode).toBe(true);
-    await press('Tab');
+
+    const metaShiftBackslash = await press('\\', { code: 'Backslash', metaKey: true, shiftKey: true });
+    expect(metaShiftBackslash.defaultPrevented).toBe(true);
     expect(useInkStore.getState().zenMode).toBe(false);
   });
 });
