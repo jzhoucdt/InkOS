@@ -214,7 +214,7 @@ describe('Wave 6 docking UI', () => {
 
     await openFromMenu(topicId);
     await act(async () => {
-      groups()[0].querySelector<HTMLButtonElement>('[data-dock-tab-kind="pdf"] [role="tab"]')!.click();
+      groups()[0].querySelector<HTMLButtonElement>('[data-dock-tab-kind="pdf"] [data-dock-tab-button]')!.click();
       await flushLibrary();
     });
     expect(readBytes).toHaveBeenCalledTimes(2);
@@ -230,7 +230,7 @@ describe('Wave 6 docking UI', () => {
       await flushLibrary();
     });
     await act(async () => {
-      groups()[0].querySelector<HTMLButtonElement>('[data-dock-tab-kind="companion-notes"] [role="tab"]')!.click();
+      groups()[0].querySelector<HTMLButtonElement>('[data-dock-tab-kind="companion-notes"] [data-dock-tab-button]')!.click();
       await flushLibrary();
     });
     const target = `pdf-page:${workspaceId}:1` as const;
@@ -274,7 +274,7 @@ describe('Wave 6 docking UI', () => {
     onInkCommit.mockClear();
 
     await act(async () => {
-      groups()[0].querySelector<HTMLButtonElement>('[data-dock-tab-kind="canvas"] [role="tab"]')!.click();
+      groups()[0].querySelector<HTMLButtonElement>('[data-dock-tab-kind="canvas"] [data-dock-tab-button]')!.click();
       await flushLibrary();
     });
     const grid = mount.querySelector<HTMLElement>('.study-pane-grid')!;
@@ -316,8 +316,8 @@ describe('Wave 6 docking UI', () => {
     await openFromMenu(companionId);
     await openFromMenu(companionId);
     const group = groups()[0];
-    expect(group.querySelectorAll('[role="tab"]')).toHaveLength(4);
-    expect(group.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toContain('随页笔记');
+    expect(group.querySelectorAll('[data-dock-tab-button]')).toHaveLength(4);
+    expect(group.querySelector('[data-dock-tab-button][aria-current="page"]')?.textContent).toContain('随页笔记');
     expect(group.querySelector('.companion-notes-header')?.querySelector('select, option')).toBeNull();
     expect(group.textContent).not.toContain('本页笔记');
     const bound = group.querySelector<HTMLElement>('.companion-notes-document')!;
@@ -333,7 +333,7 @@ describe('Wave 6 docking UI', () => {
     expect(group.querySelector('.ink-canvas')?.getAttribute('data-target-id')).toBe(noteTarget);
     await act(async () => { await openDockTarget(workspaceId, topicTarget); });
     expect(group.querySelector('.ink-canvas')?.getAttribute('data-target-id')).toBe(topicTarget);
-    expect(group.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toContain('专题推导');
+    expect(group.querySelector('[data-dock-tab-button][aria-current="page"]')?.textContent).toContain('专题推导');
   });
 
   it('renders a migrated document tab as a workspace canvas and writes to its original target', async () => {
@@ -349,7 +349,7 @@ describe('Wave 6 docking UI', () => {
       await useInkStore.getState().hydrateWorkspace(workspaceId);
       await import('../../canvas/InkCanvas');
     });
-    const active = groups()[0].querySelector('[role="tab"][aria-selected="true"]')!;
+    const active = groups()[0].querySelector('[data-dock-tab-button][aria-current="page"]')!;
     expect(active.textContent).toContain('全局画布');
     expect(groups()[0].querySelector('.companion-notes-header, .companion-notes-document, select')).toBeNull();
     const canvas = groups()[0].querySelector<HTMLElement>('.ink-canvas')!;
@@ -383,7 +383,7 @@ describe('Wave 6 docking UI', () => {
     expect(saved().dockRoot).toMatchObject({ type: 'split', direction: 'horizontal' });
     expect(groups()).toHaveLength(2);
     expect(groups()[0].querySelector('.study-dock-body')).toBe(body);
-    expect(groups()[1].querySelector('[role="tab"][aria-selected="true"]')?.textContent).toContain('专题推导');
+    expect(groups()[1].querySelector('[data-dock-tab-button][aria-current="page"]')?.textContent).toContain('专题推导');
 
     const move = dragTransfer();
     await act(() => groups()[1].querySelector('[data-dock-tab-id]')!.dispatchEvent(drag('dragstart', move, 0, 0)));
@@ -460,6 +460,6 @@ describe('Wave 6 docking UI', () => {
     expect(badge()).toBeTruthy();
     await act(async () => { badge().click(); await flushLibrary(); });
     expect(groups()[0].querySelector('.ink-canvas')?.getAttribute('data-target-id')).toBe(topicTarget);
-    expect(groups()[0].querySelectorAll('[role="tab"]')).toHaveLength(4);
+    expect(groups()[0].querySelectorAll('[data-dock-tab-button]')).toHaveLength(4);
   });
 });

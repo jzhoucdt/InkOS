@@ -8,7 +8,7 @@ export interface LiquidSegmentOption<T> {
   ariaLabel?: string;
   title?: string;
   disabled?: boolean;
-  dataProps?: Record<string, string>;
+  dataProps?: Record<`data-${string}`, string>;
 }
 
 export interface LiquidSegmentedProps<T> {

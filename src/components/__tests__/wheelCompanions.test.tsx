@@ -50,16 +50,16 @@ describe('pen UI and workspace entry points', () => {
     expect(appearance.getAttribute('aria-selected')).toBe('true');
 
     const options = Array.from(mount.querySelectorAll<HTMLButtonElement>('[role="tabpanel"] button[data-ui-scale-option]'));
-    expect(options.map((option) => [option.dataset.uiScaleOption, option.textContent, option.getAttribute('aria-pressed')])).toEqual([
-      ['100', '标准 100%', 'false'],
-      ['110', '舒适 110%（推荐）', 'true'],
-      ['120', '大号 120%', 'false'],
+    expect(options.map((option) => [option.dataset.uiScaleOption, option.textContent, option.getAttribute('aria-checked'), option.getAttribute('aria-pressed')])).toEqual([
+      ['100', '标准 100%', 'false', null],
+      ['110', '舒适 110%（推荐）', 'true', null],
+      ['120', '大号 120%', 'false', null],
     ]);
 
     await act(() => options[2].click());
 
     expect(useInkStore.getState().themeSettings.uiScale).toBe(120);
-    expect(options.map((option) => option.getAttribute('aria-pressed'))).toEqual(['false', 'false', 'true']);
+    expect(options.map((option) => option.getAttribute('aria-checked'))).toEqual(['false', 'false', 'true']);
   });
 
   it('omits stylus diagnostics and sample PDF actions from the board toolbar and its overflow menu', async () => {

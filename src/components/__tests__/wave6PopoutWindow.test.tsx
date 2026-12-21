@@ -80,7 +80,7 @@ describe('Wave 6 independent windows', () => {
         mount.querySelector<HTMLButtonElement>('[data-testid="dock-tab-popout"]')!.click();
         await flushLibrary();
       });
-      expect(mount.querySelector('[role="tab"]')).toBeNull();
+      expect(mount.querySelector('[data-dock-tab-button]')).toBeNull();
       expect(mount.textContent).toContain('收回主窗口');
       const popup = parsePopoutParams(String(open.mock.calls[0][0]))!;
       expect(popup.tab).toMatchObject({ id: tab.id, kind: 'canvas' });
@@ -94,7 +94,7 @@ describe('Wave 6 independent windows', () => {
         deliver({ type: 'popout-closed', ...returned });
         await vi.waitFor(() => expect(listAllTabs(useInkStore.getState().documents[0].workspace!.dockRoot!)).toHaveLength(1));
       });
-      expect(mount.querySelectorAll('[role="tab"]')).toHaveLength(1);
+      expect(mount.querySelectorAll('[data-dock-tab-button]')).toHaveLength(1);
       expect(mount.textContent).not.toContain('收回主窗口');
     } finally { unsubscribe(); }
   });
@@ -120,7 +120,7 @@ describe('Wave 6 independent windows', () => {
       tabElement.dispatchEvent(drag('dragend', transfer, window.innerWidth + 30, 2));
     });
     expect(open).toHaveBeenCalledTimes(1);
-    expect(mount.querySelector('[role="tab"]')).not.toBeNull();
+    expect(mount.querySelector('[data-dock-tab-button]')).not.toBeNull();
   });
 
   it('opens the standalone canvas from the URL and flushes before sending an explicit return', async () => {
@@ -138,7 +138,7 @@ describe('Wave 6 independent windows', () => {
       expect(mount.querySelector('.ink-popout-header')?.textContent).toContain('素幅');
       expect(mount.querySelector('.ink-popout-tab-title')?.textContent).toBe('全局画布');
       expect(mount.querySelector('.ink-popout-pane .ink-canvas')).not.toBeNull();
-      expect(mount.querySelector('[role="tablist"]')).toBeNull();
+      expect(mount.querySelector('.study-dock-tab-list')).toBeNull();
       await act(async () => mount.querySelector<HTMLButtonElement>('.ink-popout-tools button.ink-popout-button')!.click());
       const mergeIndex = publish.mock.calls.findIndex(([message]) => message.type === 'tab-merge-back');
       expect(mergeIndex).toBeGreaterThanOrEqual(0);

@@ -60,9 +60,9 @@ it('follows PDF tab clicks A → B → A in one dock group and keeps page ink se
   const reader = container.querySelector(`[data-dock-group-id=${workspace.activeGroupId}]`)!;
   expect(reader.querySelectorAll('[data-dock-tab-kind=pdf]')).toHaveLength(2);
   function selectPdf(doc: InkDocument) {
-    const tab = reader.querySelector(`[data-dock-tab-id=${doc.id}] [role=tab]`)!;
+    const tab = reader.querySelector(`[data-dock-tab-id=${doc.id}] [data-dock-tab-button]`)!;
     fireEvent.click(tab);
-    expect(tab.getAttribute('aria-selected')).toBe('true');
+    expect(tab.getAttribute('aria-current')).toBe('page');
     const notes = container.querySelector('.companion-notes-header')!.closest('[data-dock-group-id]')!;
     expect(notes).not.toBe(reader);
     const targetId = notes.querySelector<HTMLElement>('.ink-canvas')!.dataset.targetId as CanvasTargetId;

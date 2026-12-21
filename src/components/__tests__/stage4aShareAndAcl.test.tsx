@@ -300,10 +300,10 @@ describe('partial workspace access', () => {
       <StudyWorkspaceView doc={workspace} documents={[workspace]} allowedResourceIds={allowedResourceIds} readOnly />
     </CanvasInteractionProvider>;
     const { container, rerender } = render(view(new Set(['private'])));
-    expect(container.querySelector('[role="tab"]')?.textContent).toContain('Hidden title');
+    expect(container.querySelector('[data-dock-tab-button]')?.textContent).toContain('Hidden title');
     rerender(view(new Set(['first'])));
     expect(container.innerHTML).not.toMatch(/Hidden title|Hidden folder|Second file/);
-    expect(container.querySelector('[role="tab"]')?.textContent).toContain('First file');
+    expect(container.querySelector('[data-dock-tab-button]')?.textContent).toContain('First file');
     expect(group.tabs).toHaveLength(3);
     expect(group.activeTabId).toBe('private');
   });
