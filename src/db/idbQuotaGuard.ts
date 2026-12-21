@@ -1,9 +1,35 @@
 import { create } from 'zustand';
+import type { InkDocument } from '../types/ink';
 import { inkDb } from './inkDb';
-import { useInkStore } from '../store/useInkStore';
-import { documentBlobHashes, localDocumentBlobHashes } from '../sync/workspaceBlobReferences';
-import { ON_DEMAND_CACHE_REGISTRY_KEY, type OnDemandCacheItem } from '../sync/onDemandCache';
-import { PDF_CACHE_BYTES_KEY } from '../sync/pdfChunkCache';
+
+export interface QuotaCacheRegistryItem {
+  sha256: string;
+  lastOpenedAt: number;
+  cachedAt: number;
+  workspaceIds: string[];
+  bytes: number;
+  kind?: string;
+}
+
+export interface IdbQuotaGuardDeps {
+  getActiveTabId: () => string | null;
+  documentBlobHashes: (doc: InkDocument) => string[];
+  localDocumentBlobHashes: (doc: InkDocument) => string[];
+  onDemandCacheRegistryKey: string;
+  pdfCacheBytesKey: string;
+}
+
+const quotaGuardDeps: IdbQuotaGuardDeps = {
+  getActiveTabId: () => null,
+  documentBlobHashes: () => [],
+  localDocumentBlobHashes: () => [],
+  onDemandCacheRegistryKey: 'onDemandCacheRegistry',
+  pdfCacheBytesKey: 'pdf-chunk-cache-bytes',
+};
+
+export function registerIdbQuotaGuardDeps(deps: Partial<IdbQuotaGuardDeps>): void {
+  Object.assign(quotaGuardDeps, deps);
+}
 
 const recovered = '本地存储空间不足，已自动清理部分按需缓存以保护笔记';
 const exhausted = '本地存储空间已满，请清理浏览器缓存后重试';
@@ -28,10 +54,11 @@ export function isQuotaExceededError(error: unknown): boolean {
 }
 
 async function evictQuotaCaches(db: typeof inkDb) {
-  const active = useInkStore.getState().activeTabId;
+  const active = quotaGuardDeps.getActiveTabId();
+  const { documentBlobHashes, localDocumentBlobHashes, onDemandCacheRegistryKey, pdfCacheBytesKey } = quotaGuardDeps;
   await db.transaction('rw', [db.blob_chunks, db.thumbnails, db.blobs, db.documents, db.syncOps, db.kv], async () => {
     const [documents, dirtyIds, cacheRegistry] = await Promise.all([
-      db.documents.toArray(), db.syncOps.orderBy('documentId').uniqueKeys(), db.kv.get(ON_DEMAND_CACHE_REGISTRY_KEY),
+      db.documents.toArray(), db.syncOps.orderBy('documentId').uniqueKeys(), db.kv.get(onDemandCacheRegistryKey),
     ]);
     const dirty = new Set(dirtyIds);
     const protectedRoots = new Set(documents.filter((doc) => doc.id === active || doc.pinnedOffline ||
@@ -42,19 +69,19 @@ async function evictQuotaCaches(db: typeof inkDb) {
     const chunks = await db.blob_chunks.orderBy('lastAccessedAt').filter(({ sha256 }) => !activeHashes.has(sha256)).limit(32).primaryKeys();
     if (chunks.length) {
       await db.blob_chunks.bulkDelete(chunks);
-      await db.kv.delete(PDF_CACHE_BYTES_KEY);
+      await db.kv.delete(pdfCacheBytesKey);
     }
     const thumbnails = await db.thumbnails.filter(({ sha256 }) => !activeHashes.has(sha256)).limit(32).primaryKeys();
     await db.thumbnails.bulkDelete(thumbnails);
 
     // Only the on-demand registry identifies replaceable source blobs. Local or dirty sources can be unique.
-    const items = Array.isArray(cacheRegistry?.value) ? cacheRegistry.value as OnDemandCacheItem[] : [];
+    const items = Array.isArray(cacheRegistry?.value) ? cacheRegistry.value as QuotaCacheRegistryItem[] : [];
     const oldest = items.filter(({ sha256 }) => !protectedHashes.has(sha256))
       .sort((a, b) => a.lastOpenedAt - b.lastOpenedAt).slice(0, 8);
     if (oldest.length) {
       const hashes = new Set(oldest.map(({ sha256 }) => sha256));
       await db.blobs.bulkDelete([...hashes]);
-      await db.kv.put({ key: ON_DEMAND_CACHE_REGISTRY_KEY, value: items.filter(({ sha256 }) => !hashes.has(sha256)) });
+      await db.kv.put({ key: onDemandCacheRegistryKey, value: items.filter(({ sha256 }) => !hashes.has(sha256)) });
     }
   });
 }

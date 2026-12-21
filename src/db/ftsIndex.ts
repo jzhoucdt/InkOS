@@ -1,22 +1,10 @@
-import { documentIdForTarget } from '../sync/syncClient';
-import type { BBox, CanvasTargetId, InkTranscription, MarkdownNote, Stroke } from '../types/ink';
+import { documentIdForTarget } from '../utils/targetId';
+import type { CanvasTargetId, InkTranscription, MarkdownNote, Stroke } from '../types/ink';
 import { inkDb, type InkOSDB } from './inkDb';
 import { hashStrokeIds } from '../engine/transcriptionFingerprint';
+import type { FtsEntry, IndexedFtsEntry } from './ftsTypes';
 
-export interface FtsEntry {
-  id: string;
-  docId: string;
-  targetId: CanvasTargetId;
-  source: 'pdf-text' | 'markdown' | 'handwriting';
-  clusterId?: string;
-  bbox?: BBox;
-  text: string;
-  latex?: string;
-  updatedAt: number;
-  transcriptionSource?: InkTranscription['source'];
-}
-
-export type IndexedFtsEntry = FtsEntry & { terms: string[] };
+export type { FtsEntry, IndexedFtsEntry };
 
 function normalize(text: string): string {
   return text.normalize('NFKD').toLowerCase().replace(/\p{M}/gu, '');

@@ -1,7 +1,7 @@
 import { suiteConfig } from '../config/suiteConfig';
 import type { WorkspaceSettings } from '../types/ink';
 import { getRegistrableRootDomain } from './safeExternalActionUrl';
-import { useInkStore } from '../store/useInkStore';
+import { getSyncStoreAdapter } from './syncStoreAdapter';
 
 function parsedHttpsOrigin(raw: unknown): URL | null {
   if (typeof raw !== 'string' || !raw || /[\u0000-\u0020\u007f]/.test(raw)) return null;
@@ -59,9 +59,9 @@ export function applyCanonicalOriginMigration(
   if (!isHostedCloudMode({ syncMode: options.syncMode, serverUrl: currentServerUrl }, options.officialServerUrl)) return null;
   const nextOrigin = validateCanonicalOrigin(canonicalOrigin, currentServerUrl ?? options.officialServerUrl);
   if (!nextOrigin || nextOrigin === currentServerUrl?.trim().replace(/\/+$/, '')) return null;
-  useInkStore.getState().setWorkspaceSettings({ serverUrl: nextOrigin });
+  getSyncStoreAdapter().setWorkspaceSettings({ serverUrl: nextOrigin });
   if (suiteConfig.cloud) suiteConfig.cloud.defaultServerUrl = nextOrigin;
-  void useInkStore.getState().flushPersistence?.().catch(() => undefined);
+  void getSyncStoreAdapter().flushPersistence().catch(() => undefined);
   return nextOrigin;
 }
 

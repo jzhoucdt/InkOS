@@ -1,5 +1,5 @@
 import type { Table } from 'dexie';
-import { documentIdForTarget } from '../sync/syncClient';
+import { documentIdForTarget } from '../utils/targetId';
 import type { CanvasTargetId, InkDocument, Stroke } from '../types/ink';
 import { inkDb, type InkOSDB } from './inkDb';
 import { enqueueLegacyStrokeIdsForCleanup } from './legacyStrokeCleanup';

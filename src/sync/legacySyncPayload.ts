@@ -1,7 +1,7 @@
 import { hasLegacyTranscriptionStrokeIds, stripLegacyTranscriptionStrokeIds } from '../engine/transcriptionFingerprint';
 import { normalizePageFrame } from '../store/pageFrames';
 import type { CanvasPageFrame, Stroke } from '../types/ink';
-import type { SyncOperation } from './syncClient';
+import type { SyncOperation } from './syncTypes';
 
 function isStrokePut<T extends SyncOperation>(operation: T): operation is T & { value: Stroke } {
   return operation.collection === 'strokes' && operation.action === 'put' &&

@@ -1,12 +1,11 @@
 import { inkDb, type InkOSDB } from '../db/inkDb';
 import { signOutAccount } from '../db/accountSessionGuard';
 import { readWorkspaceContent, readWorkspaceDocuments, workspaceContainsTarget, workspaceContentScope } from '../db/workspaceContent';
-import { flushLibrary, refreshLibrary } from '../store/library';
-import { useInkStore } from '../store/useInkStore';
 import { useTransferStore } from '../store/transferStore';
 import { createOfflineDetachSafetySnapshot } from '../sync/localSafetySnapshot';
 import { clearActiveSuiteProfile } from '../sync/ssoClient';
 import type { SharedWorkspaceItem, SyncConfig } from '../sync/syncClient';
+import { getSyncStoreAdapter } from '../sync/syncStoreAdapter';
 import { documentBlobHashes } from '../sync/workspaceBlobReferences';
 import { abortAccountWorkspaceSync, downloadDocumentBlob, ensureWorkspaceSynced, workspaceDownloadState } from '../sync/workspaceSync';
 
@@ -69,7 +68,7 @@ export interface ExecuteOfflineDetachOptions extends OfflineDetachOptions {
 function dependencies(options: OfflineDetachOptions): OfflineDetachDependencies {
   return {
     db: inkDb,
-    flush: async () => { await useInkStore.getState().flushPersistence(); await flushLibrary(); },
+    flush: async () => { await getSyncStoreAdapter().flushPersistence(); await getSyncStoreAdapter().flushLibrary(); },
     workspaceState: workspaceDownloadState,
     hydrateWorkspace: (config, id, signal) => ensureWorkspaceSynced(config, id, { signal }),
     downloadBlob: (config, hash, signal, progress) => downloadDocumentBlob(config, hash,
@@ -78,18 +77,18 @@ function dependencies(options: OfflineDetachOptions): OfflineDetachDependencies 
     stopSync: abortAccountWorkspaceSync,
     detach: async (wipeLocalDevice) => {
       await signOutAccount(wipeLocalDevice ? 'wipe-device' : 'keep-local');
-      useInkStore.getState().setWorkspaceSettings({ syncEnabled: false, syncMode: 'local',
+      getSyncStoreAdapter().setWorkspaceSettings({ syncEnabled: false, syncMode: 'local',
         defaultSyncMode: 'local', authToken: '', accountId: undefined, accountProfile: undefined });
       clearActiveSuiteProfile();
-      await useInkStore.getState().flushPersistence();
+      await getSyncStoreAdapter().flushPersistence();
     },
-    refresh: async () => { await refreshLibrary(); useInkStore.setState({ libraryReady: true }); },
+    refresh: async () => { await getSyncStoreAdapter().refreshLibrary(); getSyncStoreAdapter().setLibraryReady(true); },
     ...options.deps,
   };
 }
 
 function currentConfig(options: OfflineDetachOptions): SyncConfig {
-  return options.config ?? useInkStore.getState().workspaceSettings;
+  return options.config ?? getSyncStoreAdapter().getWorkspaceSettings();
 }
 
 /** Read only local records. The optional shared shelf can be supplied from an existing account listing. */
@@ -256,15 +255,15 @@ export async function executeSafeOfflineDetach(options: ExecuteOfflineDetachOpti
   }
   await deps.detach(options.wipeLocalDevice);
   if (options.wipeLocalDevice) {
-    useInkStore.getState().discardPrivatePendingEdits(new Set());
-    useInkStore.getState().clearAccountWorkspaceMemory();
+    getSyncStoreAdapter().discardPrivatePendingEdits(new Set());
+    getSyncStoreAdapter().clearAccountWorkspaceMemory();
     useTransferStore.getState().resetTransferStore();
     await deps.flush();
     await deps.db.transaction('rw', deps.db.tables, async () => {
       for (const table of deps.db.tables) if (table.name !== deps.db.kv.name) await table.clear();
       await deps.db.kv.filter(({ key }) => key !== 'settings' && key !== 'account-session:applied-event').delete();
     });
-    useInkStore.setState({ documents: [], folders: [], openTabIds: [], activeTabId: null, recentIds: [], libraryReady: true });
+    getSyncStoreAdapter().resetLibraryStateAfterWipe();
   } else {
     const retainedIds = new Set(audit.localCompleteWorkspaceIds);
     await deps.db.documents.filter((doc) => retainedIds.has(doc.id) || retainedIds.has(doc.parentWorkspaceId ?? '')).modify((doc) => {

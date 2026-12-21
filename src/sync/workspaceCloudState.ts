@@ -1,9 +1,8 @@
 import { inkDb } from '../db/inkDb';
 import { readWorkspaceContent, readWorkspaceDocuments } from '../db/workspaceContent';
-import { flushLibrary } from '../store/library';
-import { useInkStore } from '../store/useInkStore';
 import { useTransferStore } from '../store/transferStore';
 import type { InkDocument } from '../types/ink';
+import { getSyncStoreAdapter } from './syncStoreAdapter';
 import { sha256Bytes } from '../utils/folderDropImport';
 import { emitCloudQuotaNotice } from './cloudQuotaNotice';
 import { removeWorkspaceOnDemandCache } from './onDemandCache';
@@ -16,7 +15,7 @@ import { PDF_CACHE_BYTES_KEY } from './pdfChunkCache';
 
 export function configuredCloudSync(config?: SyncConfig): SyncConfig | undefined {
   if (config) return config.serverUrl.trim() ? config : undefined;
-  const settings = useInkStore.getState().workspaceSettings;
+  const settings = getSyncStoreAdapter().getWorkspaceSettings();
   return settings.syncEnabled && settings.serverUrl.trim() ? {
     serverUrl: settings.serverUrl, authToken: settings.authToken, accountId: settings.accountId,
     snapshotIntervalMinutes: settings.snapshotInterval,
@@ -36,12 +35,12 @@ async function updateWorkspace(workspaceId: string, patch: Partial<InkDocument>)
   const documents = await readWorkspaceDocuments(workspaceId, inkDb);
   await inkDb.documents.bulkPut(documents.map((doc) => ({ ...doc, ...patch })));
   const ids = new Set(documents.map((doc) => doc.id));
-  useInkStore.setState((state) => ({ documents: state.documents.map((doc) => ids.has(doc.id) ? { ...doc, ...patch } : doc) }));
+  getSyncStoreAdapter().updateDocuments((docs) => docs.map((doc) => ids.has(doc.id) ? { ...doc, ...patch } : doc));
 }
 
 async function verifyLocalWorkspace(workspaceId: string, config?: SyncConfig): Promise<InkDocument[]> {
-  await useInkStore.getState().flushPersistence();
-  await flushLibrary();
+  await getSyncStoreAdapter().flushPersistence();
+  await getSyncStoreAdapter().flushLibrary();
   if (config && await workspaceDownloadState(config, workspaceId) !== 'ready') await ensureWorkspaceSynced(config, workspaceId);
   if (config && await workspaceDownloadState(config, workspaceId) !== 'ready') throw new Error('工作区内容尚未完整下载，保留云端副本');
   const documents = await readWorkspaceDocuments(workspaceId, inkDb);
@@ -84,7 +83,7 @@ export function setWorkspaceLocalOnly(workspaceId: string, config?: SyncConfig):
       };
       const latest = await readWorkspaceDocuments(workspaceId, inkDb);
       await inkDb.documents.bulkPut(latest.map(restoreState));
-      useInkStore.setState((state) => ({ documents: state.documents.map(restoreState) }));
+      getSyncStoreAdapter().updateDocuments((docs) => docs.map(restoreState));
       throw error;
     }
     await inkDb.transaction('rw', [inkDb.documents, inkDb.syncOps, inkDb.kv], async () => {
@@ -130,8 +129,8 @@ export function uploadWorkspaceToCloud(workspaceId: string, config?: SyncConfig)
 
 export function evictWorkspaceLocalBlobs(workspaceId: string): Promise<void> {
   return transition(workspaceId, async () => {
-    await useInkStore.getState().flushPersistence();
-    await flushLibrary();
+    await getSyncStoreAdapter().flushPersistence();
+    await getSyncStoreAdapter().flushLibrary();
     const root = await inkDb.documents.get(workspaceId);
     if (!root || !['synced', 'pinned-offline'].includes(root.syncState)) throw new Error('请先将工作区完整上传至云端');
     const documents = await readWorkspaceDocuments(workspaceId, inkDb);

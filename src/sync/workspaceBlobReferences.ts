@@ -1,6 +1,8 @@
+import { registerAccountSessionGuardDeps } from '../db/accountSessionGuard';
+import { registerIdbQuotaGuardDeps } from '../db/idbQuotaGuard';
 import { inkDb, type CachedDocument, type InkOSDB } from '../db/inkDb';
 import type { InkDocument } from '../types/ink';
-import { useInkStore } from '../store/useInkStore';
+import { getSyncStoreAdapter } from './syncStoreAdapter';
 
 export interface BlobUploadOwner {
   workspaceId?: string;
@@ -71,7 +73,7 @@ export function retainLocalDocumentSources(document: InkDocument, current?: InkD
 }
 
 async function readUploadDocuments({ workspaceId, documentId }: BlobUploadOwner) {
-  const documents = useInkStore.getState().documents;
+  const documents = getSyncStoreAdapter().getDocuments();
   const memory = (id?: string) => id ? documents.find((doc) => doc.id === id) : undefined;
   const read = async (id?: string) => id && typeof indexedDB !== 'undefined' ? inkDb.documents.get(id) : undefined;
   const local = memory(documentId);
@@ -137,7 +139,7 @@ export function localOnlyDocumentIds(documents: readonly InkDocument[]): Set<str
 
 export async function isLocalOnlyDocument(documentId?: string): Promise<boolean> {
   if (!documentId) return false;
-  if (localOnlyDocumentIds(useInkStore.getState().documents).has(documentId)) return true;
+  if (localOnlyDocumentIds(getSyncStoreAdapter().getDocuments()).has(documentId)) return true;
   if (typeof indexedDB === 'undefined') return false;
   const doc = await inkDb.documents.get(documentId);
   if (!doc) return false;
@@ -146,10 +148,13 @@ export async function isLocalOnlyDocument(documentId?: string): Promise<boolean>
 }
 
 export async function blockedSyncDocumentIds(documentIds: readonly string[], db: InkOSDB = inkDb): Promise<Set<string>> {
-  const blocked = localOnlyDocumentIds(useInkStore.getState().documents);
+  const blocked = localOnlyDocumentIds(getSyncStoreAdapter().getDocuments());
   const documents = (await db.documents.bulkGet([...new Set(documentIds)])).filter((doc) => doc !== undefined);
   const parents = (await db.documents.bulkGet([...new Set(documents.map((doc) => doc.parentWorkspaceId)
     .filter((id): id is string => !!id))])).filter((doc) => doc !== undefined);
   for (const id of localOnlyDocumentIds([...parents, ...documents])) blocked.add(id);
   return blocked;
 }
+
+registerAccountSessionGuardDeps({ allDocumentBlobHashes });
+registerIdbQuotaGuardDeps({ documentBlobHashes, localDocumentBlobHashes });

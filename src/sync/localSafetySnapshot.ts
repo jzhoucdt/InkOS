@@ -1,7 +1,7 @@
 import { type Table } from 'dexie';
 import { inkDb } from '../db/inkDb';
-import { useInkStore } from '../store/useInkStore';
 import type { SyncConfig } from './syncClient';
+import { getSyncStoreAdapter } from './syncStoreAdapter';
 
 const INDEX_KEY = 'local-safety-snapshots:index';
 const SNAPSHOT_PREFIX = 'local-safety-snapshots:record:';
@@ -65,7 +65,7 @@ function validSnapshot(value: unknown): value is LocalSafetySnapshot {
 
 async function createSafetySnapshot(config: SyncConfig, purpose?: string): Promise<LocalSafetySnapshot | undefined> {
   if (typeof indexedDB === 'undefined') {
-    const documents = useInkStore.getState().documents;
+    const documents = getSyncStoreAdapter().getDocuments();
     const hasLocalWorkspaces = Array.isArray(documents) && documents.some((doc) => !doc.parentWorkspaceId);
     if (hasLocalWorkspaces) throw new Error('Cannot create a durable pre-cloud safety checkpoint because IndexedDB is unavailable.');
     return undefined;

@@ -5,6 +5,9 @@ import { inkDb } from '../../db/inkDb';
 import type { Stroke } from '../../types/ink';
 import * as library from '../library';
 import { useInkStore } from '../useInkStore';
+import { registerRuntimeAdapters } from '../../bootstrap/registerRuntimeAdapters';
+
+registerRuntimeAdapters();
 
 afterEach(async () => {
   vi.restoreAllMocks();

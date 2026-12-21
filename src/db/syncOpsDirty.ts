@@ -1,12 +1,11 @@
 import Dexie from 'dexie';
-import type { InkOSDB } from './inkDb';
 
-const dirtyByDatabase = new WeakMap<InkOSDB, boolean>();
-const revisionByDatabase = new WeakMap<InkOSDB, number>();
-const databasesByName = new Map<string, Set<InkOSDB>>();
-const registeredDatabases = new WeakSet<InkOSDB>();
+const dirtyByDatabase = new WeakMap<Dexie, boolean>();
+const revisionByDatabase = new WeakMap<Dexie, number>();
+const databasesByName = new Map<string, Set<Dexie>>();
+const registeredDatabases = new WeakSet<Dexie>();
 
-function recordMutation(db: InkOSDB): void {
+function recordMutation(db: Dexie): void {
   dirtyByDatabase.set(db, true);
   revisionByDatabase.set(db, (revisionByDatabase.get(db) ?? 0) + 1);
 }
@@ -19,11 +18,11 @@ Dexie.on('storagemutated', (parts) => {
   }
 });
 
-export function registerSyncOpsDirtyTracking(db: InkOSDB): void {
+export function registerSyncOpsDirtyTracking(db: Dexie): void {
   dirtyByDatabase.set(db, true);
   revisionByDatabase.set(db, revisionByDatabase.get(db) ?? 0);
   const attach = () => {
-    const databases = databasesByName.get(db.name) ?? new Set<InkOSDB>();
+    const databases = databasesByName.get(db.name) ?? new Set<Dexie>();
     databases.add(db);
     databasesByName.set(db.name, databases);
   };
@@ -64,15 +63,15 @@ export function registerSyncOpsDirtyTracking(db: InkOSDB): void {
   });
 }
 
-export function markSyncOpsDirty(db: InkOSDB): void {
+export function markSyncOpsDirty(db: Dexie): void {
   recordMutation(db);
 }
 
-export function getSyncOpsRevision(db: InkOSDB): number {
+export function getSyncOpsRevision(db: Dexie): number {
   return revisionByDatabase.get(db) ?? 0;
 }
 
-export function consumeSyncOpsDirty(db: InkOSDB): boolean {
+export function consumeSyncOpsDirty(db: Dexie): boolean {
   const dirty = dirtyByDatabase.get(db) ?? true;
   dirtyByDatabase.set(db, false);
   return dirty;

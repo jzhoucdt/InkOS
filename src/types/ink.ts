@@ -1,5 +1,5 @@
 import type { MathResultFormat } from '../engine/mathNotes';
-import type { DockLayoutPreset, DockNode } from '../store/dockLayout';
+import type { AttachmentKind, DockLayoutPreset, DockNode } from './dockLayout';
 
 /** Persisted target keys. PDF page numbers are one-based. */
 export type CanvasTargetId =
@@ -427,7 +427,7 @@ export interface InkDocument {
   clusters?: unknown[];
 }
 
-export type AttachmentKind = 'video' | 'image' | 'web';
+export type { AttachmentKind };
 export type WorkspaceResourceKind = 'pdf' | 'docx' | 'canvas' | 'companion' | 'blockdoc' | AttachmentKind;
 
 /** Coordinates are fractions of the original image, independent of zoom and pane size. */

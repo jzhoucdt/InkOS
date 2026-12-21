@@ -4,8 +4,8 @@ import { defaultStylusButtonActions } from '../canvas/stylusButtons';
 import { suiteConfig } from '../config/suiteConfig';
 import { healTauriServerUrl } from '../config/tauriOrigin';
 import { inkDb, personalInkDb } from '../db/inkDb';
-import { accountCacheBlocked, filterAccountDocuments, filterAccountFolders, invalidateAccountWork, isAccountRecordVisible } from '../db/accountSessionGuard';
-import { withIdbQuotaRetry } from '../db/idbQuotaGuard';
+import { accountCacheBlocked, filterAccountDocuments, filterAccountFolders, invalidateAccountWork, isAccountRecordVisible, registerAccountSessionGuardDeps } from '../db/accountSessionGuard';
+import { registerIdbQuotaGuardDeps, withIdbQuotaRetry } from '../db/idbQuotaGuard';
 import { readWorkspaceContent, workspaceContainsTarget, workspaceContentScope, type WorkspaceContentScope } from '../db/workspaceContent';
 import { enqueueLegacyStrokeIdsForCleanup } from '../db/legacyStrokeCleanup';
 import { loadPersonalGlyphBank } from '../engine/personalGlyphBank';
@@ -17,12 +17,14 @@ import { multiWindowSync } from '../sync/multiWindowSync';
 import { revertBatch } from '../sync/aclClient';
 import { coalesceSyncOperation, createSyncOperation, createSyncPatchOperation, documentIdForTarget, setActiveSyncAccountResolver, type SyncOperation } from '../sync/syncClient';
 import { isStrokeMetadataOnlyUpdate, strokeMetadataPatchValue } from '../sync/strokeMetadataPatch';
+import { registerCoverThumbnailSyncDeps } from '../services/coverThumbnailSync';
 import { putCoalescedSyncOps } from '../sync/pendingSyncOps';
+import { parseSelectionColors, registerSyncStoreAdapter, type InkTargetChanges, type RemoteWorkspaceBatch } from '../sync/syncStoreAdapter';
 import { defaultReadingState, defaultWorkspaceSettings, initialLibrary, type LibraryState } from './libraryState';
 import { canEditWorkspaceContent, useCollabStore } from './collabStore';
 import { resolveFocusedContext } from './focusedContext';
-import { applyWorkspaceStructureSnapshot, flushLibrary, refreshLibraryFromMultiWindow, updateCanvasSettings, updateDocument, updateDocumentPaper,
-  type WorkspaceChildTrashEdit, type WorkspaceStructureSnapshot } from './library';
+import type { PaperTarget, WorkspaceChildTrash, WorkspaceChildTrashEdit, WorkspaceStructureSnapshot } from './libraryTypes';
+import { useTransferStore } from './transferStore';
 import { clipLinkId, createClipSpatialLink, createDocRefSpatialLink, docRefLinkId, getSpatialLinksForTarget, isDocRefSpatialLink,
   linksForTarget, reconcileSpatialLinksAfterTargetEdit,
   type SpatialAnchorTransform } from './spatialLinks';
@@ -33,7 +35,6 @@ import { invalidateAnchorPreviewCache } from './spatialLinkPreview';
 import { extractInlineImageToBlob } from '../sync/clipBlobStorage';
 import { isPopoutBatchCommitted, markPopoutBatchCommitted, readPopoutInkCheckpoint, writePopoutInkCheckpoint,
   type CheckpointBatch, type PopoutInkCheckpoint } from './popoutInkCheckpoint';
-import { listWorkspaceSnapshots, previewWorkspaceSnapshot, recordWorkspaceEditForAutoSnapshot } from './timeMachine';
 import { adaptToolWheelForCanvasOnly, applyToolSetToWheel, buildToolWheelFromStore, BUILT_IN_TOOL_SETS,
   cloneToolWheel, defaultBrushes, DEFAULT_ERASER, DEFAULT_LASER_CONFIG, DEFAULT_SHAPE_CONFIG, DEFAULT_WHEEL_SLOTS,
   LAST_ACTIVE_TOOL_WHEEL_KEY, wheelSlotTool, type WheelSlotInput } from './toolSets';
@@ -82,11 +83,52 @@ import type {
   SpatialLink,
   TimeMachinePreviewState,
   ToolSet,
+  WorkspaceResource,
+  WorkspaceSnapshot,
   WorkspaceSnapshotEntry,
   WorkspaceToolWheel,
 } from '../types/ink';
 
+export { parseSelectionColors };
 export { DEFAULT_WHEEL_SLOTS } from './toolSets';
+
+export interface InkStoreLibraryBridge {
+  applyWorkspaceStructureSnapshot: (workspaceId: string, snapshot: WorkspaceStructureSnapshot, childTrash?: WorkspaceChildTrash) => Promise<void>;
+  flushLibrary: () => Promise<void>;
+  refreshLibraryFromMultiWindow: (canApply: () => boolean) => Promise<boolean>;
+  updateCanvasSettings: (workspaceId: string, resourceId: string, patch: { paperOverride?: Partial<PaperConfig>; artboard?: WorkspaceResource['artboard'] }) => Promise<void>;
+  updateDocument: (id: string, patch: Partial<Omit<InkDocument, 'id' | 'readingState'>>, sync?: boolean, stage?: { current: InkDocument; update: (next: InkDocument) => void }) => Promise<void>;
+  updateDocumentPaper: (id: string, target: PaperTarget, patch?: Partial<PaperConfig>) => Promise<void>;
+}
+
+export interface InkStoreTimeMachineBridge {
+  listWorkspaceSnapshots: (workspaceId: string) => Promise<WorkspaceSnapshotEntry[]>;
+  previewWorkspaceSnapshot: (snapshot: WorkspaceSnapshotEntry) => Promise<WorkspaceSnapshot>;
+  recordWorkspaceEditForAutoSnapshot: (workspaceId: string) => void;
+}
+
+const inkStoreLibraryBridge: InkStoreLibraryBridge = {
+  applyWorkspaceStructureSnapshot: async () => undefined,
+  flushLibrary: async () => undefined,
+  refreshLibraryFromMultiWindow: async () => true,
+  updateCanvasSettings: async () => undefined,
+  updateDocument: async () => undefined,
+  updateDocumentPaper: async () => undefined,
+};
+
+const inkStoreTimeMachineBridge: InkStoreTimeMachineBridge = {
+  listWorkspaceSnapshots: async () => [],
+  previewWorkspaceSnapshot: async () => { throw new Error('TimeMachine bridge is not registered'); },
+  recordWorkspaceEditForAutoSnapshot: () => undefined,
+};
+
+export function registerInkStoreLibraryBridge(bridge: Partial<InkStoreLibraryBridge>): void {
+  Object.assign(inkStoreLibraryBridge, bridge);
+}
+
+export function registerInkStoreTimeMachineBridge(bridge: Partial<InkStoreTimeMachineBridge>): void {
+  Object.assign(inkStoreTimeMachineBridge, bridge);
+}
 
 type ByTarget<T> = Record<CanvasTargetId, T[]>;
 type EraseReplacements = ReadonlyMap<Stroke, readonly Stroke[]>;
@@ -131,17 +173,8 @@ interface InkCollections {
 }
 
 type InkCollection = keyof InkCollections;
-export type InkTargetChanges = Partial<Record<InkCollection, ReadonlySet<CanvasTargetId>>>;
+export type { InkTargetChanges };
 type InkEntity<K extends InkCollection> = InkCollections[K][CanvasTargetId][number];
-type RemoteWorkspaceRows = {
-  strokes: Stroke; notes: MarkdownNote; clips: PdfClipCard; images: CanvasImage;
-  docRefs: DocRefCard; pageFrames: CanvasPageFrame; spatialLinks: SpatialLink;
-};
-type RemoteWorkspaceBatch = {
-  [K in keyof RemoteWorkspaceRows]: {
-    collection: K; puts?: RemoteWorkspaceRows[K][]; deleteIds?: string[]; documentIds?: ReadonlySet<string>;
-  };
-}[keyof RemoteWorkspaceRows];
 
 interface Positioned<T> {
   entity: T;
@@ -591,11 +624,6 @@ export function pushRecentColor(list: readonly string[], color: string): string[
   if (!hex) return [...list];
   const rest = list.map(normalizeRecentHex).filter((item): item is string => item !== null && item !== hex);
   return [hex, ...new Set(rest)].slice(0, MAX_RECENT_COLORS);
-}
-
-export function parseSelectionColors(value: unknown): string[] | undefined {
-  if (!Array.isArray(value)) return undefined;
-  return value.every((color): color is string => typeof color === 'string') ? [...value] : undefined;
 }
 
 function sanitizeRecentColors(value: unknown): string[] {
@@ -1208,11 +1236,11 @@ export const useInkStore = create<InkStore>()((set, get, api) => {
     }, persistenceDelayMs);
   }
 
-  function saveDocumentPatch(docId: string, patch: Parameters<typeof updateDocument>[1], staged?: Partial<InkStore>): void {
+  function saveDocumentPatch(docId: string, patch: Partial<Omit<InkDocument, 'id' | 'readingState'>>, staged?: Partial<InkStore>): void {
     const documents = staged?.documents ?? get().documents;
     const doc = documents.find(({ id }) => id === docId);
     if (!doc) return;
-    void updateDocument(docId, patch, true, staged && {
+    void inkStoreLibraryBridge.updateDocument(docId, patch, true, staged && {
       current: doc,
       update: (next) => { staged.documents = documents.map((entry) => entry === doc ? next : entry); },
     }).catch(() => undefined);
@@ -1564,7 +1592,7 @@ export const useInkStore = create<InkStore>()((set, get, api) => {
       }
       if (edit.collection === 'workspace') {
         const child = edit.childTrash;
-        void applyWorkspaceStructureSnapshot(edit.workspaceId, reverse ? edit.before : edit.after,
+        void inkStoreLibraryBridge.applyWorkspaceStructureSnapshot(edit.workspaceId, reverse ? edit.before : edit.after,
           child && { docId: child.docId, trashedAt: reverse ? child.before : child.after }).catch(() => undefined);
         continue;
       }
@@ -1668,7 +1696,7 @@ export const useInkStore = create<InkStore>()((set, get, api) => {
       const doc = documents.find(({ id }) => id === docId);
       if (doc) workspaceIds.add(doc.parentWorkspaceId ?? doc.id);
     }
-    for (const id of workspaceIds) recordWorkspaceEditForAutoSnapshot(id);
+    for (const id of workspaceIds) inkStoreTimeMachineBridge.recordWorkspaceEditForAutoSnapshot(id);
   }
 
   function recordRemovedLinks(batch: TargetBatchEdit[], before: SpatialLink[], after?: SpatialLink[]): void {
@@ -2503,7 +2531,7 @@ export const useInkStore = create<InkStore>()((set, get, api) => {
       await flushInkOnly();
     } while (hasPendingInkWork() || flushInFlight);
 
-    await flushLibrary();
+    await inkStoreLibraryBridge.flushLibrary();
 
     while (hasPendingInkWork() || flushInFlight) {
       clearTimeout(timer);
@@ -2829,9 +2857,9 @@ export const useInkStore = create<InkStore>()((set, get, api) => {
       if (options?.applySuggestedPaper && toolSet.suggestedPaper) {
         const context = resolveFocusedContext(doc, state.documents);
         if (context?.kind === 'canvas' && context.resource) {
-          void updateCanvasSettings(context.workspaceId, context.resource.id, { paperOverride: toolSet.suggestedPaper }).catch(() => undefined);
+          void inkStoreLibraryBridge.updateCanvasSettings(context.workspaceId, context.resource.id, { paperOverride: toolSet.suggestedPaper }).catch(() => undefined);
         } else if (context?.ownerDoc) {
-          void updateDocumentPaper(context.ownerDoc.id, 'scratchpad', toolSet.suggestedPaper).catch(() => undefined);
+          void inkStoreLibraryBridge.updateDocumentPaper(context.ownerDoc.id, 'scratchpad', toolSet.suggestedPaper).catch(() => undefined);
         } else if (!doc) get().setBoardPaper(toolSet.suggestedPaper);
       }
     },
@@ -2875,7 +2903,7 @@ export const useInkStore = create<InkStore>()((set, get, api) => {
     enterTimeMachinePreview: async (entry) => {
       const request = ++previewRequest;
       const activeTabId = get().activeTabId;
-      const snapshot = await previewWorkspaceSnapshot(entry);
+      const snapshot = await inkStoreTimeMachineBridge.previewWorkspaceSnapshot(entry);
       if (request === previewRequest && activeTabId === get().activeTabId) {
         set({ timeMachinePreview: { workspaceId: snapshot.workspaceId, snapshot, showDiff: false } });
       }
@@ -2886,7 +2914,7 @@ export const useInkStore = create<InkStore>()((set, get, api) => {
     },
     exitTimeMachinePreview: () => { previewRequest++; set({ timeMachinePreview: null }); },
     refreshWorkspaceSnapshots: async (workspaceId) => {
-      const snapshots = await listWorkspaceSnapshots(workspaceId);
+      const snapshots = await inkStoreTimeMachineBridge.listWorkspaceSnapshots(workspaceId);
       set({ workspaceSnapshots: snapshots });
       return snapshots;
     },
@@ -3694,6 +3722,128 @@ export const useInkStore = create<InkStore>()((set, get, api) => {
 
 setActiveSyncAccountResolver(() => useInkStore.getState().workspaceSettings);
 
+registerAccountSessionGuardDeps({
+  getWorkspaceSettings: () => useInkStore.getState().workspaceSettings,
+  getDocuments: () => useInkStore.getState().documents,
+  setWorkspaceSettings: (patch) => useInkStore.getState().setWorkspaceSettings(patch),
+  clearAccountWorkspaceMemory: () => useInkStore.getState().clearAccountWorkspaceMemory(),
+  discardPrivatePendingEdits: (localIds) => useInkStore.getState().discardPrivatePendingEdits(localIds),
+  flushPersistence: () => useInkStore.getState().flushPersistence(),
+  setLibraryReady: (libraryReady) => useInkStore.setState({ libraryReady }),
+  setPersistenceError: (persistenceError) => useInkStore.setState({ persistenceError }),
+  resetTransferStore: () => useTransferStore.getState().resetTransferStore(),
+});
+
+registerIdbQuotaGuardDeps({
+  getActiveTabId: () => useInkStore.getState().activeTabId,
+});
+
+registerCoverThumbnailSyncDeps({
+  getWorkspaceSettings: () => useInkStore.getState().workspaceSettings,
+  subscribeWorkspaceSettings: (listener) => useInkStore.subscribe(listener),
+  updateDocumentCover: (id, hash, coverDataUrl) => {
+    const matches = (doc: InkDocument) => doc.id === id && doc.coverBlobSha256 === hash && !doc.coverDataUrl;
+    useInkStore.setState(({ documents }) => ({ documents: documents.map((doc) => matches(doc) ? { ...doc, coverDataUrl } : doc) }));
+  },
+});
+
+registerSyncStoreAdapter({
+  getWorkspaceSettings: () => useInkStore.getState().workspaceSettings,
+  setWorkspaceSettings: (patch) => useInkStore.getState().setWorkspaceSettings(patch),
+  getThemeSettings: () => useInkStore.getState().themeSettings,
+  setThemeSettings: (patch) => useInkStore.getState().setThemeSettings(patch),
+  getDocuments: () => useInkStore.getState().documents,
+  setDocuments: (documents) => useInkStore.setState({ documents }),
+  updateDocuments: (updater) => useInkStore.setState((state) => ({ documents: updater(state.documents) })),
+  getActiveTabId: () => useInkStore.getState().activeTabId,
+  getHydrated: () => useInkStore.getState().hydrated,
+  getLibraryReady: () => useInkStore.getState().libraryReady,
+  setLibraryReady: (libraryReady) => useInkStore.setState({ libraryReady }),
+  getLocalLastInteractionAt: () => useInkStore.getState().localLastInteractionAt,
+  getUserHasNavigatedLocally: () => useInkStore.getState().userHasNavigatedLocally,
+  getSelectionColors: () => useInkStore.getState().selectionColors,
+  getInitialSelectionColors: () => useInkStore.getInitialState().selectionColors,
+  setSelectionColors: (selectionColors) => useInkStore.setState({ selectionColors }),
+  setPersistenceError: (persistenceError) => useInkStore.setState({ persistenceError }),
+  setPendingRemoteHandoff: (remote) => useInkStore.getState().setPendingRemoteHandoff(remote),
+  getHydratedWorkspaceIds: () => useInkStore.getState().hydratedWorkspaceIds,
+  getHydratingWorkspaceIds: () => useInkStore.getState().hydratingWorkspaceIds,
+  hydrateWorkspace: (workspaceId, options) => useInkStore.getState().hydrateWorkspace(workspaceId, options),
+  beginRemoteWorkspaceBatches: (workspaceId) => useInkStore.getState().beginRemoteWorkspaceBatches(workspaceId),
+  applyRemoteWorkspaceBatch: (workspaceId, batch) => useInkStore.getState().applyRemoteWorkspaceBatch(workspaceId, batch),
+  finishRemoteWorkspaceBatches: (workspaceId) => useInkStore.getState().finishRemoteWorkspaceBatches(workspaceId),
+  hasUnflushedWorkspaceEdit: (workspaceId, collection, id) => useInkStore.getState().hasUnflushedWorkspaceEdit(workspaceId, collection, id),
+  hasPendingPersistence: () => useInkStore.getState().hasPendingPersistence(),
+  flushPersistence: () => useInkStore.getState().flushPersistence(),
+  subscribeStore: (listener) => useInkStore.subscribe(listener),
+  discardPrivatePendingEdits: (localIds) => useInkStore.getState().discardPrivatePendingEdits(localIds),
+  clearAccountWorkspaceMemory: () => useInkStore.getState().clearAccountWorkspaceMemory(),
+  resetLibraryStateAfterWipe: () => useInkStore.setState({ documents: [], folders: [], openTabIds: [], activeTabId: null, recentIds: [], libraryReady: true }),
+  refreshWindowContent: (targets, workspaceIds, shouldCommit, targetsByCollection) =>
+    useInkStore.getState().refreshWindowContent(targets, workspaceIds, shouldCommit, targetsByCollection),
+  setCollaborationPolicy: (policy) => useInkStore.getState().setCollaborationPolicy(policy),
+  createLayer: (docId) => useInkStore.getState().createLayer(docId),
+  getRecentAiBatch: () => useInkStore.getState().recentAiBatch,
+  recordAiBatch: (batch) => useInkStore.getState().recordAiBatch(batch),
+  applyRoomStrokes: (workspaceId, targetId, changes) => useInkStore.getState().applyRoomStrokes(workspaceId, targetId, changes),
+  captureGuestRoomBaseline: () => {
+    let baseline = useInkStore.getState();
+    return {
+      get hydrated() { return baseline.hydrated; },
+      get workspaceSettings() { return baseline.workspaceSettings; },
+      resetToCleanSignedOut: () => {
+        const clean = useInkStore.getInitialState();
+        baseline = {
+          ...clean,
+          hydrated: baseline.hydrated,
+          workspaceSettings: {
+            ...baseline.workspaceSettings,
+            authToken: '',
+            accountId: undefined,
+            accountProfile: undefined,
+            syncEnabled: false,
+          },
+        };
+      },
+      restore: () => {
+        useInkStore.setState({ ...baseline, hydratingWorkspaceIds: [] });
+      },
+    };
+  },
+  enterGuestRoomState: (workspace, documents, serverUrl) => {
+    useInkStore.setState({
+      hydrated: true,
+      hydratedWorkspaceIds: [],
+      hydratingWorkspaceIds: [],
+      libraryReady: true,
+      activeTabId: workspace.id,
+      openTabIds: [workspace.id],
+      recentIds: [],
+      folders: [],
+      documents,
+      strokesByTarget: {},
+      notesByTarget: {},
+      clipsByTarget: {},
+      docRefsByTarget: {},
+      pageFramesByTarget: {},
+      imagesByTarget: {},
+      spatialLinks: [],
+      workspaceSnapshots: [],
+      timeMachinePreview: null,
+      linkingDraft: null,
+      undoByTarget: {},
+      redoByTarget: {},
+      erasePreviewByTarget: {},
+      recentAiBatch: null,
+      toolSets: useInkStore.getInitialState().toolSets,
+      workspaceSettings: { ...useInkStore.getInitialState().workspaceSettings, serverUrl, syncEnabled: false },
+    });
+    const unpin = useInkStore.getState().pinWorkspace(workspace.id);
+    if (workspace.toolWheel) useInkStore.getState().loadWorkspaceToolWheel(workspace.toolWheel);
+    return unpin;
+  },
+});
+
 export function configurePopoutInkCheckpoint(winId: string): void {
   useInkStore.getState().configurePopoutInkCheckpoint(winId);
 }
@@ -3736,7 +3886,7 @@ export function subscribeMultiWindowPersistence(): () => void {
     linkWorkspaces.clear();
     refreshWorkspace = false;
     try {
-      if (reloadLibrary && !await refreshLibraryFromMultiWindow(canApply)) refreshWorkspace = true;
+      if (reloadLibrary && !await inkStoreLibraryBridge.refreshLibraryFromMultiWindow(canApply)) refreshWorkspace = true;
       if ((currentTargets.length || currentWorkspaces.length) &&
         !await useInkStore.getState().refreshWindowContent(currentTargets, currentWorkspaces, canApply)) {
         currentTargets.forEach((id) => targets.add(id));

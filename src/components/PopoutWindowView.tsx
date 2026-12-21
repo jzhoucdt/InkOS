@@ -2,7 +2,7 @@ import { ArrowDownLeft, ChevronDown, FileText, FileType2, Film, Globe, Image, No
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CanvasInteractionProvider, useCanvasInteraction } from '../canvas/canvasInteraction';
 import { installGlobalWheelRouter } from '../canvas/wheelRouter';
-import { useAppTheme } from '../config/suiteConfig';
+import { useAppTheme } from '../store/useAppTheme';
 import { listPdfPages } from '../pdf/pdfPageOrder';
 import { restoreHandwritingFont } from '../runtime/handwritingFont';
 import { buildPopoutUrl, closeCurrentPopoutWindow, focusMainWindow, onPopoutCloseRequested, type PopoutParams } from '../runtime/windowManager';

@@ -1,10 +1,13 @@
 import { createRoot } from 'react-dom/client';
 import 'katex/dist/katex.min.css';
 import './index.css';
+import { registerRuntimeAdapters } from './bootstrap/registerRuntimeAdapters';
 import { App } from './App';
 import { LiquidGlassDefs } from './ui/glass/LiquidGlassDefs';
 import { GlassLabPage } from './ui/glass/GlassLabPage';
 import { installDesktopDiagnostics } from './runtime/desktopDiagnostics';
+
+registerRuntimeAdapters();
 
 const root = document.getElementById('root');
 

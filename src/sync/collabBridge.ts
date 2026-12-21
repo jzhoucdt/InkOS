@@ -4,11 +4,10 @@ import { accountCacheBlocked, classifyAuthRevocation, registerAccountDisconnecto
 import { forEachTargetRow, readWorkspaceDocuments, workspaceContentScope } from '../db/workspaceContent';
 import { handwritingFtsEntries, replaceTargetFts } from '../db/ftsIndex';
 import { bindCollabRoom, useCollabStore } from '../store/collabStore';
-import { flushLibrary, loadWorkspaceDocuments, refreshLibrary } from '../store/library';
 import { defaultReadingState } from '../store/libraryState';
 import { normalizePageFrame } from '../store/pageFrames';
 import { invalidateAnchorPreviewCache } from '../store/spatialLinkPreview';
-import { useInkStore, type InkTargetChanges } from '../store/useInkStore';
+import { getSyncStoreAdapter, type InkTargetChanges } from './syncStoreAdapter';
 import { stripLegacyTranscriptionStrokeIds } from '../engine/transcriptionFingerprint';
 import { mergeStrokeMetadata } from './strokeMetadataPatch';
 import { decodeStrokeFromWire } from './strokeCompactCodec';
@@ -332,7 +331,7 @@ function bindOperationBridge(client: CollabRoomClient, db: InkOSDB, workspaceId:
       targetsByCollection[`${collection}ByTarget`] = changed;
       for (const target of changed) targets.add(target);
     }
-    if (await useInkStore.getState().refreshWindowContent([...targets], refreshLinks ? [workspaceId] : [],
+    if (await getSyncStoreAdapter().refreshWindowContent([...targets], refreshLinks ? [workspaceId] : [],
       () => active && inkDb === db, targetsByCollection)) {
       refreshTargets.clear();
       refreshLinks = false;
@@ -389,9 +388,9 @@ function bindOperationBridge(client: CollabRoomClient, db: InkOSDB, workspaceId:
     const room = useCollabStore.getState();
     useCollabStore.setState({ operationNotice: '原稿层已受保护，已切换到新的公共协作层。' });
     if (owner || ownerLayerFallbackCreated || !room.workspaceId) return;
-    const store = useInkStore.getState();
-    store.setCollaborationPolicy({ isSharedWorkspace: true });
-    ownerLayerFallbackCreated = Boolean(store.createLayer(room.workspaceId));
+    const adapter = getSyncStoreAdapter();
+    adapter.setCollaborationPolicy({ isSharedWorkspace: true });
+    ownerLayerFallbackCreated = Boolean(adapter.createLayer(room.workspaceId));
   }
   function pump() {
     if (!active || !ready) return;
@@ -489,8 +488,8 @@ function bindOperationBridge(client: CollabRoomClient, db: InkOSDB, workspaceId:
     const latest = edits.at(-1);
     if (!latest) return;
     // Keep distinct counts when concurrent batches alternate across WebSocket frames.
-    const state = useInkStore.getState();
-    const previousSize = state.recentAiBatch?.batchId === latest.batchId
+    const adapter = getSyncStoreAdapter();
+    const previousSize = adapter.getRecentAiBatch()?.batchId === latest.batchId
       ? aiEntitiesByBatch.get(latest.batchId)?.size ?? 0 : 0;
     for (const { batchId, collection, entityId } of edits) {
       const entities = aiEntitiesByBatch.get(batchId) ?? new Set<string>();
@@ -502,7 +501,7 @@ function bindOperationBridge(client: CollabRoomClient, db: InkOSDB, workspaceId:
       aiEntitiesByBatch.delete(aiEntitiesByBatch.keys().next().value!);
     }
     const count = aiEntitiesByBatch.get(latest.batchId)!.size - previousSize;
-    if (count > 0) state.recordAiBatch({
+    if (count > 0) adapter.recordAiBatch({
       batchId: latest.batchId, count, documentId: latest.documentId, timestamp: latest.timestamp,
     });
   }
@@ -511,7 +510,7 @@ function bindOperationBridge(client: CollabRoomClient, db: InkOSDB, workspaceId:
     if (inkDb !== db) return;
     const incremental = batch.length <= MAX_INCREMENTAL_STROKES && batch.every((op) => op.collection === 'strokes');
     const strokes = new Map<CanvasTargetId, Map<string, Stroke | null>>();
-    if (!incremental) await useInkStore.getState().flushPersistence();
+    if (!incremental) await getSyncStoreAdapter().flushPersistence();
     const versionScope = await scope;
     let documentsChanged = false;
     const aiEdits: AiEdit[] = [];
@@ -522,9 +521,9 @@ function bindOperationBridge(client: CollabRoomClient, db: InkOSDB, workspaceId:
       if (fromBundle) minCursor = Math.max(minCursor, message.cursor);
       const operation = incomingRoomOperation(message);
       // Only competing edits to this entity need to enter the durable queue before version arbitration.
-      const state = useInkStore.getState();
-      if (incremental && state.hasUnflushedWorkspaceEdit(workspaceId, 'strokes', operation.entityId)) {
-        await state.flushPersistence();
+      const adapter = getSyncStoreAdapter();
+      if (incremental && adapter.hasUnflushedWorkspaceEdit(workspaceId, 'strokes', operation.entityId)) {
+        await adapter.flushPersistence();
         if (!active || inkDb !== db) return;
       }
       const applying = applyRoomOperation(db, operation, versionScope, !owner,
@@ -563,7 +562,7 @@ function bindOperationBridge(client: CollabRoomClient, db: InkOSDB, workspaceId:
     recordAiEdits(aiEdits);
     for (const [targetId, changes] of strokes) {
       if (refreshTargets.get('strokes')?.has(targetId)) continue;
-      if (!useInkStore.getState().applyRoomStrokes(workspaceId, targetId, changes)) {
+      if (!getSyncStoreAdapter().applyRoomStrokes(workspaceId, targetId, changes)) {
         let targets = refreshTargets.get('strokes');
         if (!targets) refreshTargets.set('strokes', targets = new Set());
         targets.add(targetId);
@@ -571,10 +570,10 @@ function bindOperationBridge(client: CollabRoomClient, db: InkOSDB, workspaceId:
     }
     scheduleRoomRefresh();
     if (documentsChanged && active && inkDb === db) {
-      await refreshLibrary();
-      const state = useInkStore.getState();
-      if (active && inkDb === db && (state.hydratedWorkspaceIds.includes(workspaceId) ||
-        state.hydratingWorkspaceIds.includes(workspaceId))) await state.hydrateWorkspace(workspaceId, { force: true });
+      const adapter = getSyncStoreAdapter();
+      await adapter.refreshLibrary();
+      if (active && inkDb === db && (adapter.getHydratedWorkspaceIds().includes(workspaceId) ||
+        adapter.getHydratingWorkspaceIds().includes(workspaceId))) await adapter.hydrateWorkspace(workspaceId, { force: true });
     }
   }
   const queue = liveQuery(async () => {
@@ -727,7 +726,7 @@ export function mountOwnerCollabRoom(config: SyncConfig, initialShare: ShareSumm
     const cachedToken = readShareToken(share.id);
     const client = new CollabRoomClient({ ...config, mode: 'owner', shareId: share.id, nickname });
     const detach = bindCollabRoom(client, config.serverUrl, { mode: 'owner', share });
-    useInkStore.getState().setCollaborationPolicy({ isSharedWorkspace: true,
+    getSyncStoreAdapter().setCollaborationPolicy({ isSharedWorkspace: true,
       protectOwnerLayer: share.protect_owner_layer ?? false,
       allowForkExport: share.allow_fork_export ?? true });
     const stopCache = bindRoomBlobCache(client, { db, workspaceId, listAllowedBlobHashes: () => workspaceBlobHashes(db, workspaceId) });
@@ -772,7 +771,7 @@ export function mountOwnerCollabRoom(config: SyncConfig, initialShare: ShareSumm
     lifetime.abort();
     unregister();
     const finished = unmount();
-    useInkStore.getState().setCollaborationPolicy({ isSharedWorkspace: false, protectOwnerLayer: false, allowForkExport: true, workspaceOwnerUserId: null });
+    getSyncStoreAdapter().setCollaborationPolicy({ isSharedWorkspace: false, protectOwnerLayer: false, allowForkExport: true, workspaceOwnerUserId: null });
     return finished;
   };
   const unregister = registerAccountDisconnector(stop);
@@ -822,13 +821,12 @@ export function prepareGuestCollabRoom(options: GuestRoomOptions & { onSnapshotR
     const { serverUrl, token, sessionToken, nickname, bootstrap, signal, onSnapshotReady } = options;
     signal?.throwIfAborted();
     await disposeCurrentGuest?.();
-    const store = useInkStore;
-    const before = store.getState();
-    if (before.hydrated && inkDb === personalInkDb) {
-      await before.flushPersistence();
-      await flushLibrary();
+    const adapter = getSyncStoreAdapter();
+    if (adapter.getHydrated() && inkDb === personalInkDb) {
+      await adapter.flushPersistence();
+      await adapter.flushLibrary();
     }
-    let baseline = store.getState();
+    const baseline = adapter.captureGuestRoomBaseline();
     const storage = openGuestInkDb();
     const { db } = storage;
     const client = new CollabRoomClient({ mode: 'guest', serverUrl, token, sessionToken, nickname, cursor: bootstrap.cursor });
@@ -847,10 +845,10 @@ export function prepareGuestCollabRoom(options: GuestRoomOptions & { onSnapshotR
       stopCache?.();
       await bridge?.stop();
       if (detach) {
-        await store.getState().flushPersistence().catch(() => undefined);
+        await adapter.flushPersistence().catch(() => undefined);
         unpin?.();
         detach();
-        store.setState({ ...baseline, hydratingWorkspaceIds: [] });
+        baseline.restore();
         invalidateAnchorPreviewCache();
       }
       await storage.dispose().catch(() => undefined);
@@ -868,35 +866,23 @@ export function prepareGuestCollabRoom(options: GuestRoomOptions & { onSnapshotR
       forgetAccount = registerGuestAccountResolver(getGuestRoomAccountSettings);
       unregisterGuest = registerAccountDisconnector(() => {
         guestAccountSettings = undefined;
-        const clean = store.getInitialState();
-        baseline = { ...clean, hydrated: baseline.hydrated,
-          workspaceSettings: { ...baseline.workspaceSettings, authToken: '', accountId: undefined, accountProfile: undefined, syncEnabled: false } };
+        baseline.resetToCleanSignedOut();
       });
       storage.activate();
       const { workspace } = bootstrap;
       detach = bindCollabRoom(client, serverUrl, { mode: 'guest', share: bootstrap.share, token, sessionToken,
         participants: bootstrap.participants });
-      store.getState().setCollaborationPolicy({ isSharedWorkspace: true,
+      adapter.setCollaborationPolicy({ isSharedWorkspace: true,
         protectOwnerLayer: bootstrap.share.protect_owner_layer ?? false,
         allowForkExport: bootstrap.share.allow_fork_export ?? true });
       stopCache = bindRoomBlobCache(client, { db, workspaceId: workspace.id,
         listAllowedBlobHashes: () => workspaceBlobHashes(db, workspace.id) });
       confirmRoomBlobHashes(workspace.id, bootstrap.blobHashes);
-      store.setState({
-        hydrated: true, hydratedWorkspaceIds: [], hydratingWorkspaceIds: [],
-        libraryReady: true, activeTabId: workspace.id, openTabIds: [workspace.id], recentIds: [], folders: [],
-        documents: await loadWorkspaceDocuments(), strokesByTarget: {}, notesByTarget: {}, clipsByTarget: {},
-        docRefsByTarget: {}, pageFramesByTarget: {}, imagesByTarget: {},
-        spatialLinks: [], workspaceSnapshots: [], timeMachinePreview: null, linkingDraft: null,
-        undoByTarget: {}, redoByTarget: {}, erasePreviewByTarget: {}, recentAiBatch: null,
-        toolSets: store.getInitialState().toolSets,
-        workspaceSettings: { ...store.getInitialState().workspaceSettings, serverUrl, syncEnabled: false },
-      });
-      unpin = store.getState().pinWorkspace(workspace.id);
-      if (workspace.toolWheel) store.getState().loadWorkspaceToolWheel(workspace.toolWheel);
+      const guestDocuments = await adapter.loadWorkspaceDocuments();
+      unpin = adapter.enterGuestRoomState(workspace, guestDocuments, serverUrl);
       signal?.throwIfAborted();
       onSnapshotReady?.();
-      await store.getState().hydrateWorkspace(workspace.id, { force: true });
+      await adapter.hydrateWorkspace(workspace.id, { force: true });
       signal?.throwIfAborted();
       const operationBridge = bindOperationBridge(client, db, workspace.id, Promise.resolve('guest'), undefined, {
         fetchBootstrap: () => fetchShareBootstrap(serverUrl, token, sessionToken, lifetime.signal),
@@ -904,13 +890,13 @@ export function prepareGuestCollabRoom(options: GuestRoomOptions & { onSnapshotR
           if (remote.workspace.id !== workspace.id || remote.share.id !== bootstrap.share.id) {
             throw new Error('共享工作区数据无效');
           }
-          await store.getState().flushPersistence();
+          await adapter.flushPersistence();
           if (lifetime.signal.aborted) return;
           canonicalDocs = await writeGuestBootstrap(db, remote, true);
           if (lifetime.signal.aborted) return;
-          await refreshLibrary();
+          await adapter.refreshLibrary();
           if (lifetime.signal.aborted) return;
-          await store.getState().hydrateWorkspace(workspace.id, { force: true });
+          await adapter.hydrateWorkspace(workspace.id, { force: true });
           confirmRoomBlobHashes(workspace.id, remote.blobHashes);
         },
         prepare(operation) {
@@ -960,7 +946,7 @@ export function prepareGuestCollabRoom(options: GuestRoomOptions & { onSnapshotR
           if (lifetime.signal.aborted || inkDb !== db) return;
           await refreshHandwritingIndex(db, chunk.targetId as CanvasTargetId);
           if (lifetime.signal.aborted || inkDb !== db) return;
-          await store.getState().hydrateWorkspace(workspace.id, { force: true });
+          await adapter.hydrateWorkspace(workspace.id, { force: true });
         },
         async applyMetaChunk(meta) {
           if (!meta || typeof meta !== 'object' || lifetime.signal.aborted) return;
@@ -974,7 +960,7 @@ export function prepareGuestCollabRoom(options: GuestRoomOptions & { onSnapshotR
           if (Array.isArray(value.blobHashes)) confirmRoomBlobHashes(workspace.id,
             value.blobHashes.filter((hash): hash is string => typeof hash === 'string'));
           if (lifetime.signal.aborted || inkDb !== db) return;
-          await store.getState().hydrateWorkspace(workspace.id, { force: true });
+          await adapter.hydrateWorkspace(workspace.id, { force: true });
         },
       } satisfies PreparedGuestRoom;
     } catch (error) {

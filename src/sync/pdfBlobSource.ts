@@ -8,7 +8,7 @@ import { createSyncClient, SyncHttpError, type BlobDownloadProgress, type ShareA
 import { RANGE_STREAM_THRESHOLD } from './transferConstants';
 import { assertWorkspaceSyncAccount, downloadDocumentBlob } from './workspaceSync';
 import { recordOnDemandCacheAccess, touchWorkspaceOnDemandCache, evictOnDemandCacheLru } from './onDemandCache';
-import { useInkStore } from '../store/useInkStore';
+import { getSyncStoreAdapter } from './syncStoreAdapter';
 
 export { InkPdfRangeTransport } from '../pdf/inkPdfRangeTransport';
 
@@ -68,7 +68,7 @@ export async function openPdfSourceWithWaterfall(sync: SyncConfig, options: Open
     if (cloudOnly) {
       const id = workspaceId ?? docId;
       await recordOnDemandCacheAccess(id, sha256, blob.size, 'pdf');
-      const settings = useInkStore.getState().workspaceSettings;
+      const settings = getSyncStoreAdapter().getWorkspaceSettings();
       void evictOnDemandCacheLru({ maxBytes: settings.onDemandCacheMaxBytes, ttlDays: settings.onDemandCacheTtlDays,
         activeWorkspaceId: id }).catch(() => undefined);
     }

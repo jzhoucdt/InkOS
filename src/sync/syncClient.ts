@@ -2,12 +2,17 @@ import type {
   CanvasImage, CanvasPageFrame, CanvasTargetId, DocRefCard, Folder, InkDocument, MarkdownNote, PdfClipCard, RemoteSessionState,
   SnapshotKind, SnapshotSummary, SpatialLink, Stroke, ToolSet, WorkspaceSnapshotPayload,
 } from '../types/ink';
+import { registerAccountSessionGuardDeps } from '../db/accountSessionGuard';
 import { randomUuid } from '../utils/randomUuid';
 import { sha256Bytes } from '../utils/folderDropImport';
+import { documentIdForTarget } from '../utils/targetId';
 import { stripSyncOperationLegacyPayload } from './legacySyncPayload';
 import { decodeStrokeFromWire, encodeStrokeForWire } from './strokeCompactCodec';
 import { getAbortReason, REQUEST_TIMEOUT_MS, UPLOAD_TIMEOUT_MESSAGE, withRequestTimeout } from './requestTimeout';
 import { emitCloudQuotaNotice, type CloudQuotaDetails } from './cloudQuotaNotice';
+import type { SyncCollection, SyncOperation, SyncVersion } from './syncTypes';
+
+export type { SyncCollection, SyncOperation, SyncVersion };
 
 export const SYNC_IDLE_TIMEOUT_MS = 45_000;
 /** 快照上传是整包 JSON（大文档可达数十 MB 原始体积），15s 默认超时必然误杀。 */
@@ -303,19 +308,6 @@ interface PhoneAuthDevice {
   client_id?: string;
 }
 
-export type SyncCollection = 'documents' | 'folders' | 'strokes' | 'notes' | 'clips' | 'images' | 'docRefs' | 'pageFrames'
-  | 'workspaces' | 'spatialLinks' | 'toolPresets' | 'workspaceSnapshots' | 'settings' | 'preferences' | 'sessionState';
-
-export interface SyncVersion {
-  documentId?: string;
-  key: string;
-  timestamp: number;
-  opId: string;
-  /** 删除墓碑：true 表示该实体已被删除，旧版本不得复活该实体。 */
-  deleted?: boolean;
-  deviceId?: string;
-}
-
 export interface SyncEntityVersionMeta {
   timestamp: number;
   opId: string;
@@ -448,23 +440,6 @@ function decodeWorkspaceStreamEvent(event: WorkspaceStreamEvent): WorkspaceStrea
   return event;
 }
 
-export interface SyncOperation {
-  opId: string;
-  documentId: string;
-  collection: SyncCollection;
-  entityId: string;
-  action: 'put' | 'delete' | 'patch';
-  value?: unknown;
-  timestamp: number;
-  deviceId?: string;
-  authorUserId?: string;
-  authorName?: string;
-  via?: 'gui' | 'mcp' | 'api';
-  batchId?: string;
-  baseVersion?: number;
-  lastConflict?: { code: string; opId?: string; collection?: string; clientRequestId?: string; attempts?: number; at: number };
-}
-
 export interface RemoteOperation extends SyncOperation {
   cursor: number;
 }
@@ -542,14 +517,7 @@ function isOperationRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-export function documentIdForTarget(targetId: CanvasTargetId): string {
-  const separator = targetId.indexOf(':');
-  const prefix = targetId.slice(0, separator);
-  if (prefix === 'workspace-canvas') return targetId.split(':')[1];
-  return prefix.endsWith('-page')
-    ? targetId.slice(separator + 1, targetId.lastIndexOf(':'))
-    : targetId.slice(separator + 1);
-}
+export { documentIdForTarget };
 
 export function isSameTrustedOrigin(targetServerUrl: string, trustedServerUrl?: string): boolean {
   const base = globalThis.location?.origin ?? 'http://localhost';
@@ -1340,3 +1308,9 @@ function parseByteLength(value: string | null): number | null {
   const size = value && /^\d+$/.test(value) ? Number(value) : NaN;
   return Number.isSafeInteger(size) ? size : null;
 }
+
+registerAccountSessionGuardDeps({
+  abortAuthenticatedSyncRequests,
+  isObservedSyncRequest,
+  isSameTrustedOrigin,
+});

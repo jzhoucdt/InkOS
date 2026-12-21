@@ -1,12 +1,46 @@
 import { inkDb, personalInkDb, type AccountOwned, type CachedDocument, type InkOSDB } from './inkDb';
 import { workspaceContentScope, workspaceContainsTarget } from './workspaceContent';
-import { clearActiveSuiteProfile } from '../sync/ssoClient';
-import { abortAuthenticatedSyncRequests, isObservedSyncRequest, isSameTrustedOrigin } from '../sync/syncClient';
-import { cancelBlobUploadsForDocuments } from '../sync/smartBlobUpload';
-import { allDocumentBlobHashes } from '../sync/workspaceBlobReferences';
-import { useInkStore } from '../store/useInkStore';
-import { useTransferStore } from '../store/transferStore';
-import type { WorkspaceSettings } from '../types/ink';
+import type { InkDocument, WorkspaceSettings } from '../types/ink';
+
+export interface AccountSessionGuardDeps {
+  abortAuthenticatedSyncRequests: () => void;
+  isObservedSyncRequest: (headers?: HeadersInit) => boolean;
+  isSameTrustedOrigin: (url: string, trustedOrigin?: string) => boolean;
+  allDocumentBlobHashes: (doc: InkDocument) => string[];
+  clearActiveSuiteProfile: () => void;
+  getWorkspaceSettings: () => Partial<WorkspaceSettings>;
+  getDocuments: () => CachedDocument[];
+  setWorkspaceSettings: (patch: Partial<WorkspaceSettings>) => void;
+  clearAccountWorkspaceMemory: () => void;
+  discardPrivatePendingEdits: (localIds: Set<string>) => void;
+  flushPersistence: () => Promise<void>;
+  setLibraryReady: (ready: boolean) => void;
+  setPersistenceError: (message: string) => void;
+  resetTransferStore: () => void;
+  refreshLibrary: () => Promise<void>;
+}
+
+const sessionGuardDeps: AccountSessionGuardDeps = {
+  abortAuthenticatedSyncRequests: () => undefined,
+  isObservedSyncRequest: () => false,
+  isSameTrustedOrigin: () => false,
+  allDocumentBlobHashes: () => [],
+  clearActiveSuiteProfile: () => undefined,
+  getWorkspaceSettings: () => ({}),
+  getDocuments: () => [],
+  setWorkspaceSettings: () => undefined,
+  clearAccountWorkspaceMemory: () => undefined,
+  discardPrivatePendingEdits: () => undefined,
+  flushPersistence: async () => undefined,
+  setLibraryReady: () => undefined,
+  setPersistenceError: () => undefined,
+  resetTransferStore: () => undefined,
+  refreshLibrary: async () => undefined,
+};
+
+export function registerAccountSessionGuardDeps(deps: Partial<AccountSessionGuardDeps>): void {
+  Object.assign(sessionGuardDeps, deps);
+}
 
 export type CacheDisposition = 'wipe' | 'keep-locked' | 'keep-local' | 'wipe-device';
 type Session = { authToken?: string; accountId?: string; serverUrl?: string };
@@ -53,7 +87,7 @@ export function accountSessionGuardNeedsRestore() { return Boolean(readStorage(e
 export function accountSessionGeneration() { return generation; }
 export function invalidateAccountWork(): void {
   generation++;
-  abortAuthenticatedSyncRequests();
+  sessionGuardDeps.abortAuthenticatedSyncRequests();
 }
 export function accountCacheBlocked() { return blocked; }
 export function hasForeignAccountCache() { return foreignCache; }
@@ -79,7 +113,7 @@ export function registerGuestAccountResolver(resolve: () => Session | undefined)
 
 function personalSession(): Session {
   if (inkDb === personalInkDb) {
-    const settings = useInkStore.getState().workspaceSettings;
+    const settings = sessionGuardDeps.getWorkspaceSettings();
     return settings.authToken ? settings : explicitGuestAccount ?? settings;
   }
   for (const resolve of accountResolvers) {
@@ -222,7 +256,7 @@ function lockMap(value: unknown): Record<string, true> {
 }
 
 function localWorkspaceIds() {
-  return new Set(useInkStore.getState().documents.filter((document: CachedDocument) =>
+  return new Set(sessionGuardDeps.getDocuments().filter((document: CachedDocument) =>
     document.syncState === 'local-only' && !document.ownerAccountId).map(({ id }) => id));
 }
 
@@ -278,13 +312,12 @@ async function clearBrowserAccountCache(ids: Set<string>, hashes: Set<string>, a
 export async function purgeAccountLocalCache(accountId?: string | null, db = personalInkDb, clearMemory = true): Promise<void> {
   if (clearMemory && db === inkDb) {
     const localIds = localWorkspaceIds();
-    const store = useInkStore.getState();
-    store.clearAccountWorkspaceMemory();
-    store.discardPrivatePendingEdits(localIds);
-    useTransferStore.getState().resetTransferStore();
+    sessionGuardDeps.clearAccountWorkspaceMemory();
+    sessionGuardDeps.discardPrivatePendingEdits(localIds);
+    sessionGuardDeps.resetTransferStore();
     await Promise.all([...disconnectors].map((disconnect) => disconnect()));
-    await store.flushPersistence().catch(() => undefined);
-    store.discardPrivatePendingEdits(localIds);
+    await sessionGuardDeps.flushPersistence().catch(() => undefined);
+    sessionGuardDeps.discardPrivatePendingEdits(localIds);
   }
   const { ids, hashes, all } = await db.transaction('rw', db.tables, async () => {
     const { documents, folders, ownersByScope, cursors } = await tagLegacyRecords(db, accountId || undefined);
@@ -302,8 +335,8 @@ export async function purgeAccountLocalCache(accountId?: string | null, db = per
       .map(({ id }) => workspaceContentScope(id, remaining));
     const removeTarget = (target: Parameters<typeof workspaceContainsTarget>[1]) =>
       (privateTarget(target) || all) && !keepScopes.some((scope) => workspaceContainsTarget(scope, target));
-    const hashes = new Set(removed.flatMap(allDocumentBlobHashes));
-    const retainedHashes = new Set(remaining.flatMap(allDocumentBlobHashes));
+    const hashes = new Set(removed.flatMap((doc) => sessionGuardDeps.allDocumentBlobHashes(doc)));
+    const retainedHashes = new Set(remaining.flatMap((doc) => sessionGuardDeps.allDocumentBlobHashes(doc)));
     const scopesToDelete = new Set<string>();
     for (const { key } of cursors) {
       const scope = key.slice(cursorPrefix.length);
@@ -456,22 +489,20 @@ function receive(event: SignOut): Promise<void> {
     setGuard(event.revoked ? 'revoked' : 'signing-out');
     if (event.revoked) writeStorage(gateKey, event.id);
     if (inkDb === personalInkDb) {
-      const store = useInkStore.getState();
-      if (localIds) store.discardPrivatePendingEdits(localIds);
-      store.setWorkspaceSettings({ authToken: '', accountId: undefined, syncEnabled: false,
+      if (localIds) sessionGuardDeps.discardPrivatePendingEdits(localIds);
+      sessionGuardDeps.setWorkspaceSettings({ authToken: '', accountId: undefined, syncEnabled: false,
         ...(['keep-local', 'wipe-device'].includes(event.disposition) && { syncMode: 'local', defaultSyncMode: 'local' }) });
-      store.clearAccountWorkspaceMemory();
-      useTransferStore.getState().resetTransferStore();
+      sessionGuardDeps.clearAccountWorkspaceMemory();
+      sessionGuardDeps.resetTransferStore();
     }
-    clearActiveSuiteProfile();
+    sessionGuardDeps.clearActiveSuiteProfile();
   }
   const stopping = affectsCurrent ? [...disconnectors].map((disconnect) => disconnect()) : [];
   const work = (transition?.catch(() => undefined) ?? Promise.resolve()).then(async () => {
     await Promise.allSettled(stopping);
     if (affectsCurrent && inkDb === personalInkDb) {
-      const store = useInkStore.getState();
-      await store.flushPersistence().catch(() => undefined);
-      if (localIds) store.discardPrivatePendingEdits(localIds);
+      await sessionGuardDeps.flushPersistence().catch(() => undefined);
+      if (localIds) sessionGuardDeps.discardPrivatePendingEdits(localIds);
     }
     await updateStoredSession(event);
     if (event.disposition === 'wipe') await purgeAccountLocalCache(event.accountId, personalInkDb, false);
@@ -495,9 +526,8 @@ function receive(event: SignOut): Promise<void> {
       transition = undefined;
       for (const listener of listeners) listener();
       if (affectsCurrent && ['keep-local', 'wipe-device'].includes(event.disposition) && inkDb === personalInkDb) {
-        const { refreshLibrary } = await import('../store/library');
-        await refreshLibrary();
-        useInkStore.setState({ libraryReady: true });
+        await sessionGuardDeps.refreshLibrary();
+        sessionGuardDeps.setLibraryReady(true);
       }
     }
   });
@@ -523,7 +553,7 @@ export function installAccountSessionGuard(): () => void {
   // Bearer failures without consuming response bodies or changing anonymous requests.
   const fetchRequest = globalThis.fetch;
   const observeResponse: typeof fetch = async (input, init) => {
-    if (isObservedSyncRequest(init?.headers)) return fetchRequest.call(globalThis, input, init);
+    if (sessionGuardDeps.isObservedSyncRequest(init?.headers)) return fetchRequest.call(globalThis, input, init);
     const request = typeof Request !== 'undefined' && input instanceof Request ? input : undefined;
     const headers = init?.headers ?? request?.headers;
     const authorization = headers ? new Headers(headers).get('Authorization') : null;
@@ -532,8 +562,8 @@ export function installAccountSessionGuard(): () => void {
     const trusted = session?.serverUrl?.trim() || globalThis.location?.origin;
     const response = await fetchRequest.call(globalThis, input, init);
     if (![401, 403].includes(response.status) || response.redirected || !session?.authToken ||
-        authorization !== `Bearer ${session.authToken.trim()}` || !isSameTrustedOrigin(requestUrl, trusted) ||
-        !isSameTrustedOrigin(response.url || requestUrl, trusted)) return response;
+        authorization !== `Bearer ${session.authToken.trim()}` || !sessionGuardDeps.isSameTrustedOrigin(requestUrl, trusted) ||
+        !sessionGuardDeps.isSameTrustedOrigin(response.url || requestUrl, trusted)) return response;
     const body = response.status === 403 ? await response.clone().json().catch(() => undefined) : undefined;
     revokeAccountSession({ status: response.status, code: body?.code ?? response.headers.get('X-InkOS-Error-Code'),
       detail: body?.detail ?? body?.message }, session);
@@ -579,7 +609,7 @@ export function revokeAccountSession(error: unknown, sent: Session): boolean {
       (sent.accountId && current.accountId && sent.accountId !== current.accountId) || !classifyAuthRevocation(error)) return false;
   void signOutAccount('wipe', true).catch(() => {
     if (inkDb === personalInkDb) {
-      useInkStore.setState({ persistenceError: '无法清除本机账号缓存，请重新加载后重试' });
+      sessionGuardDeps.setPersistenceError('无法清除本机账号缓存，请重新加载后重试');
     }
   });
   return true;

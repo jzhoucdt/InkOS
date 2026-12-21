@@ -4,6 +4,7 @@ import type { CanvasImage, PdfClipCard } from '../types/ink';
 import { sha256Bytes } from '../utils/folderDropImport';
 import { useCollabStore, getGuestShareAuthHeaders } from '../store/collabStore';
 import { createSyncClient } from './syncClient';
+import { getSyncStoreAdapter } from './syncStoreAdapter';
 import { getRoomBlobCache } from './roomBlobCache';
 
 export interface EntityImageMetadata {
@@ -177,8 +178,7 @@ async function downloadImage(hash: string, entity: ImageEntity): Promise<Blob> {
     return createSyncClient({ serverUrl: room.serverUrl, shareHeaders }).downloadBlob(hash);
   }
 
-  const { useInkStore } = await import('../store/useInkStore');
-  const settings = useInkStore.getState().workspaceSettings;
+  const settings = getSyncStoreAdapter().getWorkspaceSettings();
   if (!settings.syncEnabled || !settings.serverUrl.trim()) throw new Error('Image is not cached locally');
   return createSyncClient({ serverUrl: settings.serverUrl, authToken: settings.authToken, accountId: settings.accountId })
     .downloadBlob(hash);

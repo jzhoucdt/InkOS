@@ -7,8 +7,8 @@ import type {
   CanvasTargetId, InkDocument, SnapshotKind, SnapshotSummary, SpatialLink, Stroke,
   WorkspaceSnapshot, WorkspaceSnapshotEntry, WorkspaceSnapshotPayload,
 } from '../types/ink';
-import { flushLibrary, refreshLibrary } from './library';
-import { useInkStore } from './useInkStore';
+import { useInkStore, registerInkStoreTimeMachineBridge } from './useInkStore';
+import { registerSyncStoreAdapter } from '../sync/syncStoreAdapter';
 import { resolveCanvasTargetId, targetBelongsToWorkspace } from './workspaceModel';
 import {
   cacheSnapshotMetadata, collectSnapshotMediaGarbage, decodeStoredWorkspaceSnapshot, dehydrateSnapshotPayload,
@@ -38,8 +38,22 @@ function rootSnapshotFields(doc: Partial<InkDocument>) {
   return { workspace, paperOverride, scratchpadPaperOverride, virtualPages, hiddenPages, toolWheel, title };
 }
 
+export interface TimeMachineLibraryBridge {
+  flushLibrary: () => Promise<void>;
+  refreshLibrary: () => Promise<void>;
+}
+
+const timeMachineLibraryBridge: TimeMachineLibraryBridge = {
+  flushLibrary: async () => undefined,
+  refreshLibrary: async () => undefined,
+};
+
+export function registerTimeMachineLibraryBridge(bridge: Partial<TimeMachineLibraryBridge>): void {
+  Object.assign(timeMachineLibraryBridge, bridge);
+}
+
 async function flushWorkspaceWrites(): Promise<void> {
-  await Promise.all([flushLibrary(), useInkStore.getState().flushPersistence()]);
+  await Promise.all([timeMachineLibraryBridge.flushLibrary(), useInkStore.getState().flushPersistence()]);
 }
 
 function snapshotCanvasTargets(document: Partial<InkDocument>): Set<CanvasTargetId> {
@@ -521,7 +535,7 @@ function planCollectionRestore<T extends Entity>(
 }
 
 async function refreshRestoredWorkspace(workspaceId: string, restoreToolWheel: boolean): Promise<void> {
-  await Promise.all([refreshLibrary(), useInkStore.getState().refreshContent()]);
+  await Promise.all([timeMachineLibraryBridge.refreshLibrary(), useInkStore.getState().refreshContent()]);
   const state = useInkStore.getState();
   if (restoreToolWheel && state.activeTabId === workspaceId) {
     const wheel = state.documents.find(({ id }) => id === workspaceId)?.toolWheel;
@@ -762,3 +776,14 @@ async function captureAutomatically(workspaceId: string, state: AutoSnapshotStat
     state.running = false;
   }
 }
+
+registerInkStoreTimeMachineBridge({
+  listWorkspaceSnapshots,
+  previewWorkspaceSnapshot,
+  recordWorkspaceEditForAutoSnapshot,
+});
+
+registerSyncStoreAdapter({
+  pruneAllWorkspaceSnapshots,
+  syncWorkspaceDiskSnapshots,
+});

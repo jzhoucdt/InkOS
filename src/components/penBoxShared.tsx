@@ -14,10 +14,10 @@ import { LiquidSlider } from '../ui/glass/LiquidSlider';
 import { contrastTextColor, normalizeHex, sameHex } from './colorWheelPalette';
 import './floatingPenBox.css';
 import {
-  attributeRange, clampAttribute, formatSize, type PenBoxController, type ScrubAttribute,
+  attributeRange, clampAttribute, formatSize, type PenBoxController, type PenKind, type ScrubAttribute,
 } from './usePenBoxController';
 
-export type PenKind = Exclude<BrushKind, 'eraser'>;
+export type { PenKind };
 export const brushIcons: Record<PenKind, LucideIcon> = { gel: Pen, fountain: Feather, ballpoint: Pen, pencil: Pencil, highlighter: Highlighter, engineering: ArrowUpRight, neon: Sparkles };
 export const brushLabels: Record<PenKind, string> = { gel: '签字笔', fountain: '钢笔', ballpoint: '圆珠笔', pencil: '铅笔', highlighter: '荧光笔', engineering: '工程笔', neon: '霓虹发光笔' };
 export const brushShort: Record<PenKind, string> = { gel: '签字', fountain: '钢笔', ballpoint: '圆珠', pencil: '铅笔', highlighter: '荧光', engineering: '工程', neon: '霓虹' };

@@ -9,7 +9,7 @@ import {
   buildMathNoteResult, evaluateMathNote, formatDecimalApproximation, isIrreducibleSingleDivisionInput,
   type MathNoteResult, type MathResultFormat,
 } from './mathNotes';
-import type { PersonalGlyphBankData } from './personalGlyphBank';
+import type { PersonalGlyphBankData } from './personalGlyphTypes';
 import { computePointsBBox } from './spatialIndex';
 
 type Point = Pick<Stroke['points'][number], 'x' | 'y'>;

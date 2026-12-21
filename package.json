@@ -16,6 +16,7 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "lint": "tsc --noEmit",
+    "check:cycles": "node scripts/check-cycles.mjs",
     "test": "vitest run",
     "tauri": "tauri",
     "tauri:dev": "tauri dev",

@@ -1,7 +1,7 @@
 import Dexie, { type Table } from 'dexie';
 import type { CanvasImage, CanvasPageFrame, DocRefCard, Folder, InkDocument, MarkdownNote, PdfClipCard, SpatialLink, StoredWorkspaceSnapshotEntry, Stroke, ToolSet } from '../types/ink';
-import type { SyncOperation, SyncVersion } from '../sync/syncClient';
-import type { IndexedFtsEntry } from './ftsIndex';
+import type { SyncOperation, SyncVersion } from '../sync/syncTypes';
+import type { IndexedFtsEntry } from './ftsTypes';
 import { registerSyncOpsDirtyTracking } from './syncOpsDirty';
 
 export interface InkDbValue {

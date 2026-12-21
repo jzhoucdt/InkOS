@@ -3,10 +3,10 @@ import { useEffect, useSyncExternalStore } from 'react';
 import type { AliyunCaptchaConfig } from '../auth/useAliyunCaptcha';
 import type { SuiteExtensionConfig } from '../config/suiteConfig';
 import { isTauriLocalOrigin, remoteHttpServerUrl } from '../config/tauriOrigin';
-import { revokeAccountSession } from '../db/accountSessionGuard';
+import { registerAccountSessionGuardDeps, revokeAccountSession } from '../db/accountSessionGuard';
 import { deferDuringWritingFreeze, isWritingFrozen } from '../runtime/writingFreeze';
-import { useInkStore } from '../store/useInkStore';
 import { isMissingSyncEndpoint, normalizeSyncUrl, SyncHttpError, type AuthSession } from './syncClient';
+import { getSyncStoreAdapter } from './syncStoreAdapter';
 
 export interface SuiteProfile {
   accountId?: string;
@@ -130,24 +130,37 @@ function subscribe(listener: () => void): () => void {
   return () => { listeners.delete(listener); };
 }
 
+function subscribeStore(listener: () => void): () => void {
+  return getSyncStoreAdapter().subscribeStore(listener);
+}
+
+function subscribeProfileAndStore(listener: () => void): () => void {
+  const unsubProfile = subscribe(listener);
+  const unsubStore = subscribeStore(listener);
+  return () => {
+    unsubProfile();
+    unsubStore();
+  };
+}
+
 export function useActiveSuiteProfile(): SuiteProfile | undefined {
-  const { authToken, serverUrl, accountId } = useInkStore((state) => state.workspaceSettings);
-  return useSyncExternalStore(subscribe, () => {
+  return useSyncExternalStore(subscribeProfileAndStore, () => {
+    const { authToken, serverUrl, accountId } = getSyncStoreAdapter().getWorkspaceSettings();
     if (!sameSession(authToken || undefined, serverUrl, accountId)) return;
     return activeProfile;
   }, () => undefined);
 }
 
 function publish(profile: SuiteProfile | undefined): void {
-  const state = useInkStore.getState();
-  const settings = state.workspaceSettings;
+  const adapter = getSyncStoreAdapter();
+  const settings = adapter.getWorkspaceSettings();
   if (profile && settings.authToken && settings.accountId && settings.accountId === profile.accountId &&
       sameSession(settings.authToken, settings.serverUrl, settings.accountId)) {
     const { name, username, avatarUrl } = profile;
     const accountProfile = { name, username, avatarUrl: avatarUrl?.includes('?') ? undefined : avatarUrl };
     const previous = settings.accountProfile;
     if (previous?.name !== name || previous?.username !== username || previous?.avatarUrl !== accountProfile.avatarUrl) {
-      state.setWorkspaceSettings({ accountProfile });
+      adapter.setWorkspaceSettings({ accountProfile });
     }
   }
   activeProfile = profile;
@@ -161,10 +174,10 @@ function applyProfileTheme(config: SuiteExtensionConfig, profile: SuiteProfile):
   const signature = JSON.stringify([profile.accountId, themeMode, accentColor, lightAccentColor, darkAccentColor]);
   if (signature === appliedTheme) return;
   appliedTheme = signature;
-  const state = useInkStore.getState();
+  const adapter = getSyncStoreAdapter();
   const mode = themeMode === 'system' ? (window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light') : themeMode;
-  const accent = ((mode ?? state.themeSettings.mode) === 'dark' ? darkAccentColor : lightAccentColor) ?? accentColor;
-  if (mode || accent) state.setThemeSettings({ ...(mode && { mode }), ...(accent && { accentColor: accent }) });
+  const accent = ((mode ?? adapter.getThemeSettings().mode) === 'dark' ? darkAccentColor : lightAccentColor) ?? accentColor;
+  if (mode || accent) adapter.setThemeSettings({ ...(mode && { mode }), ...(accent && { accentColor: accent }) });
 }
 
 function mergeProfiles(...profiles: (SuiteProfile | undefined)[]): SuiteProfile {
@@ -179,7 +192,7 @@ function setActiveSuiteProfile(profile: SuiteProfile | undefined, session: Profi
 }
 
 export function applyVerifiedAccount(account: { accountId: string }, token: string, login?: unknown): void {
-  const { serverUrl, authToken, accountId } = useInkStore.getState().workspaceSettings;
+  const { serverUrl, authToken, accountId } = getSyncStoreAdapter().getWorkspaceSettings();
   if (authToken !== token || (accountId && accountId !== account.accountId)) return;
   const previous = sameSession(token, serverUrl, accountId) && (!activeProfile?.accountId || activeProfile.accountId === account.accountId) ? activeProfile : undefined;
   const remote = previous && (!remoteProfile?.accountId || remoteProfile.accountId === account.accountId) ? remoteProfile : undefined;
@@ -193,8 +206,10 @@ export function clearActiveSuiteProfile(): void {
   publish(undefined);
 }
 
+registerAccountSessionGuardDeps({ clearActiveSuiteProfile });
+
 export function refreshActiveSuiteProfile(config: SuiteExtensionConfig, token?: string): Promise<void> {
-  const { serverUrl, accountId, accountProfile, authToken } = useInkStore.getState().workspaceSettings;
+  const { serverUrl, accountId, accountProfile, authToken } = getSyncStoreAdapter().getWorkspaceSettings();
   if ((authToken || undefined) !== token) return Promise.resolve();
   if (!sameSession(token, serverUrl, accountId)) {
     const cached = token && accountId && accountProfile ? { ...parseSuiteProfile(accountProfile, serverUrl), accountId } : undefined;
@@ -214,7 +229,7 @@ export function refreshActiveSuiteProfile(config: SuiteExtensionConfig, token?: 
   const controller = new AbortController();
   const promise = fetchSuiteProfile(config, { token, serverUrl, signal: controller.signal }).then((profile) => {
     if (controller.signal.aborted || !profile) return;
-    const current = useInkStore.getState().workspaceSettings;
+    const current = getSyncStoreAdapter().getWorkspaceSettings();
     if ((current.authToken || undefined) !== token || current.serverUrl !== serverUrl || current.accountId !== accountId) return;
     const verifiedId = current.accountId;
     if (verifiedId && profile.accountId && profile.accountId !== verifiedId) return;
@@ -233,9 +248,9 @@ export function refreshActiveSuiteProfile(config: SuiteExtensionConfig, token?: 
 }
 
 export function useSuiteProfile(config: SuiteExtensionConfig, token?: string): SuiteProfile | undefined {
-  const hydrated = useInkStore((state) => state.hydrated);
-  const serverUrl = useInkStore((state) => state.workspaceSettings.serverUrl);
-  const accountId = useInkStore((state) => state.workspaceSettings.accountId);
+  const hydrated = useSyncExternalStore(subscribeStore, () => getSyncStoreAdapter().getHydrated(), () => false);
+  const serverUrl = useSyncExternalStore(subscribeStore, () => getSyncStoreAdapter().getWorkspaceSettings().serverUrl, () => '');
+  const accountId = useSyncExternalStore(subscribeStore, () => getSyncStoreAdapter().getWorkspaceSettings().accountId, () => undefined);
   const profile = useActiveSuiteProfile();
   useEffect(() => {
     if (!token) { resetRefresh(); return; }

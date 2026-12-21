@@ -4,7 +4,7 @@ import { enqueueLegacySyncOpIdsForCleanup } from '../db/legacyStrokeCleanup';
 import { consumeSyncOpsDirty, markSyncOpsDirty } from '../db/syncOpsDirty';
 import { coalesceSyncOperation, type SyncOperation } from './syncClient';
 import { hasLegacyStrokeIdsInSyncOp, stripSyncOperationLegacyPayload } from './legacySyncPayload';
-import { useInkStore } from '../store/useInkStore';
+import { getSyncStoreAdapter } from './syncStoreAdapter';
 import { blockedSyncDocumentIds, localOnlyDocumentIds } from './workspaceBlobReferences';
 
 const DELETE_CHUNK_SIZE = 500;
@@ -40,7 +40,7 @@ export async function putCoalescedSyncOps(
   const db = table.db as unknown as InkOSDB;
   const blockedIds = db.documents && (!Dexie.currentTransaction || Dexie.currentTransaction.storeNames.includes('documents'))
     ? await blockedSyncDocumentIds(operations.map((operation) => operation.documentId), db)
-    : localOnlyDocumentIds(useInkStore.getState().documents);
+    : localOnlyDocumentIds(getSyncStoreAdapter().getDocuments());
   for (const operation of operations) {
     if (operation.collection === 'documents' && operation.value && typeof operation.value === 'object' &&
       'syncState' in operation.value && operation.value.syncState === 'local-only') blockedIds.add(operation.documentId);
@@ -291,7 +291,7 @@ export async function readLatestPendingSyncOps(
   const operations = [...latest.values()];
   const blockedIds = db.documents && (!Dexie.currentTransaction || Dexie.currentTransaction.storeNames.includes('documents'))
     ? await blockedSyncDocumentIds(operations.map((operation) => operation.documentId), db)
-    : localOnlyDocumentIds(useInkStore.getState().documents);
+    : localOnlyDocumentIds(getSyncStoreAdapter().getDocuments());
   return operations.filter((operation) => !blockedIds.has(operation.documentId));
 }
 

@@ -2,10 +2,9 @@ import { invoke } from '@tauri-apps/api/core';
 import { liveQuery } from 'dexie';
 import { inkDb, type AccountOwned } from '../db/inkDb';
 import type { InkDocument } from '../types/ink';
-import { hasPendingLibraryWrites } from '../store/library';
 import { hasActiveUploads, useTransferStore } from '../store/transferStore';
-import { useInkStore } from '../store/useInkStore';
 import { isExitDirty, type ExitDirtyState } from './exitSyncGuard';
+import { getSyncStoreAdapter } from './syncStoreAdapter';
 import { stripSyncOperationLegacyPayload } from './legacySyncPayload';
 import { createSyncClient, type SyncConfig, type SyncOperation } from './syncClient';
 import { blockedSyncDocumentIds, cleanDocumentForSync, cloudDocumentSources, documentBlobHashes, localOnlyDocumentIds,
@@ -16,7 +15,8 @@ const EXIT_KEEPALIVE_DEBOUNCE_MS = 250;
 const KEEPALIVE_OPERATION_LIMIT = 75;
 
 function localWritesPending() {
-  return useInkStore.getState().hasPendingPersistence() || hasPendingLibraryWrites();
+  const adapter = getSyncStoreAdapter();
+  return adapter.hasPendingPersistence() || adapter.hasPendingLibraryWrites();
 }
 
 function exitState(pendingSyncOps: number): ExitDirtyState {
@@ -28,7 +28,7 @@ function exitState(pendingSyncOps: number): ExitDirtyState {
 }
 
 function flushLocal() {
-  return useInkStore.getState().flushPersistence();
+  return getSyncStoreAdapter().flushPersistence();
 }
 
 export const desktopExit = {
@@ -55,7 +55,7 @@ export function keepaliveBody(ops: SyncOperation[]): string | undefined {
   const encoder = new TextEncoder();
   let bytes = encoder.encode('{"operations":[]}').length;
   const parts: string[] = [];
-  const documents = useInkStore.getState().documents;
+  const documents = getSyncStoreAdapter().getDocuments();
   const blocked = localOnlyDocumentIds(documents);
   const trashed = trashedDocumentIds(documents);
   for (const op of ops) {
@@ -88,7 +88,7 @@ export function installWebExitGuard(getConfig: () => SyncConfig | undefined, syn
   let refreshTimer: ReturnType<typeof setTimeout> | undefined;
   let refreshGeneration = 0;
   let disposed = false;
-  const settings = useInkStore.getState().workspaceSettings;
+  const settings = getSyncStoreAdapter().getWorkspaceSettings();
   const enabled = settings.syncEnabled && !!settings.serverUrl.trim();
 
   function cancelRefresh() {

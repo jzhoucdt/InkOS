@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ExternalDriveSource } from '../../types/ink';
+import type { ExternalDriveSource, WorkspaceSettings } from '../../types/ink';
+import { registerSyncStoreAdapter } from '../../sync/syncStoreAdapter';
 import { createExternalVideoRangeSource, createVideoRangeSource } from '../videoRangeSource';
 
 const state = vi.hoisted(() => ({
@@ -46,6 +47,9 @@ beforeEach(() => {
   state.invoke.mockReset().mockResolvedValue(undefined);
   state.blobGet.mockReset();
   state.workspaceSettings.accountId = 'account-' + ++account;
+  registerSyncStoreAdapter({
+    getWorkspaceSettings: () => state.workspaceSettings as unknown as WorkspaceSettings,
+  });
 });
 
 afterEach(async () => {

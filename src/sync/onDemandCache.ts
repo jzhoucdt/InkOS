@@ -1,5 +1,5 @@
 import { inkDb } from '../db/inkDb';
-import { useInkStore } from '../store/useInkStore';
+import { getSyncStoreAdapter } from './syncStoreAdapter';
 import { documentBlobHashes, localDocumentBlobHashes } from './workspaceBlobReferences';
 import { PDF_CACHE_BYTES_KEY } from './pdfChunkCache';
 
@@ -116,7 +116,7 @@ export async function evictOnDemandCacheLru(options: {
   });
   if (result.evictedSha256s.length) {
     const docs = await inkDb.documents.toArray();
-    useInkStore.setState({ documents: docs });
+    getSyncStoreAdapter().setDocuments(docs);
   }
   return result;
 }

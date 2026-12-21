@@ -1,11 +1,10 @@
 import { inkDb } from '../db/inkDb';
 import { findGroup, isDockNode } from '../store/dockLayout';
-import { applyWorkspaceSession } from '../store/library';
-import { useInkStore } from '../store/useInkStore';
 import type { RemoteSessionState } from '../types/ink';
 import { randomUuid } from '../utils/randomUuid';
 import { createSyncOperation, type SyncOperation } from './syncClient';
 import { putCoalescedSyncOps } from './pendingSyncOps';
+import { getSyncStoreAdapter } from './syncStoreAdapter';
 
 export const SESSION_STATE_ENTITY_ID = '__session_state__';
 export const REMOTE_SESSION_KV_KEY = 'remote-session-state';
@@ -46,7 +45,7 @@ export function scheduleSessionStatePush(partial: SessionFields): void {
         await putCoalescedSyncOps([createSyncOperation('workspaces', value.id, value.id, value, value.updatedAt)], inkDb.syncOps);
       });
     })().catch((error: unknown) => {
-      useInkStore.setState({ persistenceError: error instanceof Error ? error.message : String(error) });
+      getSyncStoreAdapter().setPersistenceError(error instanceof Error ? error.message : String(error));
     });
   }, pushDelayMs);
 }
@@ -100,23 +99,23 @@ export function evaluateSessionHandoff(
 }
 
 export async function applyRemoteSessionState(remote: RemoteSessionState): Promise<void> {
-  await applyWorkspaceSession(remote);
+  await getSyncStoreAdapter().applyWorkspaceSession(remote);
 }
 
 export async function processRemoteSessionHandoff(): Promise<void> {
   const rows = await inkDb.kv.bulkGet([REMOTE_SESSION_KV_KEY, localSessionKey, handledSessionKey]);
   const [value, localSession, handledSession] = rows.map((row) => row?.value);
   if (!isRemoteSessionState(value)) return;
-  if (!useInkStore.getState().libraryReady) return;
+  const adapter = getSyncStoreAdapter();
+  if (!adapter.getLibraryReady()) return;
   const deviceId = await getOrCreateDeviceId();
   const sessionKey = JSON.stringify([deviceId, value.deviceId, value.updatedAt]);
   if (sessionKey === handledSession) return;
-  const state = useInkStore.getState();
-  const interactionAt = Math.max(state.localLastInteractionAt, isRemoteSessionState(localSession) ? localSession.updatedAt : 0);
-  const { action } = evaluateSessionHandoff(value, deviceId, interactionAt, state.userHasNavigatedLocally);
-  if (action !== 'ignore' && value.view === 'workspace' && !state.documents.some((doc) =>
+  const interactionAt = Math.max(adapter.getLocalLastInteractionAt(), isRemoteSessionState(localSession) ? localSession.updatedAt : 0);
+  const { action } = evaluateSessionHandoff(value, deviceId, interactionAt, adapter.getUserHasNavigatedLocally());
+  if (action !== 'ignore' && value.view === 'workspace' && !adapter.getDocuments().some((doc) =>
     doc.id === value.activeWorkspaceId && doc.trashedAt === null && !doc.parentWorkspaceId)) return;
-  if (action === 'notify') state.setPendingRemoteHandoff(value);
-  if (action === 'apply') await applyWorkspaceSession(value);
+  if (action === 'notify') adapter.setPendingRemoteHandoff(value);
+  if (action === 'apply') await adapter.applyWorkspaceSession(value);
   await inkDb.kv.put({ key: handledSessionKey, value: sessionKey });
 }

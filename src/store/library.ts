@@ -1,7 +1,7 @@
 import Dexie, { type Transaction } from 'dexie';
 import { inkDb, personalInkDb, type CachedDocument, type CachedFolder } from '../db/inkDb';
 import { accountCacheBlocked, accountSessionGeneration, authenticatedAccountId, filterAccountDocuments, filterAccountFolders, hasForeignAccountCache,
-  isAccountRecordVisible, prepareAccountCache } from '../db/accountSessionGuard';
+  isAccountRecordVisible, prepareAccountCache, registerAccountSessionGuardDeps } from '../db/accountSessionGuard';
 import { withIdbQuotaRetry } from '../db/idbQuotaGuard';
 import { scheduleLegacyDiskSweep } from '../db/legacyStrokeCleanup';
 import { readDocumentContent, readWorkspaceContent, readWorkspaceDocuments, readTargetRows, readTargetStrokes, workspaceContentScope } from '../db/workspaceContent';
@@ -18,6 +18,7 @@ import { listPdfPages } from '../pdf/pdfPageOrder';
 import { generateThumbnailPacks } from '../pdf/thumbnailPackImport';
 import { encodeCoverThumbnail } from '../services/coverThumbnailSync';
 import { scheduleSessionStatePush } from '../sync/sessionHandoff';
+import { registerSyncStoreAdapter } from '../sync/syncStoreAdapter';
 import { hashImportContent, sha256Bytes } from '../utils/folderDropImport';
 import { randomUuid } from '../utils/randomUuid';
 import type { CanvasTargetId, ExternalFileOrigin, ExternalFolderMount, Folder, InkDocument, InkSelection, PaperConfig,
@@ -33,9 +34,12 @@ import {
 import { canEditWorkspaceContent, useCollabStore } from './collabStore';
 import { getGuestDockOverride, guestDockStorageKey, setGuestDockOverride } from './guestDockLayout';
 import { docRefLinkId, resourceForDocumentReference } from './spatialLinks';
-import { recordWorkspaceEditForAutoSnapshot, removeWorkspaceSnapshotIds, scheduleWorkspaceDiskSnapshotSync } from './timeMachine';
+import { recordWorkspaceEditForAutoSnapshot, registerTimeMachineLibraryBridge, removeWorkspaceSnapshotIds, scheduleWorkspaceDiskSnapshotSync } from './timeMachine';
 import { adaptToolWheelForCanvasOnly, buildToolWheelFromStore, restoreClipTool } from './toolSets';
-import { resolveBoardPaper, resolveScratchpadPaper, useInkStore as store } from './useInkStore';
+import { registerInkStoreLibraryBridge, resolveBoardPaper, resolveScratchpadPaper, useInkStore as store } from './useInkStore';
+import type { WorkspaceChildTrashEdit, WorkspaceStructureSnapshot } from './libraryTypes';
+
+export type { WorkspaceChildTrashEdit, WorkspaceStructureSnapshot };
 import { addResourceToConfig, addWorkspaceGroupToConfig, collectWorkspaceDocIds, createNamedCanvasResource,
   deleteWorkspaceGroupFromConfig, dockTabForResource, extractShortLabel, getDockResources, isTopLevelWorkspace, legacyCanvasContentCandidates,
   moveWorkspaceGroupInConfig, moveWorkspaceResourceInConfig,
@@ -669,22 +673,6 @@ export async function createStudyWorkspace(title = '未命名工作区', folderI
 
 export function addBoard(folderId: string | null = null): Promise<InkDocument> {
   return createStudyWorkspace('未命名工作区', folderId);
-}
-
-export interface WorkspaceStructureSnapshot {
-  mode?: StudyWorkspaceConfig['mode'];
-  resources: WorkspaceResource[];
-  groups: WorkspaceResourceGroup[];
-  removedLegacyTargets?: CanvasTargetId[];
-  rootSource?: Pick<InkDocument, 'kind' | 'sourceSha256' | 'pageCount' | 'virtualPages' | 'hiddenPages'>;
-  detachedSourceSha256?: string;
-  dock?: Pick<StudyWorkspaceConfig, 'dockRoot' | 'activeGroupId' | 'focusedDocId'>;
-}
-
-export interface WorkspaceChildTrashEdit {
-  docId: string;
-  before: number | null;
-  after: number | null;
 }
 
 function workspaceStructureSnapshot(config: StudyWorkspaceConfig): WorkspaceStructureSnapshot {
@@ -1753,3 +1741,30 @@ export function deleteFolder(id: string): Promise<void> {
     await putCoalescedSyncOps([deletion]);
   })).then(refreshLibrary);
 }
+
+registerInkStoreLibraryBridge({
+  applyWorkspaceStructureSnapshot,
+  flushLibrary,
+  refreshLibraryFromMultiWindow,
+  updateCanvasSettings,
+  updateDocument,
+  updateDocumentPaper,
+});
+
+registerTimeMachineLibraryBridge({
+  flushLibrary,
+  refreshLibrary,
+});
+
+registerAccountSessionGuardDeps({
+  refreshLibrary,
+});
+
+registerSyncStoreAdapter({
+  flushLibrary,
+  hasPendingLibraryWrites,
+  refreshLibrary,
+  loadWorkspaceDocuments,
+  applyWorkspaceSession,
+  keepWorkspaceBlobLocal,
+});

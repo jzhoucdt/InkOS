@@ -1,7 +1,7 @@
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { isTauriLocalOrigin } from '../config/tauriOrigin';
-import { useInkStore } from '../store/useInkStore';
 import { normalizeSyncUrl } from './syncClient';
+import { getSyncStoreAdapter } from './syncStoreAdapter';
 
 export interface IntegrationsConfig {
   serverUrl: string;
@@ -132,7 +132,7 @@ function isDesktop(): boolean {
 }
 
 export function resolveIntegrationsConfig(): IntegrationsConfig {
-  const { serverUrl, authToken, accountId, syncEnabled } = useInkStore.getState().workspaceSettings;
+  const { serverUrl, authToken, accountId, syncEnabled } = getSyncStoreAdapter().getWorkspaceSettings();
   return { serverUrl, authToken, accountId, syncEnabled };
 }
 

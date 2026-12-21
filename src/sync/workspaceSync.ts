@@ -4,15 +4,14 @@ import { accountCacheBlocked, accountSessionGeneration, hasForeignAccountCache, 
   registerSyncAccountScope } from '../db/accountSessionGuard';
 import { withIdbQuotaRetry } from '../db/idbQuotaGuard';
 import { readWorkspaceDocuments, workspaceContainsTarget, workspaceContentScope } from '../db/workspaceContent';
-import { flushLibrary } from '../store/library';
 import { defaultReadingState } from '../store/libraryState';
 import { normalizePageFrame } from '../store/pageFrames';
 import { dehydrateSnapshotMedia, rehydrateSnapshotMedia } from '../store/snapshotMedia';
 import { createDocRefSpatialLink, docRefLinkId } from '../store/spatialLinks';
 import { useTransferStore } from '../store/transferStore';
 import { emitWorkspaceDiagnostic, workspaceDiagnosticsEnabled } from './workspaceDiagnostic';
-import { parseSelectionColors, useInkStore } from '../store/useInkStore';
 import { retainMissingWorkspaceGroups } from '../store/workspaceModel';
+import { getSyncStoreAdapter, parseSelectionColors, type RemoteWorkspaceBatch } from './syncStoreAdapter';
 import type { CanvasTargetId, Folder, InkDocument, InkSelection, SpatialLink, Stroke, ToolSet } from '../types/ink';
 import { stripLegacyTranscriptionStrokeIds } from '../engine/transcriptionFingerprint';
 import { multiWindowSync } from './multiWindowSync';
@@ -50,7 +49,7 @@ export type WorkspaceSnapshot = SyncSnapshot<WorkspaceSnapshotState>;
 const inkCollections = ['strokes', 'notes', 'clips', 'images', 'docRefs', 'pageFrames'] as const;
 const workspaceCollections = [...inkCollections, 'spatialLinks'] as const;
 type WorkspaceCollection = typeof workspaceCollections[number];
-type WorkspacePaintBatch = Parameters<ReturnType<typeof useInkStore.getState>['applyRemoteWorkspaceBatch']>[1];
+type WorkspacePaintBatch = RemoteWorkspaceBatch;
 
 function isWorkspaceCollection(collection: SyncCollection): collection is WorkspaceCollection {
   return workspaceCollections.some((name) => name === collection);
@@ -688,12 +687,15 @@ export async function downloadDocumentBlob(config: SyncConfig, hash: string, onP
         if (rootId && root?.syncState === 'cloud-only') {
           await recordOnDemandCacheAccess(rootId, hash, blob.size,
             document?.kind === 'pdf' ? 'pdf' : blob.type.startsWith('video/') ? 'video' : 'blob');
-          const settings = useInkStore.getState().workspaceSettings;
+          const adapter = getSyncStoreAdapter();
+          const settings = adapter.getWorkspaceSettings();
           void evictOnDemandCacheLru({ maxBytes: settings.onDemandCacheMaxBytes, ttlDays: settings.onDemandCacheTtlDays,
-            activeWorkspaceId: useInkStore.getState().activeTabId ?? rootId }).catch(() => undefined);
+            activeWorkspaceId: adapter.getActiveTabId() ?? rootId }).catch(() => undefined);
         }
         if (workspaceDiagnosticsEnabled) {
-          const { documents, activeTabId } = useInkStore.getState();
+          const adapter = getSyncStoreAdapter();
+          const documents = adapter.getDocuments();
+          const activeTabId = adapter.getActiveTabId();
           const source = documents.find((doc) => documentId ? doc.id === documentId : doc.sourceSha256 === hash);
           emitWorkspaceDiagnostic(source?.parentWorkspaceId ?? source?.id ?? activeTabId, 'source');
         }
@@ -789,7 +791,7 @@ async function stillPushable(operations: SyncOperation[], scope: string): Promis
   const parentIds = [...new Set([...current.values()].flatMap((doc) => doc.parentWorkspaceId ? [doc.parentWorkspaceId] : []))];
   const parents = await inkDb.documents.bulkGet(parentIds);
   const trashed = trashedDocumentIds([...parents.filter((doc) => doc !== undefined), ...current.values()]);
-  for (const id of trashedDocumentIds(useInkStore.getState().documents)) trashed.add(id);
+  for (const id of trashedDocumentIds(getSyncStoreAdapter().getDocuments())) trashed.add(id);
   const allowed = new Set<string>();
   const metadata: SyncOperation[] = [];
   for (const op of queued) {
@@ -1008,9 +1010,10 @@ async function pushLocalChanges(config: SyncConfig, client: Client, scope: strin
       await inkDb.syncOps.bulkDelete(batch.flatMap(({ ids }) => ids));
       await writeState(scope, state);
     });
-    const workspaceId = share?.workspaceId ?? useInkStore.getState().activeTabId;
+    const adapter = getSyncStoreAdapter();
+    const workspaceId = share?.workspaceId ?? adapter.getActiveTabId();
     if (workspaceDiagnosticsEnabled && workspaceId) {
-      const documents = useInkStore.getState().documents;
+      const documents = adapter.getDocuments();
       const ids = workspaceContentScope(workspaceId, documents).docIds;
       const confirmed = operations.filter((operation) => ids.has(operation.documentId)).length;
       if (confirmed) emitWorkspaceDiagnostic(workspaceId, 'push', confirmed);
@@ -1042,7 +1045,8 @@ async function pushLocalChanges(config: SyncConfig, client: Client, scope: strin
 export async function pushPendingOpsForShare(config: SyncConfig, workspaceId: string, signal: AbortSignal): Promise<void> {
   const generation = accountSessionGeneration();
   signal.throwIfAborted();
-  await Promise.all([useInkStore.getState().flushPersistence(), flushLibrary()]);
+  const adapter = getSyncStoreAdapter();
+  await Promise.all([adapter.flushPersistence(), adapter.flushLibrary()]);
   const scope = await scopeFor(config);
   signal.throwIfAborted();
   await beginAccountScope(config, scope, generation);
@@ -1232,11 +1236,12 @@ type TrackRemoteChange = (operation: SyncOperation, previous?: RemoteRow) => voi
 type RemoteTable = typeof workspaceCollections[number] | 'documents' | 'folders' | 'toolPresets';
 
 async function persistSelectionColors(selectionColors: string[]): Promise<void> {
-  const previous = useInkStore.getState().selectionColors;
+  const adapter = getSyncStoreAdapter();
+  const previous = adapter.getSelectionColors();
   const settings = (await inkDb.kv.get('settings'))?.value;
   await inkDb.kv.put({ key: 'settings', value: { ...(isRecord(settings) ? settings : {}), selectionColors } });
   const publish = () => {
-    if (useInkStore.getState().selectionColors === previous) useInkStore.setState({ selectionColors });
+    if (adapter.getSelectionColors() === previous) adapter.setSelectionColors(selectionColors);
   };
   const transaction = Dexie.currentTransaction;
   if (transaction) transaction.on('complete', publish);
@@ -1298,7 +1303,7 @@ export async function applyRemoteOperations(
     if (operation.collection === 'preferences') {
       const { entityId, value } = operation;
       if (entityId !== 'selectionColors' || operation.documentId !== entityId) continue;
-      const colors = operation.action === 'delete' ? [...useInkStore.getInitialState().selectionColors]
+      const colors = operation.action === 'delete' ? [...getSyncStoreAdapter().getInitialSelectionColors()]
         : isRecord(value) && value.id === entityId ? parseSelectionColors(value.selectionColors) : undefined;
       if (!colors) continue;
       selectionColors = colors;
@@ -1493,9 +1498,9 @@ function workspaceChangeTracker(workspaceId: string) {
 }
 
 async function rehydrateOpenWorkspace(workspaceId: string): Promise<void> {
-  const store = useInkStore.getState();
-  if (store.hydratedWorkspaceIds.includes(workspaceId) || store.hydratingWorkspaceIds.includes(workspaceId)) {
-    await store.hydrateWorkspace(workspaceId, { force: true });
+  const adapter = getSyncStoreAdapter();
+  if (adapter.getHydratedWorkspaceIds().includes(workspaceId) || adapter.getHydratingWorkspaceIds().includes(workspaceId)) {
+    await adapter.hydrateWorkspace(workspaceId, { force: true });
   }
 }
 
@@ -1506,7 +1511,7 @@ async function streamWorkspaceBootstrap(
 ): Promise<boolean | undefined> {
   const db = inkDb;
   const { cold, pending, versions } = local;
-  const store = useInkStore.getState();
+  const store = getSyncStoreAdapter();
   store.beginRemoteWorkspaceBatches(workspaceId);
   const changes = workspaceChangeTracker(workspaceId);
   const eligible = async () => {
@@ -1689,7 +1694,7 @@ export async function ensureWorkspaceSynced(
     const accountScope = config.accountId?.trim() ? scope : undefined;
     assertAccountBinding(accountScope);
     const client = createSyncClient(config);
-    await useInkStore.getState().flushPersistence();
+    await getSyncStoreAdapter().flushPersistence();
     const db = inkDb;
     const local = await workspaceStreamLocalState(scope, workspaceId);
     if (db !== inkDb) return false;
@@ -1706,7 +1711,7 @@ export async function ensureWorkspaceSynced(
       }
     }
     if (!local.cold) await preview.begin(new Set(local.documentIds), controller.signal);
-    await useInkStore.getState().flushPersistence();
+    await getSyncStoreAdapter().flushPersistence();
     const changes = workspaceChangeTracker(workspaceId);
     const applyBundle = (bundle: WorkspaceSyncResponse) => inkDb.transaction('rw', [...dataTables, ...syncTables], async () => {
       controller.signal.throwIfAborted();
@@ -2037,9 +2042,9 @@ export async function syncWorkspace(
     await claimCloudRecords(accountId);
     await recordLocalSyncStart();
     onProgress?.({ stage: 'flush' });
-    const { pruneAllWorkspaceSnapshots, syncWorkspaceDiskSnapshots } = await import('../store/timeMachine');
+    const adapter = getSyncStoreAdapter();
     if (!hasForeignAccountCache()) await compactPendingSyncOps();
-    await pruneAllWorkspaceSnapshots();
+    await adapter.pruneAllWorkspaceSnapshots();
     const client = createSyncClient(config);
     const accountScope = config.accountId?.trim() ? scope : undefined;
     const legacyScope = accountScope && config.authToken?.trim() ? await scopeFor({ ...config, accountId: undefined }) : undefined;
@@ -2088,9 +2093,9 @@ export async function syncWorkspace(
       const visible = documents.filter((doc) => !doc.parentWorkspaceId && belongsToSyncAccount(doc, accountId));
       for (const { id } of visible) {
         signal.throwIfAborted();
-        await syncWorkspaceDiskSnapshots(config, id);
+        await adapter.syncWorkspaceDiskSnapshots(config, id);
       }
-    } else await syncWorkspaceDiskSnapshots(config);
+    } else await adapter.syncWorkspaceDiskSnapshots(config);
     await options.finishOpenWorkspace?.();
     signal?.throwIfAborted();
     await recordLocalSyncOutcome(scope, { ok: true });

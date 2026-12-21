@@ -2,7 +2,10 @@ import { inkDb } from '../db/inkDb';
 import type { BBox, Stroke, StrokePoint } from '../types/ink';
 import { answerGlyphs } from './handwrittenGlyphs';
 import { hasStackedMath, segmentExpressionStrokes } from './handwrittenMath';
+import type { PersonalGlyphBankData, PersonalGlyphPoint, PersonalGlyphSample } from './personalGlyphTypes';
 import { computePointsBBox } from './spatialIndex';
+
+export type { PersonalGlyphBankData, PersonalGlyphPoint, PersonalGlyphSample };
 
 export const PERSONAL_GLYPH_CHARS = [...'0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ+-().'] as readonly string[];
 export const PERSONAL_GLYPH_BANK_KEY = 'personal-glyph-bank-v1';
@@ -12,23 +15,6 @@ const glyphChars = new Set(PERSONAL_GLYPH_CHARS);
 const alignmentChars = new Set([...glyphChars, '*', '/']);
 const maxPointsPerPath = 36;
 const maxAdvanceWidth = 3.2;
-
-export interface PersonalGlyphPoint {
-  x: number;
-  y: number;
-  p: number;
-}
-
-export interface PersonalGlyphSample {
-  id: string;
-  paths: PersonalGlyphPoint[][];
-  advanceWidth: number;
-  slantDeg: number;
-  createdAt: number;
-  source: 'auto' | 'manual';
-}
-
-export type PersonalGlyphBankData = Record<string, PersonalGlyphSample[]>;
 
 interface GlyphCapture {
   char: string;

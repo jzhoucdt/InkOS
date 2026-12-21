@@ -3,7 +3,8 @@ import { useCanvasInteraction, type ActiveCanvasSelection, type SelectionBrushDr
 import { beginSelectionWheelEdit, endSelectionWheelEdit, flushSelectionWheelEdit, ROUTED_WHEEL_EVENT, type WheelInput } from '../canvas/wheelRouter';
 import { useInkStore } from '../store/useInkStore';
 import type { BrushKind, BrushPreset, EngineeringSubMode, ShapeToolConfig, Stroke } from '../types/ink';
-import type { PenKind } from './penBoxShared';
+
+export type PenKind = Exclude<BrushKind, 'eraser'>;
 
 /** Panels owned by a pen box (the radial color wheel is tracked separately so it can stack on a panel). */
 export type PenBoxPopover = 'detail' | 'size' | 'opacity' | 'smoothing' | 'utility';

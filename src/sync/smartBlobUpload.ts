@@ -3,6 +3,7 @@ import { inkDb } from '../db/inkDb';
 import { formatTransferBytes, useTransferStore, type TransferErrorCode } from '../store/transferStore';
 import { getAbortReason } from './requestTimeout';
 import { createSyncClient, isCloudQuotaError, isMissingSyncEndpoint, SyncHttpError, type BlobUploadSession, type SyncConfig } from './syncClient';
+import { getSyncStoreAdapter } from './syncStoreAdapter';
 import { isBlobUploadBlocked, type BlobUploadOwner } from './workspaceBlobReferences';
 import { CHUNKED_UPLOAD_THRESHOLD, MAX_CLOUD_BLOB_BYTES, UPLOAD_CHUNK_SIZE } from './transferConstants';
 
@@ -171,8 +172,7 @@ async function upload(config: SyncConfig, options: SmartUploadOptions, requested
     direction: 'upload', channel: shouldChunk ? 'edge' : 'direct', loadedBytes: 0, totalBytes: blob.size });
   const reportTerminal = ({ code, message }: TerminalUploadFailure) => {
     const makeLocalOnly = workspaceId || documentId ? async () => {
-      const { keepWorkspaceBlobLocal } = await import('../store/library');
-      await keepWorkspaceBlobLocal(owner);
+      await getSyncStoreAdapter().keepWorkspaceBlobLocal(owner);
       if (key) await inkDb.kv.delete(key);
       transfers.removeTransfer(id);
     } : undefined;

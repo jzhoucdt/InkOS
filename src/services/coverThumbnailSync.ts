@@ -1,11 +1,26 @@
 import { accountCacheBlocked, accountSessionGeneration } from '../db/accountSessionGuard';
 import { inkDb, type InkOSDB, type SourceBlob } from '../db/inkDb';
-import { useInkStore } from '../store/useInkStore';
 import { withRequestTimeout } from '../sync/requestTimeout';
 import { createSyncClient } from '../sync/syncClient';
 import { isCoverBlobHash } from '../sync/workspaceBlobReferences';
 import type { InkDocument, WorkspaceSettings } from '../types/ink';
 import { sha256Bytes } from '../utils/folderDropImport';
+
+export interface CoverThumbnailSyncDeps {
+  getWorkspaceSettings: () => WorkspaceSettings | undefined;
+  subscribeWorkspaceSettings: (listener: () => void) => () => void;
+  updateDocumentCover: (id: string, hash: string, coverDataUrl: string) => void;
+}
+
+const coverThumbnailDeps: CoverThumbnailSyncDeps = {
+  getWorkspaceSettings: () => undefined,
+  subscribeWorkspaceSettings: () => () => undefined,
+  updateDocumentCover: () => undefined,
+};
+
+export function registerCoverThumbnailSyncDeps(deps: Partial<CoverThumbnailSyncDeps>): void {
+  Object.assign(coverThumbnailDeps, deps);
+}
 
 const MAX_EDGE = 480;
 const MAX_BYTES = 512 * 1024;
@@ -90,9 +105,16 @@ const waiting: (() => void)[] = [];
 let activeDownloads = 0;
 const downloads = new WeakMap<InkOSDB, Map<string, Promise<string | undefined>>>();
 
-export function fetchCoverThumbnail(hash: string): Promise<string | undefined> {
-  const store = useInkStore;
-  const currentConnection = () => coverSyncConnection(store.getState().workspaceSettings);
+export function fetchCoverThumbnail(
+  hash: string,
+  deps: Partial<Pick<CoverThumbnailSyncDeps, 'getWorkspaceSettings' | 'subscribeWorkspaceSettings'>> = {},
+): Promise<string | undefined> {
+  const getSettings = deps.getWorkspaceSettings ?? coverThumbnailDeps.getWorkspaceSettings;
+  const subscribe = deps.subscribeWorkspaceSettings ?? coverThumbnailDeps.subscribeWorkspaceSettings;
+  const currentConnection = () => {
+    const settings = getSettings();
+    return settings ? coverSyncConnection(settings) : undefined;
+  };
   const config = currentConnection();
   if (!config || !isCoverBlobHash(hash)) return Promise.resolve(undefined);
   const db = inkDb;
@@ -110,7 +132,7 @@ export function fetchCoverThumbnail(hash: string): Promise<string | undefined> {
     if (activeDownloads < MAX_DOWNLOADS) activeDownloads++;
     else await new Promise<void>((resolve) => waiting.push(resolve));
     const controller = new AbortController();
-    const unsubscribe = store.subscribe(() => { if (!connected()) controller.abort(); });
+    const unsubscribe = subscribe(() => { if (!connected()) controller.abort(); });
     try {
       if (!connected()) return;
       const cached = await readLocalCoverThumbnail(hash, db);
@@ -141,7 +163,12 @@ export function fetchCoverThumbnail(hash: string): Promise<string | undefined> {
   return pending;
 }
 
-export async function cacheCoverDataUrl(id: string, hash: string, coverDataUrl: string): Promise<void> {
+export async function cacheCoverDataUrl(
+  id: string,
+  hash: string,
+  coverDataUrl: string,
+  deps: Partial<Pick<CoverThumbnailSyncDeps, 'updateDocumentCover'>> = {},
+): Promise<void> {
   if (accountCacheBlocked()) return;
   const db = inkDb;
   const generation = accountSessionGeneration();
@@ -151,5 +178,5 @@ export async function cacheCoverDataUrl(id: string, hash: string, coverDataUrl: 
     if (doc && matches(doc)) await db.documents.update(id, { coverDataUrl });
   });
   if (inkDb !== db || generation !== accountSessionGeneration() || accountCacheBlocked()) return;
-  useInkStore.setState(({ documents }) => ({ documents: documents.map((doc) => matches(doc) ? { ...doc, coverDataUrl } : doc) }));
+  (deps.updateDocumentCover ?? coverThumbnailDeps.updateDocumentCover)(id, hash, coverDataUrl);
 }
