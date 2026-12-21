@@ -43,37 +43,62 @@ export type InkRasterResponse = { id: number } & (
   | { kind: 'missing'; strokeIds: string[] }
   | { kind: 'error' });
 
-const pointFields = ['x', 'y', 'pressure', 'tiltX', 'tiltY', 'timestamp'] as const;
-const pointStride = pointFields.length;
+const pointStride = 6;
 export const maxCachedRasterStrokes = 4096;
 
-export function trimRasterCache<Value>(cache: Map<string, Value>, protectedIds: ReadonlySet<string> = new Set()): void {
-  if (cache.size <= maxCachedRasterStrokes) return;
+export function trimRasterCache<Value>(
+  cache: Map<string, Value>,
+  protectedIds: ReadonlySet<string> = new Set(),
+  maxEntries = maxCachedRasterStrokes,
+): void {
+  const limit = Math.max(maxEntries, protectedIds.size);
+  if (cache.size <= limit) return;
   for (const id of cache.keys()) {
     if (protectedIds.has(id)) continue;
     cache.delete(id);
-    if (cache.size <= maxCachedRasterStrokes) break;
+    if (cache.size <= limit) break;
   }
 }
 
+function isExtendedPoint(point: Stroke['points'][number]): boolean {
+  if (typeof point.x !== 'number' || typeof point.y !== 'number' || typeof point.pressure !== 'number' ||
+    typeof point.tiltX !== 'number' || typeof point.tiltY !== 'number' || typeof point.timestamp !== 'number') {
+    return true;
+  }
+  let count = 0;
+  for (const key in point) {
+    if (key !== 'x' && key !== 'y' && key !== 'pressure' && key !== 'tiltX' && key !== 'tiltY' && key !== 'timestamp') {
+      return true;
+    }
+    count++;
+  }
+  return count !== pointStride;
+}
+
 export function packRasterStrokes(changes: readonly Stroke[]): StrokeDelta {
-  const buffer = new Float64Array(changes.reduce((total, stroke) => total + stroke.points.length, 0) * pointStride);
+  let totalPoints = 0;
+  for (let i = 0; i < changes.length; i++) totalPoints += changes[i].points.length;
+  const buffer = new Float64Array(totalPoints * pointStride);
   let extended: StrokeDelta['extended'];
   let offset = 0;
-  const strokes = changes.map(({ points, ...stroke }) => {
-    for (const point of points) {
-      if (Object.keys(point).length !== pointStride || pointFields.some((key) => typeof point[key] !== 'number')) {
+  const strokes = new Array<Omit<Stroke, 'points'> & { pointCount: number }>(changes.length);
+  for (let i = 0; i < changes.length; i++) {
+    const { points, ...stroke } = changes[i];
+    for (let j = 0; j < points.length; j++) {
+      const point = points[j];
+      if (isExtendedPoint(point)) {
         (extended ??= new Map()).set(offset, point);
       }
-      buffer[offset++] = point.x;
-      buffer[offset++] = point.y;
-      buffer[offset++] = point.pressure;
-      buffer[offset++] = point.tiltX;
-      buffer[offset++] = point.tiltY;
-      buffer[offset++] = point.timestamp;
+      buffer[offset] = point.x;
+      buffer[offset + 1] = point.y;
+      buffer[offset + 2] = point.pressure;
+      buffer[offset + 3] = point.tiltX;
+      buffer[offset + 4] = point.tiltY;
+      buffer[offset + 5] = point.timestamp;
+      offset += pointStride;
     }
-    return { ...stroke, pointCount: points.length };
-  });
+    strokes[i] = { ...stroke, pointCount: points.length };
+  }
   return { strokes, points: buffer, extended };
 }
 
@@ -142,11 +167,39 @@ export class InkRasterCache {
   }
 }
 
+let scratchCtor: typeof OffscreenCanvas | undefined;
+let scratchCanvas: OffscreenCanvas | undefined;
+let scratchCtx: OffscreenCanvasRenderingContext2D | null = null;
+let scratchWidth = 0;
+let scratchHeight = 0;
+
+function acquireScratchCanvas(width: number, height: number): { canvas: OffscreenCanvas; ctx: OffscreenCanvasRenderingContext2D } {
+  if (!scratchCanvas || !scratchCtx || scratchCtor !== OffscreenCanvas) {
+    scratchCtor = OffscreenCanvas;
+    scratchCanvas = new OffscreenCanvas(width, height);
+    scratchCtx = scratchCanvas.getContext('2d');
+    if (!scratchCtx) {
+      scratchCanvas = undefined;
+      scratchWidth = 0;
+      scratchHeight = 0;
+      throw new Error('OffscreenCanvas 2D context unavailable');
+    }
+    scratchWidth = width;
+    scratchHeight = height;
+  } else if (scratchWidth !== width || scratchHeight !== height) {
+    scratchCanvas.width = width;
+    scratchCanvas.height = height;
+    scratchWidth = width;
+    scratchHeight = height;
+  }
+  return { canvas: scratchCanvas, ctx: scratchCtx };
+}
+
 export function rasterizeInkTile(request: InkRasterRequest, cachePaths = false): ImageBitmap {
   const { width, height, scale, translateX, translateY, darkPaper, strokes } = request;
-  const canvas = new OffscreenCanvas(width, height);
-  const ctx = canvas.getContext('2d');
-  if (!ctx) throw new Error('OffscreenCanvas 2D context unavailable');
+  const { canvas, ctx } = acquireScratchCanvas(width, height);
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.clearRect?.(0, 0, width, height);
   ctx.setTransform(scale, 0, 0, scale, translateX, translateY);
   for (const { stroke, geometry, opacity = 1 } of strokes) {
     if (opacity > 0) drawStroke(ctx, stroke, darkPaper, cachePaths, geometry, opacity);
