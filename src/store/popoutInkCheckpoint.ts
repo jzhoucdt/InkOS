@@ -6,6 +6,7 @@ import { putCoalescedSyncOps } from '../sync/pendingSyncOps';
 import { decodeStrokeFromWire } from '../sync/strokeCompactCodec';
 import { mergeStrokeMetadata } from '../sync/strokeMetadataPatch';
 import type { CanvasImage, CanvasPageFrame, CanvasTargetId, DocRefCard, MarkdownNote, PdfClipCard, SpatialLink, Stroke, ToolSet } from '../types/ink';
+import { safeLocalStorage } from '../utils/safeStorage';
 
 export interface PopoutInkCheckpoint {
   winId: string;
@@ -46,11 +47,7 @@ export function markPopoutBatchCommitted(checkpoint: PopoutInkCheckpoint): Promi
 }
 
 export function writePopoutInkCheckpoint(checkpoint: PopoutInkCheckpoint, batches: CheckpointBatch[]): void {
-  try {
-    localStorage.setItem(storageKey(checkpoint.winId), JSON.stringify({ writerId: checkpoint.writerId, batches }));
-  } catch {
-    // Closing still starts the normal IndexedDB flush when storage is full or unavailable.
-  }
+  safeLocalStorage.setItem(storageKey(checkpoint.winId), JSON.stringify({ writerId: checkpoint.writerId, batches }));
 }
 
 export async function readPopoutInkCheckpoint(winId: string): Promise<{
@@ -60,8 +57,7 @@ export async function readPopoutInkCheckpoint(winId: string): Promise<{
   const targets = new Map<CanvasTargetId, string>();
   const workspaceIds = new Set<string>();
   const key = storageKey(winId);
-  let serialized: string | null;
-  try { serialized = localStorage.getItem(key); } catch { return { targets, workspaceIds }; }
+  const serialized = safeLocalStorage.getItem(key);
   if (!serialized) {
     await inkDb.kv.delete(key);
     return { targets, workspaceIds };
@@ -97,6 +93,6 @@ export async function readPopoutInkCheckpoint(winId: string): Promise<{
       if (!committed) await markPopoutBatchCommitted(checkpoint);
     }
   });
-  if (localStorage.getItem(key) === serialized) localStorage.removeItem(key);
+  if (safeLocalStorage.getItem(key) === serialized) safeLocalStorage.removeItem(key);
   return { targets, workspaceIds };
 }

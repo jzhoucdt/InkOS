@@ -3,6 +3,7 @@ import type { CanvasImage, CanvasPageFrame, DocRefCard, Folder, InkDocument, Mar
 import type { SyncOperation, SyncVersion } from '../sync/syncClient';
 import type { IndexedFtsEntry } from './ftsIndex';
 import { registerSyncOpsDirtyTracking } from './syncOpsDirty';
+import { classifyIndexedDbError, type IndexedDbFailure } from './idbRecovery';
 
 export interface InkDbValue {
   key: string;
@@ -108,6 +109,33 @@ export class InkOSDB extends Dexie {
 
 export const personalInkDb = new InkOSDB();
 export let inkDb = personalInkDb;
+
+export type OpenInkDbResult =
+  | { ok: true; db: InkOSDB }
+  | { ok: false; failure: IndexedDbFailure };
+
+/**
+ * Opens an InkOSDB instance with guarded error classification for VersionError,
+ * QuotaExceededError, InvalidStateError / SecurityError, and blocked databases.
+ * Never auto-deletes the database on failure.
+ */
+export async function openInkDb(
+  db: InkOSDB = inkDb,
+  options?: { onBlocked?: () => void },
+): Promise<OpenInkDbResult> {
+  const onBlocked = options?.onBlocked;
+  if (onBlocked) db.on('blocked', onBlocked);
+  try {
+    if (!db.isOpen()) {
+      await db.open();
+    }
+    return { ok: true, db };
+  } catch (error) {
+    return { ok: false, failure: classifyIndexedDbError(error) };
+  } finally {
+    if (onBlocked) db.on('blocked').unsubscribe(onBlocked);
+  }
+}
 
 export function openGuestInkDb() {
   const db = new InkOSDB(`InkOSGuest-${crypto.randomUUID()}`);

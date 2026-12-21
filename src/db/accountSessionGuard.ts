@@ -6,6 +6,7 @@ import { cancelBlobUploadsForDocuments } from '../sync/smartBlobUpload';
 import { allDocumentBlobHashes } from '../sync/workspaceBlobReferences';
 import { useInkStore } from '../store/useInkStore';
 import { useTransferStore } from '../store/transferStore';
+import { safeSessionStorage } from '../utils/safeStorage';
 import type { WorkspaceSettings } from '../types/ink';
 
 export type CacheDisposition = 'wipe' | 'keep-locked' | 'keep-local' | 'wipe-device';
@@ -258,6 +259,7 @@ async function clearBrowserAccountCache(ids: Set<string>, hashes: Set<string>, a
     }
     globalThis.sessionStorage?.removeItem('inkos.oidc.pkce');
   } catch { /* Storage is optional in some runtimes. */ }
+  safeSessionStorage.removeItem('inkos.oidc.pkce');
   const cacheStorage = globalThis.caches;
   if (!cacheStorage) return;
   for (const name of await cacheStorage.keys()) {

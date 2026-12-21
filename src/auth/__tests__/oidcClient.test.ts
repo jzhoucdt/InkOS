@@ -117,4 +117,35 @@ describe('OIDC', () => {
     expect(save).toHaveBeenCalledWith({ syncEnabled: true, serverUrl: base, authToken: 'session', accountId: 'account', syncMode: 'cloud' });
     expect(window.location.href).toBe(window.location.origin + '/');
   });
+
+  it('preserves PKCE state in memory when sessionStorage throws SecurityError and surfaces a clear error if redirect loses memory state', async () => {
+    const originalDescriptor = Object.getOwnPropertyDescriptor(window, 'sessionStorage');
+    Object.defineProperty(window, 'sessionStorage', {
+      configurable: true,
+      get() {
+        throw new DOMException('Session storage blocked', 'SecurityError');
+      },
+    });
+    try {
+      const redirectUri = resolveOidcRedirectUri('web');
+      request.mockResolvedValueOnce(Response.json(authorization));
+      await expect(startOidcAuthorize(base, redirectUri)).resolves.toEqual(authorization);
+
+      // Same-tab memory fallback preserves PKCE state and succeeds.
+      const callback = new URL(redirectUri + '?code=code-1&state=' + authorization.state);
+      const consumed = consumeOidcRedirect(callback, 'web');
+      expect(consumed.serverUrl).toBe(base);
+      expect(consumed.payload).toEqual({
+        code: 'code-1',
+        codeVerifier: authorization.codeVerifier,
+        redirectUri,
+        state: authorization.state,
+      });
+
+      // Full-page redirect in a storage-blocked WebView loses memory state and surfaces a clear error.
+      expect(() => consumeOidcRedirect(callback, 'web')).toThrow(/Session Storage|Session storage is blocked/);
+    } finally {
+      if (originalDescriptor) Object.defineProperty(window, 'sessionStorage', originalDescriptor);
+    }
+  });
 });

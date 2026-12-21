@@ -1,4 +1,5 @@
 import { normalizeSyncUrl, SyncHttpError, type AuthSession } from '../sync/syncClient';
+import { safeSessionStorage } from '../utils/safeStorage';
 
 export interface OidcConfig {
   enabled: boolean;
@@ -56,7 +57,7 @@ export async function startOidcAuthorize(serverUrl: string, redirectUri: string,
     throw new Error('服务器未返回有效的统一身份登录信息');
   }
   if (typeof window !== 'undefined') {
-    window.sessionStorage.setItem(pkceKey, JSON.stringify({ state, codeVerifier, serverUrl: normalizeSyncUrl(serverUrl) }));
+    safeSessionStorage.setItem(pkceKey, JSON.stringify({ state, codeVerifier, serverUrl: normalizeSyncUrl(serverUrl) }));
   }
   return result;
 }
@@ -69,14 +70,20 @@ export function completeOidcCallback(serverUrl: string, payload: OidcCallback, s
 export function consumeOidcRedirect(url: URL, platform: 'web' | 'tauri'): { serverUrl: string; payload: OidcCallback } {
   const redirectUri = resolveOidcRedirectUri(platform);
   const state = url.searchParams.get('state');
-  const stored = window.sessionStorage.getItem(pkceKey);
+  const stored = safeSessionStorage.getItem(pkceKey);
   const invalid = new Error('统一身份登录已失效，请重新登录');
-  if (url.href.split(/[?#]/)[0] !== redirectUri || !stored || !state) throw invalid;
+  if (url.href.split(/[?#]/)[0] !== redirectUri || !state) throw invalid;
+  if (!stored) {
+    if (!safeSessionStorage.isNativeAvailable()) {
+      throw new Error('当前浏览器或 WebView 禁用了会话存储（Session Storage），页面跳转后无法保留登录状态。请关闭隐私/无痕模式或更换浏览器后重试统一身份登录（Session storage is blocked, so sign-in state could not be preserved across the redirect.）');
+    }
+    throw invalid;
+  }
   let pending;
   try { pending = JSON.parse(stored); } catch { throw invalid; }
   if (pending?.state !== state || typeof pending.codeVerifier !== 'string' || !pending.codeVerifier ||
       typeof pending.serverUrl !== 'string') throw invalid;
-  window.sessionStorage.removeItem(pkceKey);
+  safeSessionStorage.removeItem(pkceKey);
   if (url.searchParams.has('error')) throw new Error('统一身份登录未完成，请重试');
   const code = url.searchParams.get('code');
   if (!code) throw invalid;

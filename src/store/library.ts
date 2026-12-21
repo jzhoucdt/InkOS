@@ -1,8 +1,9 @@
 import Dexie, { type Transaction } from 'dexie';
-import { inkDb, personalInkDb, type CachedDocument, type CachedFolder } from '../db/inkDb';
+import { inkDb, openInkDb, personalInkDb, type CachedDocument, type CachedFolder } from '../db/inkDb';
 import { accountCacheBlocked, accountSessionGeneration, authenticatedAccountId, filterAccountDocuments, filterAccountFolders, hasForeignAccountCache,
   isAccountRecordVisible, prepareAccountCache } from '../db/accountSessionGuard';
 import { withIdbQuotaRetry } from '../db/idbQuotaGuard';
+import { isEphemeralStorageMode, useIdbRecoveryStore } from '../db/idbRecovery';
 import { scheduleLegacyDiskSweep } from '../db/legacyStrokeCleanup';
 import { readDocumentContent, readWorkspaceContent, readWorkspaceDocuments, readTargetRows, readTargetStrokes, workspaceContentScope } from '../db/workspaceContent';
 import type { InkOSBackup } from '../export/backupFormat';
@@ -58,6 +59,7 @@ export function hasPendingLibraryWrites(): boolean {
 }
 
 function enqueue<T>(work: () => Promise<T>): Promise<T> {
+  if (isEphemeralStorageMode()) return Promise.resolve(undefined as T);
   pendingWrites++;
   const db = inkDb;
   const next = writes.then(() => {
@@ -307,39 +309,116 @@ export function refreshLibraryFromMultiWindow(canApply: () => boolean): Promise<
 
 export function initializeLibrary(): Promise<void> {
   if (store.getState().libraryReady) return Promise.resolve();
+  if (isEphemeralStorageMode()) {
+    store.setState({ hydrated: true, libraryReady: true, persistenceError: null });
+    return Promise.resolve();
+  }
   return initialize ??= (async () => {
     const db = inkDb;
     const generation = accountSessionGeneration();
-    await store.getState().hydrateFromDb();
-    const accountSession = store.getState().workspaceSettings;
-    if (db === personalInkDb) {
-      if (accountCacheBlocked()) return;
-      await prepareAccountCache(accountSession, db);
+    try {
+      const opened = await openInkDb(db);
+      if (!opened.ok) {
+        if (db === inkDb) {
+          useIdbRecoveryStore.getState().recordFailure(opened.failure.rawError);
+          store.setState({ persistenceError: opened.failure.message });
+        }
+        return;
+      }
+      await store.getState().hydrateFromDb();
+      const accountSession = store.getState().workspaceSettings;
+      if (db === personalInkDb) {
+        if (accountCacheBlocked()) return;
+        await prepareAccountCache(accountSession, db);
+      }
+      const [documents, folders, sessionRow, pendingSyncCount] = await Promise.all([
+        loadWorkspaceDocuments(),
+        db.folders.toArray(),
+        db.kv.get(sessionKey),
+        db.syncOps.count(),
+      ]);
+      if (db !== inkDb || generation !== accountSessionGeneration() || (db === personalInkDb &&
+          (accountCacheBlocked() || authenticatedAccountId(accountSession) !== authenticatedAccountId(store.getState().workspaceSettings)))) return;
+      if (pendingSyncCount > MAX_PENDING_SYNC_OPS && !hasForeignAccountCache()) await compactPendingSyncOps();
+      const session = sessionRow?.value as WorkspaceSession | undefined;
+      const available = new Set(documents.filter((doc) => doc.trashedAt === null && isTopLevelWorkspace(doc)).map((doc) => doc.id));
+      const openTabIds = (session?.openTabIds ?? []).filter((id) => available.has(id));
+      const activeTabId = session?.activeTabId === null ? null :
+        openTabIds.find((id) => id === session?.activeTabId) ?? openTabIds.at(-1) ?? null;
+      useIdbRecoveryStore.getState().clearFailure();
+      store.setState({
+        documents, folders: db === personalInkDb ? filterAccountFolders(folders, accountSession) : folders, openTabIds, activeTabId,
+        recentIds: (session?.recentIds ?? []).filter((id) => available.has(id)), libraryReady: true, persistenceError: null,
+      });
+      if (activeTabId) {
+        startWorkspaceHydration(activeTabId);
+        loadTabWheel(activeTabId);
+      }
+      if (useCollabStore.getState().mode !== 'guest') scheduleLegacyDiskSweep(inkDb);
+    } catch (error) {
+      if (db === inkDb) {
+        const failure = useIdbRecoveryStore.getState().recordFailure(error);
+        store.setState({ persistenceError: failure.message });
+      }
     }
-    const [documents, folders, sessionRow, pendingSyncCount] = await Promise.all([
-      loadWorkspaceDocuments(),
-      db.folders.toArray(),
-      db.kv.get(sessionKey),
-      db.syncOps.count(),
-    ]);
-    if (db !== inkDb || generation !== accountSessionGeneration() || (db === personalInkDb &&
-        (accountCacheBlocked() || authenticatedAccountId(accountSession) !== authenticatedAccountId(store.getState().workspaceSettings)))) return;
-    if (pendingSyncCount > MAX_PENDING_SYNC_OPS && !hasForeignAccountCache()) await compactPendingSyncOps();
-    const session = sessionRow?.value as WorkspaceSession | undefined;
-    const available = new Set(documents.filter((doc) => doc.trashedAt === null && isTopLevelWorkspace(doc)).map((doc) => doc.id));
-    const openTabIds = (session?.openTabIds ?? []).filter((id) => available.has(id));
-    const activeTabId = session?.activeTabId === null ? null :
-      openTabIds.find((id) => id === session?.activeTabId) ?? openTabIds.at(-1) ?? null;
-    store.setState({
-      documents, folders: db === personalInkDb ? filterAccountFolders(folders, accountSession) : folders, openTabIds, activeTabId,
-      recentIds: (session?.recentIds ?? []).filter((id) => available.has(id)), libraryReady: true,
-    });
-    if (activeTabId) {
-      startWorkspaceHydration(activeTabId);
-      loadTabWheel(activeTabId);
-    }
-    if (useCollabStore.getState().mode !== 'guest') scheduleLegacyDiskSweep(inkDb);
   })().finally(() => { initialize = undefined; });
+}
+
+export async function retryLibraryInitialization(): Promise<void> {
+  const recovery = useIdbRecoveryStore.getState();
+  recovery.setRetrying(true);
+  recovery.exitEphemeralMode();
+  recovery.clearFailure();
+  store.setState({ hydrated: false, libraryReady: false, persistenceError: null });
+  try {
+    await initializeLibrary();
+  } finally {
+    useIdbRecoveryStore.getState().setRetrying(false);
+  }
+}
+
+export function continueInEphemeralMode(): void {
+  useIdbRecoveryStore.getState().enterEphemeralMode();
+  store.setState({
+    documents: [],
+    folders: [],
+    openTabIds: [],
+    activeTabId: null,
+    recentIds: [],
+    hydrated: true,
+    libraryReady: true,
+    persistenceError: null,
+  });
+}
+
+/**
+ * Deletes the local personal IndexedDB cache and re-initializes the library.
+ * MUST ONLY be called after explicit user confirmation.
+ */
+export async function resetLocalLibraryCache(): Promise<void> {
+  const recovery = useIdbRecoveryStore.getState();
+  recovery.setResetting(true);
+  try {
+    personalInkDb.close();
+    await personalInkDb.delete();
+    recovery.resetState();
+    store.setState({
+      documents: [],
+      folders: [],
+      openTabIds: [],
+      activeTabId: null,
+      recentIds: [],
+      hydrated: false,
+      libraryReady: false,
+      persistenceError: null,
+    });
+    await initializeLibrary();
+  } catch (error) {
+    const failure = useIdbRecoveryStore.getState().recordFailure(error);
+    store.setState({ persistenceError: failure.message });
+  } finally {
+    useIdbRecoveryStore.getState().setResetting(false);
+  }
 }
 
 function startWorkspaceHydration(id: string): void {

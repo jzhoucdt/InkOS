@@ -53,4 +53,25 @@ describe('Web popout ink checkpoint', () => {
     expect(await inkDb.strokes.get(stroke.id)).toBeUndefined();
     expect(await inkDb.syncOps.get(deletion.opId)).toEqual(deletion);
   });
+
+  it('uses the safe in-memory fallback without throwing when localStorage throws SecurityError', async () => {
+    const originalDescriptor = Object.getOwnPropertyDescriptor(window, 'localStorage');
+    Object.defineProperty(window, 'localStorage', {
+      configurable: true,
+      get() {
+        throw new DOMException('Local storage blocked', 'SecurityError');
+      },
+    });
+    try {
+      const op = createSyncOperation('strokes', 'checkpoint-board', stroke.id, stroke);
+      expect(() => writePopoutInkCheckpoint(checkpoint, [{ revision: 1, ops: [op], targetIds: [targetId] }])).not.toThrow();
+      const recovered = await readPopoutInkCheckpoint(checkpoint.winId);
+      expect(recovered.targets.get(targetId)).toBe('checkpoint-board');
+      expect(await inkDb.strokes.get(stroke.id)).toEqual(stroke);
+      // Cleanup after replay also does not throw and removes the in-memory checkpoint.
+      expect((await readPopoutInkCheckpoint(checkpoint.winId)).targets.size).toBe(0);
+    } finally {
+      if (originalDescriptor) Object.defineProperty(window, 'localStorage', originalDescriptor);
+    }
+  });
 });

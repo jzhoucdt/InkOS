@@ -19,6 +19,7 @@ import { PopoutWindowView } from './components/PopoutWindowView';
 import { StudyWorkspaceView } from './components/StudyWorkspaceView';
 import { StylusHud } from './components/StylusHud';
 import { TopBar } from './components/TopBar';
+import { StorageRecoveryScreen } from './components/StorageRecoveryScreen';
 import { VersionUpdateBanner } from './components/VersionUpdateBanner';
 import { bindWorkspaceSidebarShortcut, hasWorkspaceFileDrag } from './components/WorkspaceExplorer';
 import { suiteConfig, useAppTheme } from './config/suiteConfig';
@@ -29,6 +30,7 @@ import { accountSessionGeneration, accountSessionGuardNeedsRestore, finishAccoun
   installAccountSessionGuard, prepareAccountCache, registerAccountDisconnector, restoreAccountSessionGuard, revokeAccountSession,
   signOutAccount, subscribeAccountGuard } from './db/accountSessionGuard';
 import { useIdbQuotaNotice } from './db/idbQuotaGuard';
+import { useIdbRecoveryStore } from './db/idbRecovery';
 import type { FtsEntry } from './db/ftsIndex';
 import { useWorkspaceIndex } from './db/workspaceIndex';
 import { generateSamplePdfBytes } from './engine/samplePdf';
@@ -45,8 +47,8 @@ import { useDesktopUpdater } from './runtime/useDesktopUpdater';
 import { parsePopoutParams } from './runtime/windowManager';
 import { useCollabStore } from './store/collabStore';
 import { findGroup, listAllGroups } from './store/dockLayout';
-import { addBoard, addSource, addResourceToWorkspace, closeDockTab, restoreWorkspacePackage, createStudyWorkspace, flushLibrary, focusOrOpenDockResource, initializeLibrary, openDockTarget, openTab,
-  addNamedCanvasToWorkspace, convertQuickPdf, openWorkspaceResourceInNextPane, refreshLibrary, removeWorkspaceResource, showLibrary,
+import { addBoard, addSource, addResourceToWorkspace, closeDockTab, continueInEphemeralMode, restoreWorkspacePackage, createStudyWorkspace, flushLibrary, focusOrOpenDockResource, initializeLibrary, openDockTarget, openTab,
+  addNamedCanvasToWorkspace, convertQuickPdf, openWorkspaceResourceInNextPane, refreshLibrary, removeWorkspaceResource, resetLocalLibraryCache, retryLibraryInitialization, showLibrary,
   updateDocument, updateReadingState } from './store/library';
 import { hasActiveUploads, useTransferStore } from './store/transferStore';
 import { resolveBoardPaper, resolveScratchpadPaper, selectActiveLayers, subscribeMultiWindowPersistence, useInkStore } from './store/useInkStore';
@@ -239,6 +241,10 @@ function AppWorkspace({ onImport, prepareSource, pptxToast, onDismissPptxToast, 
 }) {
   const doc = useInkStore((state) => state.documents.find(({ id }) => id === state.activeTabId) ?? null);
   const libraryReady = useInkStore((state) => state.libraryReady);
+  const idbFailure = useIdbRecoveryStore((state) => state.failure);
+  const idbRetrying = useIdbRecoveryStore((state) => state.retrying);
+  const idbResetting = useIdbRecoveryStore((state) => state.resetting);
+  const ephemeralMode = useIdbRecoveryStore((state) => state.ephemeralMode);
   const [mobileReader, showDesktop] = useMobileReader();
   const [databaseUpgradeBlocked, setDatabaseUpgradeBlocked] = useState(false);
   const documents = useInkStore((state) => state.documents);
@@ -347,7 +353,7 @@ function AppWorkspace({ onImport, prepareSource, pptxToast, onDismissPptxToast, 
   const activeReader = focusedContext?.readerDoc ?? undefined;
   const historyTarget = focusedContext?.targetId ?? boardTarget;
   const workspaceHydrated = useInkStore((state) => Boolean(docId && state.hydratedWorkspaceIds.includes(docId)));
-  useWorkspaceIndex(libraryReady);
+  useWorkspaceIndex(libraryReady && !ephemeralMode);
 
   useEffect(() => {
     if (!libraryReady) return;
@@ -1254,7 +1260,15 @@ function AppWorkspace({ onImport, prepareSource, pptxToast, onDismissPptxToast, 
       if (event.target instanceof Element && event.target.closest('[data-spatial-link-badge], [data-dock-tab-id], [data-wheel-slot], [data-folder-context-trigger]')) return;
       suppressBrowserClick(event);
     }} onAuxClickCapture={suppressBrowserClick}>
-      {!libraryReady && <div className="ink-launch-overlay">
+      {!libraryReady && idbFailure && <StorageRecoveryScreen
+        failure={idbFailure}
+        retrying={idbRetrying}
+        resetting={idbResetting}
+        onRetry={retryLibraryInitialization}
+        onContinueEphemeral={continueInEphemeralMode}
+        onResetLocalCache={resetLocalLibraryCache}
+      />}
+      {!libraryReady && !idbFailure && <div className="ink-launch-overlay">
         <LiquidSurface tier="lens" bucket="lg-refract-orb" className="ink-launch-crest">
           <InkMark size={38} />
         </LiquidSurface>
@@ -1267,6 +1281,17 @@ function AppWorkspace({ onImport, prepareSource, pptxToast, onDismissPptxToast, 
           </div>
         </LiquidSurface>
         <span className="ink-launch-progress-track" aria-hidden="true"><span className="ink-launch-progress-fill" /></span>
+      </div>}
+      {ephemeralMode && <div role="status" style={{
+        display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px',
+        padding: '8px 16px', backgroundColor: '#fef3c7', color: '#92400e',
+        borderBottom: '1px solid #fde68a', fontSize: '13px',
+      }}>
+        <span>临时模式：本地存储不可用，当前更改不会保存到此设备（Temporary mode: local storage unavailable, changes will not be saved locally）.</span>
+        <button type="button" onClick={() => { void retryLibraryInitialization(); }} style={{
+          padding: '4px 10px', borderRadius: '6px', border: '1px solid #92400e',
+          backgroundColor: '#ffffff', color: '#92400e', fontSize: '12px', fontWeight: 600, cursor: 'pointer',
+        }}>重试本地存储 / Retry</button>
       </div>}
       {libraryReady && !doc && <LibraryView filter={filter} onFilter={navigateLibrary} onOpen={open}
         isInitialCloudHydrating={isInitialCloudHydrating}
