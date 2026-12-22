@@ -6,8 +6,9 @@ import { defaultDaySuiteApp, suiteAppDestination, suiteConfig } from '../config/
 import { useI18n } from '../i18n';
 import { isTauriRuntime } from '../runtime/windowManager';
 import { useInkStore } from '../store/useInkStore';
-import { fetchLifeosIdConfig, isAccountAvatar, lifeosIdPageUrl, useActiveSuiteProfile } from '../sync/ssoClient';
+import { fetchLifeosIdConfig, isAccountAvatar, isInternalAccountId, lifeosIdPageUrl, refreshActiveSuiteProfile, useActiveSuiteProfile } from '../sync/ssoClient';
 import { useSyncDisplay } from '../sync/syncDisplay';
+import { BrandMark } from './BrandMark';
 import { requestAccountLogout } from './LogoutConfirmModals';
 import { Popover } from './Popover';
 import { resolveLibraryWelcomeState } from './libraryWelcomeState';
@@ -125,19 +126,28 @@ export function AppSwitcher({ align = 'start', onSettings }: { align?: 'start' |
   return <div className="fv-suite-switcher">
     <button ref={button} type="button" className="fv-suite-trigger" aria-label={t('suite.switcherAria')} aria-haspopup="menu"
       aria-controls={open ? id : undefined} aria-expanded={open} onClick={() => { setLaunchFailed(false); setOpen(!open); }}>
-      <img src="/icons/folven-canvas-ceramic.svg" width={26} height={26} alt="" />
+      <BrandMark variant="canvas" size={26} />
       <span>{t('app.shortName')}</span><ChevronDown size={12} strokeWidth={1.5} aria-hidden="true" />
     </button>
     {open && createPortal(<div ref={menu} id={id} role="menu" aria-label={t('suite.menuAria')} className="fv-suite-menu" style={position}>
       <div className="fv-suite-eyebrow">{t('suite.eyebrow')}</div>
       <div className={`fv-suite-apps${apps.length >= 4 ? ' is-grid' : ''}`}>
         <button type="button" role="menuitem" aria-current="page" className="fv-suite-item is-active" onClick={() => close(true)}>
-          <span className="fv-suite-app-icon"><img src="/icons/folven-canvas-ceramic.svg" width={34} height={34} alt="" /></span>
+          <span className="fv-suite-app-icon"><BrandMark variant="canvas" size={32} /></span>
           <span className="fv-suite-copy"><span className="fv-suite-label">{t('suite.canvasName')}</span><span className="fv-suite-subtitle">{t('suite.canvasSubtitle')}</span></span>
           <Check className="fv-suite-check" size={14} strokeWidth={1.5} aria-hidden="true" />
         </button>
         {apps.map((app) => {
-          const content = <><span className="fv-suite-app-icon">{app.icon ? <img src={app.icon} width={34} height={34} alt="" /> : <AppWindow size={26} strokeWidth={1.5} />}</span>
+          const isDay = app.id === 'day' || /folven-day-(ceramic|glyph|symbol)/i.test(app.icon ?? '');
+          const isFolven = /folven-mark-(ceramic|glyph|symbol)/i.test(app.icon ?? '');
+          const iconNode = isDay
+            ? <BrandMark variant="day" size={32} />
+            : isFolven
+              ? <BrandMark variant="folven" size={32} />
+              : app.icon
+                ? <img src={app.icon} width={34} height={34} alt="" />
+                : <AppWindow size={26} strokeWidth={1.5} />;
+          const content = <><span className="fv-suite-app-icon">{iconNode}</span>
             <span className="fv-suite-copy"><span className="fv-suite-label">{app.label}</span>{app.subtitle && <span className="fv-suite-subtitle">{app.subtitle}</span>}</span>
             <span className="fv-suite-action">{app.destination.label}</span></>;
           if (app.destination.kind === 'desktop') return <button key={app.id} type="button" role="menuitem" className="fv-suite-item"
@@ -149,7 +159,7 @@ export function AppSwitcher({ align = 'start', onSettings }: { align?: 'start' |
       {launchFailed && <p className="fv-suite-message" role="status">{t('suite.desktopLaunchFailed')}</p>}
       <div className="fv-suite-divider" role="separator" />
       <button type="button" role="menuitem" className="fv-suite-item fv-suite-account" onClick={account}>
-        <img src="/icons/folven-mark-ceramic.svg" width={28} height={28} alt="" />
+        <BrandMark variant="folven" size={28} />
         <span className="fv-suite-copy"><span className="fv-suite-label">{t('suite.idName')}</span>
           <span className="fv-suite-subtitle">{accountSubtitle}</span></span>
       </button>
@@ -213,10 +223,18 @@ export function AccountBadge({ onCloudAuth, onSettings, onSync, syncStatus }: {
   onCloudAuth(): void; onSettings?(): void; onSync?(): void; syncStatus?: string;
 }) {
   const { t } = useI18n();
-  const { authToken, syncEnabled, serverUrl, accountId, syncMode } = useInkStore((state) => state.workspaceSettings);
+  const { authToken, syncEnabled, serverUrl, accountId, syncMode, refreshToken } = useInkStore((state) => state.workspaceSettings);
   const profile = useActiveSuiteProfile();
   const display = useSyncDisplay();
   syncStatus ??= display.status;
+  const safeName = !isInternalAccountId(profile?.name) ? profile?.name?.trim() : undefined;
+  const safeUsername = !isInternalAccountId(profile?.username) ? profile?.username?.trim() : undefined;
+  const name = safeName || safeUsername || profile?.phone?.trim() || (syncMode === 'self-hosted' ? t('suite.serverAccount') : t('suite.folvenAccount'));
+  useEffect(() => {
+    if (!syncEnabled || !authToken || !(accountId?.startsWith('dailyos:') || refreshToken?.trim() || syncMode === 'cloud') || !serverUrl.trim()) return;
+    if (safeName || safeUsername) return;
+    void refreshActiveSuiteProfile(suiteConfig, authToken);
+  }, [accountId, authToken, refreshToken, safeName, safeUsername, serverUrl, syncEnabled, syncMode]);
   if (!syncEnabled) return null;
 
   const accountLabel = syncMode === 'self-hosted' ? t('suite.signInServer') : t('suite.signInFolvenId');
@@ -224,8 +242,6 @@ export function AccountBadge({ onCloudAuth, onSettings, onSync, syncStatus }: {
     <CircleUserRound size={16} strokeWidth={1.5} className="shrink-0" aria-hidden="true" />
     <span className="hidden sm:inline">{accountLabel}</span>
   </button>;
-
-  const name = profile?.name || profile?.username || (syncMode === 'self-hosted' ? t('suite.serverAccount') : t('suite.idName'));
   return <Popover label={name} triggerClassName={triggerClass} align="end" closeOnSelect trigger={<>
     <Avatar key={`${accountId}:${profile?.avatarUrl}`} name={name} url={profile?.avatarUrl} serverUrl={serverUrl} token={authToken} />
     <span className="hidden max-w-[92px] truncate lg:inline">{name}</span>

@@ -6,6 +6,8 @@ import { PAPER_TONE_PRESETS, paperColors, paperLineColors, resolvePaperBackgroun
 import { clearTileCaches, getTileCacheStats } from '../canvas/tileCache';
 import { useSyncDisplay } from '../sync/syncDisplay';
 import { DEFAULT_ACCENT, effectiveAccent, suiteConfig } from '../config/suiteConfig';
+import { remoteHttpServerUrl } from '../config/tauriOrigin';
+import { invalidateAccountWork, signOutAccount } from '../db/accountSessionGuard';
 import { inkDb } from '../db/inkDb';
 import { clearPdfTextFtsCache } from '../db/pdfTextIndex';
 import type { MathResultFormat } from '../engine/mathNotes';
@@ -21,8 +23,8 @@ import { resolveMathAutoMode } from '../store/libraryState';
 import { resolveBoardPaper, useInkStore } from '../store/useInkStore';
 import { createSyncClient, normalizeSyncUrl, type SyncConfig } from '../sync/syncClient';
 import { clearActiveSuiteProfile } from '../sync/ssoClient';
-import { listWorkspaceSnapshots, restoreWorkspaceSnapshot, saveWorkspaceSnapshot, type WorkspaceSnapshot } from '../sync/workspaceSync';
-import type { MathAutoMode, PaperPattern, PaperTone, PenBoxStyle, StylusButtonAction, StylusSettings } from '../types/ink';
+import { abortAccountWorkspaceSync, countPendingAccountSyncOps, listWorkspaceSnapshots, restoreWorkspaceSnapshot, saveWorkspaceSnapshot, type WorkspaceSnapshot } from '../sync/workspaceSync';
+import type { MathAutoMode, PaperPattern, PaperTone, PenBoxStyle, StylusButtonAction, StylusSettings, WorkspaceSettings } from '../types/ink';
 import { getOpticalTier, mountSpringLens, setOpticalTier, subscribeGlassTelemetry } from '../ui/glass/glassEngine';
 import { LiquidPillButton } from '../ui/glass/LiquidPillButton';
 import { LiquidSegmented } from '../ui/glass/LiquidSegmented';
@@ -551,8 +553,110 @@ function SnapshotSettings({ config }: { config: SyncConfig }) {
   </Section>;
 }
 
-function SyncSettings({ onSync, syncStatus, onCloudAuth, externalDriveWorkspace }: Pick<
-  SettingsModalProps, 'onSync' | 'syncStatus' | 'onCloudAuth' | 'externalDriveWorkspace'>) {
+type SyncMode = NonNullable<WorkspaceSettings['syncMode']>;
+type ServerSwitch = { session: WorkspaceSettings; mode: Exclude<SyncMode, 'local'>; serverUrl: string };
+
+function officialCloudUrl(settings: WorkspaceSettings): string {
+  const configured = suiteConfig.cloud?.defaultServerUrl?.trim() || import.meta.env.VITE_SYNC_SERVER_URL?.trim();
+  const saved = settings.syncMode === 'cloud' && remoteHttpServerUrl(settings.serverUrl);
+  return configured || saved || (runtimeAdapter.platform === 'tauri' ? '' : globalThis.location.origin);
+}
+
+function syncEndpoint(url: string): string {
+  const trimmed = url.trim();
+  try { return trimmed ? normalizeSyncUrl(trimmed) : ''; }
+  catch { return trimmed; }
+}
+
+function AccountServerSwitchDialog({ target, onClose, onBackupExport, onCloudAuth }: {
+  target: ServerSwitch;
+  onClose(): void;
+  onBackupExport(): void;
+  onCloudAuth?: SettingsModalProps['onCloudAuth'];
+}) {
+  const { t } = useI18n();
+  const { session, mode } = target;
+  const [customUrl, setCustomUrl] = useState('');
+  const serverUrl = target.serverUrl || (mode === 'cloud' ? officialCloudUrl(session) : customUrl);
+  const [pending, setPending] = useState<number | 'unavailable'>();
+  const [working, setWorking] = useState(false);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    let active = true;
+    void countPendingAccountSyncOps(session).then(
+      (count) => { if (active) setPending(count); },
+      () => { if (active) setPending('unavailable'); },
+    );
+    return () => { active = false; };
+  }, [session]);
+
+  function isOriginalSession() {
+    const active = useInkStore.getState().workspaceSettings;
+    return active.authToken === session.authToken && active.accountId === session.accountId &&
+      active.syncMode === session.syncMode && syncEndpoint(active.serverUrl) === syncEndpoint(session.serverUrl);
+  }
+
+  async function confirmSwitch() {
+    if (working || !serverUrl.trim()) return;
+    let nextUrl: string;
+    try { nextUrl = normalizeSyncUrl(serverUrl); }
+    catch (reason) {
+      setError(reason instanceof Error ? reason.message : t('settings.sync.switch.invalidUrl'));
+      return;
+    }
+
+    setWorking(true);
+    setError('');
+    try {
+      await flushLibrary();
+      await useInkStore.getState().flushPersistence();
+      if (!isOriginalSession()) throw new Error(t('settings.sync.switch.sessionChanged'));
+      const stoppingSync = abortAccountWorkspaceSync();
+      invalidateAccountWork();
+      await stoppingSync;
+      if (!isOriginalSession()) throw new Error(t('settings.sync.switch.sessionChanged'));
+      await signOutAccount('keep-locked');
+      clearActiveSuiteProfile();
+      useInkStore.getState().setWorkspaceSettings({
+        authToken: '', accountId: undefined, accountProfile: undefined, syncEnabled: false, syncMode: mode, serverUrl: nextUrl,
+      });
+      onClose();
+      onCloudAuth?.(nextUrl);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : t('settings.sync.switch.failed'));
+      setWorking(false);
+    }
+  }
+
+  return <Dialog title={t('settings.sync.switch.title')} className="ink-compact-dialog ink-server-switch-dialog" headless onClose={() => { if (!working) onClose(); }}>
+    <div className="server-switch-title" aria-hidden="true">{t('settings.sync.switch.title')}</div>
+    <p>{t('settings.sync.switch.desc')}</p>
+    {mode === 'cloud' || target.serverUrl ? <p className="server-switch-destination">
+      {mode === 'cloud' ? t('settings.sync.switch.cloudLabel') : t('settings.sync.switch.selfHostedLabel')} <span className="font-mono-tabular">{serverUrl || t('settings.sync.missingCloudUrl')}</span>
+    </p> : <label className="server-switch-field">
+      <span>{t('settings.sync.switch.targetUrlLabel')}</span>
+      <input className="ink-glass-input font-mono-tabular" type="url" inputMode="url" autoComplete="off"
+        placeholder="https://sync.example.com" value={serverUrl} disabled={working}
+        onChange={(event) => { setCustomUrl(event.currentTarget.value); setError(''); }} />
+    </label>}
+    {pending === undefined && <p role="status">{t('settings.sync.switch.checkingPending')}</p>}
+    {typeof pending === 'number' && pending > 0 && <p className="server-switch-warning" role="status">
+      {t('settings.sync.switch.pendingPrefix')} <strong>{pending}</strong> {t('settings.sync.switch.pendingSuffix')}
+    </p>}
+    {pending === 'unavailable' && <p className="server-switch-warning" role="status">{t('settings.sync.switch.pendingUnavailable')}</p>}
+    {error && <p className="server-switch-error" role="alert">{error}</p>}
+    <div className="server-switch-actions">
+      <LiquidPillButton size="lg" variant="prominent" disabled={working} onClick={onBackupExport}>{t('settings.sync.switch.goBackup')}</LiquidPillButton>
+      <LiquidPillButton disabled={working || pending === undefined || !serverUrl.trim()} onClick={() => void confirmSwitch()}>
+        {working ? t('settings.sync.switch.switching') : t('settings.sync.switch.confirm')}
+      </LiquidPillButton>
+      <LiquidPillButton variant="ghost" disabled={working} onClick={onClose}>{t('app.cancel')}</LiquidPillButton>
+    </div>
+  </Dialog>;
+}
+
+function SyncSettings({ onSync, syncStatus, onCloudAuth, externalDriveWorkspace, onServerSwitch }: Pick<
+  SettingsModalProps, 'onSync' | 'syncStatus' | 'onCloudAuth' | 'externalDriveWorkspace'> & { onServerSwitch(target: ServerSwitch): void }) {
   const { t } = useI18n();
   const display = useSyncDisplay();
   syncStatus ??= display.status;
@@ -560,30 +664,37 @@ function SyncSettings({ onSync, syncStatus, onCloudAuth, externalDriveWorkspace 
   const change = useInkStore((state) => state.setWorkspaceSettings);
   const [draft, setDraft] = useState<{ serverUrl: string; authToken: string }>();
   const [connectionError, setConnectionError] = useState('');
-  const officialUrl = suiteConfig.cloud?.defaultServerUrl?.trim() ?? '';
-  const [mode, setMode] = useState<'local' | 'cloud' | 'self-hosted'>(() => settings.syncMode && !settings.syncEnabled
+  const officialUrl = officialCloudUrl(settings);
+  const mode = settings.syncMode && (settings.syncMode !== 'local' || !settings.syncEnabled)
     ? settings.syncMode : settings.syncEnabled
-      ? settings.syncMode === 'cloud' || officialUrl && settings.serverUrl.trim() === officialUrl ? 'cloud' : 'self-hosted'
-      : 'local');
-  useEffect(() => {
-    if (!settings.syncEnabled && !settings.authToken && settings.syncMode === 'local') setMode('local');
-  }, [settings.syncEnabled, settings.authToken, settings.syncMode]);
+      ? officialUrl && syncEndpoint(settings.serverUrl) === syncEndpoint(officialUrl) ? 'cloud' : 'self-hosted'
+      : 'local';
   const serverUrlLocked = import.meta.env.VITE_LOCK_SERVER_URL === 'true' && Boolean(settings.serverUrl.trim());
   const serverUrl = settings.serverUrl.trim();
   const connection = { serverUrl: serverUrlLocked ? settings.serverUrl : (draft?.serverUrl ?? settings.serverUrl),
     authToken: draft?.authToken ?? settings.authToken };
-  const dirty = connection.serverUrl !== settings.serverUrl || connection.authToken !== settings.authToken;
+  const dirty = mode === 'self-hosted' && (connection.serverUrl !== settings.serverUrl || connection.authToken !== settings.authToken);
   const failed = syncStatus?.startsWith('同步失败') || syncStatus?.startsWith('登录已过期');
+  function requestServerSwitch(nextMode: Exclude<SyncMode, 'local'>, nextUrl: string): boolean {
+    if (!settings.authToken.trim() || (nextMode === mode && syncEndpoint(nextUrl) === syncEndpoint(serverUrl))) return false;
+    onServerSwitch({ session: settings, mode: nextMode, serverUrl: nextUrl });
+    return true;
+  }
   function saveConnection(): boolean {
     if (!dirty) return true;
-    if (settings.authToken && (settings.accountId || !connection.authToken.trim() || connection.serverUrl !== settings.serverUrl)) {
-      requestAccountLogout();
-      return false;
-    }
     const nextUrl = connection.serverUrl.trim();
     try { if (!serverUrlLocked && nextUrl) normalizeSyncUrl(nextUrl); }
     catch (reason) {
       setConnectionError(reason instanceof Error ? reason.message : t('settings.sync.invalidUrl'));
+      return false;
+    }
+    if (requestServerSwitch(mode, nextUrl)) return false;
+    if (settings.authToken && settings.authToken.trim() === connection.authToken.trim()) {
+      setDraft(undefined);
+      return true;
+    }
+    if (settings.authToken && (settings.accountId || !connection.authToken.trim())) {
+      requestAccountLogout();
       return false;
     }
     clearActiveSuiteProfile();
@@ -604,22 +715,32 @@ function SyncSettings({ onSync, syncStatus, onCloudAuth, externalDriveWorkspace 
         .patchPreferences(patch).catch((reason: unknown) => setConnectionError(reason instanceof Error ? reason.message : t('settings.sync.prefSyncUnavailable')));
     }
   };
-  function chooseMode(next: 'local' | 'cloud' | 'self-hosted') {
+  function chooseMode(next: SyncMode) {
     if (next === 'local' && (settings.syncEnabled || Boolean(settings.authToken))) {
       requestOfflineDetachWizard();
       return;
     }
     if (next === mode) return;
-    setMode(next);
     setConnectionError('');
     if (next === 'local') {
       change({ syncEnabled: false, syncMode: next, defaultSyncMode: 'local' });
       return;
     }
-    change({ syncEnabled: false, syncMode: next });
-    if (next === 'cloud' && officialUrl && !settings.authToken) setDraft({ serverUrl: officialUrl, authToken: '' });
+    const nextUrl = next === 'cloud' ? officialUrl : serverUrlLocked ? serverUrl : '';
+    if (requestServerSwitch(next, nextUrl)) return;
+    change({ syncEnabled: false, syncMode: next, authToken: '', accountId: undefined,
+      ...(next === 'cloud' && officialUrl && { serverUrl: officialUrl }) });
+    setDraft(undefined);
   }
   function connect() {
+    if (mode === 'cloud') {
+      if (!officialUrl) {
+        setConnectionError(t('settings.sync.missingCloudUrl'));
+        return;
+      }
+      if (!requestServerSwitch(mode, officialUrl)) onCloudAuth?.(officialUrl);
+      return;
+    }
     if (!connection.serverUrl.trim()) {
       setConnectionError(t('settings.sync.enterUrl'));
       return;
@@ -644,13 +765,17 @@ function SyncSettings({ onSync, syncStatus, onCloudAuth, externalDriveWorkspace 
       </div>}
     </Section>
     {mode !== 'local' && <Section title={mode === 'cloud' ? t('settings.sync.cloudTitle') : t('settings.sync.selfHostedTitle')} aside={<span className="apple-row-desc" role="status">{syncStatus || t('settings.sync.notConnected')}</span>}>
-      {(!serverUrlLocked || !connection.serverUrl) && <label className="apple-row settings-field-row">
-        <span className="apple-row-title">{mode === 'cloud' ? t('settings.sync.cloudUrl') : t('settings.sync.serverUrl')}</span>
+      {mode === 'cloud' ? <div className="apple-row settings-field-row">
+        <span className="apple-row-title">{t('settings.sync.cloudUrl')}</span>
+        <span className="font-mono-tabular break-all">{officialUrl || t('settings.sync.missingCloudUrl')}</span>
+      </div> : (!serverUrlLocked || !connection.serverUrl) && <label className="apple-row settings-field-row">
+        <span className="apple-row-title">{t('settings.sync.serverUrl')}</span>
         <input className="ink-glass-input font-mono-tabular" type="url" inputMode="url" autoComplete="off" placeholder="https://sync.example.com" value={connection.serverUrl}
-          onChange={(event) => editConnection({ serverUrl: event.currentTarget.value, authToken: '' })} />
+          onChange={(event) => editConnection({ serverUrl: event.currentTarget.value })} />
       </label>}
       {mode === 'cloud' && <p className="apple-row apple-row-desc">{t('settings.sync.cloudHint')}</p>}
-      {mode === 'self-hosted' && <label className="apple-row settings-field-row">
+      {mode === 'self-hosted' && settings.accountId && settings.authToken && <p className="apple-row apple-row-desc" role="status">{t('settings.sync.selfHostedSignedIn')}</p>}
+      {mode === 'self-hosted' && !settings.accountId && <label className="apple-row settings-field-row">
         <span className="apple-row-title">{t('settings.sync.patLabel')}</span>
         <input className="ink-glass-input" type="password" autoComplete="off" value={connection.authToken}
           onChange={(event) => editConnection({ authToken: event.currentTarget.value })} />
@@ -855,7 +980,8 @@ function AboutSettings({ onAbout, updater }: Pick<SettingsModalProps, 'onAbout' 
 interface SettingsModalProps {
   initialTab?: number | 'appearance' | 'input' | 'performance' | 'cloud' | 'sync' | 'ocr' | 'about';
   onClose(): void;
-  onCloudAuth?(): void;
+  onCloudAuth?(serverUrl?: string): void;
+  onBackupExport?(): void;
   onSync?: () => void;
   syncStatus?: string;
   onAbout?: () => void;
@@ -874,10 +1000,11 @@ const tabDefs: { id: string; labelKey: MessageKey; subKey: MessageKey; icon: typ
   { id: 'about', labelKey: 'settings.tabs.about', subKey: 'settings.tabs.aboutSub', icon: Info, color: '#8E8E93' },
 ];
 
-export function SettingsModal({ onClose, onCloudAuth, onSync, syncStatus, onAbout, stylusHudOpen, onToggleStylusHud, updater,
+export function SettingsModal({ onClose, onCloudAuth, onBackupExport, onSync, syncStatus, onAbout, stylusHudOpen, onToggleStylusHud, updater,
   initialTab, externalDriveWorkspace }: SettingsModalProps) {
   const { t } = useI18n();
   const tabs = tabDefs.map((tab) => ({ ...tab, label: t(tab.labelKey), sub: t(tab.subKey) }));
+  const [serverSwitch, setServerSwitch] = useState<ServerSwitch>();
   const [selected, setSelected] = useState(() => typeof initialTab === 'number' ? Math.max(0, Math.min(tabDefs.length - 1, initialTab))
     : initialTab ? ({ appearance: 0, input: 1, performance: 2, cloud: 3, sync: 3, ocr: 4, about: 5 }[initialTab]) : 0);
   useEffect(() => {
@@ -919,10 +1046,11 @@ export function SettingsModal({ onClose, onCloudAuth, onSync, syncStatus, onAbou
   }, [selected]);
   const contents = [
     <AppearanceSettings />, <InputSettings hudOpen={stylusHudOpen} onToggleHud={onToggleStylusHud} />, <PerformanceSettings />,
-    <SyncSettings onSync={onSync} syncStatus={syncStatus} onCloudAuth={onCloudAuth} externalDriveWorkspace={externalDriveWorkspace} />,
+    <SyncSettings onSync={onSync} syncStatus={syncStatus} onCloudAuth={onCloudAuth} externalDriveWorkspace={externalDriveWorkspace}
+      onServerSwitch={setServerSwitch} />,
     <OcrSettings />, <AboutSettings onAbout={onAbout} updater={updater} />,
   ];
-  return <Dialog title={t('settings.title')} onClose={onClose} className="ink-settings-dialog" headless twoMaterial>
+  return <><Dialog title={t('settings.title')} onClose={onClose} className="ink-settings-dialog" headless twoMaterial>
     <div className="settings-window">
       <aside className="settings-rail">
         <span className="lg-refract-backdrop" data-refract-bucket="sidebar" aria-hidden="true" />
@@ -967,5 +1095,12 @@ export function SettingsModal({ onClose, onCloudAuth, onSync, syncStatus, onAbou
         </div>
       </div>
     </div>
-  </Dialog>;
+  </Dialog>
+  {serverSwitch && <AccountServerSwitchDialog target={serverSwitch} onCloudAuth={onCloudAuth}
+    onClose={() => setServerSwitch(undefined)} onBackupExport={() => {
+      setServerSwitch(undefined);
+      onClose();
+      onBackupExport?.();
+    }} />}
+  </>;
 }

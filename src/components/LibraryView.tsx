@@ -29,6 +29,7 @@ import type { Folder, InkDocument } from '../types/ink';
 import { captureFolderDrop, extractFolderDrop, type FolderDropExtraction } from '../utils/folderDropImport';
 import { mountSpringLens } from '../ui/glass/glassEngine';
 import { LiquidPillButton } from '../ui/glass/LiquidPillButton';
+import { BrandMark } from './BrandMark';
 import { LiquidSegmented } from '../ui/glass/LiquidSegmented';
 import { LiquidSelect } from '../ui/glass/LiquidSelect';
 import { LiquidSurface } from '../ui/glass/LiquidSurface';
@@ -867,13 +868,14 @@ type FolderDropFactory = (folderId: string | null, folderName: string) => {
   onDragLeave(event: DragEvent<HTMLButtonElement>): void;
   onDrop(event: DragEvent<HTMLButtonElement>): void;
 };
-export function LibraryView({ filter, onFilter, onOpen, onExport, onSync, onCancelSync, syncStatus, syncDiagnostic, syncProgress, onSettings, onCloudAuth, onAbout, onCommand,
+export function LibraryView({ filter, onFilter, onOpen, onExport, onExportAll, onSync, onCancelSync, syncStatus, syncDiagnostic, syncProgress, onSettings, onCloudAuth, onAbout, onCommand,
   onAttach, onAttachFiles, onAttachFolders, onImportFolders, onResetPdfMode, onJoinCollab, onOpenSharedWorkspace, isInitialCloudHydrating }: {
   filter: LibraryFilter; onFilter(filter: LibraryFilter): void; onOpen(): void;
   onResetPdfMode?(): void;
   onJoinCollab?(): void;
   onOpenSharedWorkspace?(workspaceId: string, serverUrl?: string, token?: string): void;
   onExport(docs: InkDocument[], folderName?: string): void; onSync(): void; syncStatus?: string;
+  onExportAll?(): void;
   onCancelSync?(): void; syncDiagnostic?: string[]; syncProgress?: SyncProgressState;
   isInitialCloudHydrating?: boolean;
   /** Attach a resource file to the given top-level workspace document. */
@@ -1196,7 +1198,8 @@ export function LibraryView({ filter, onFilter, onOpen, onExport, onSync, onCanc
   const showWelcome = filter.kind === 'all' && !query && !allDocuments.length && (!welcomeDismissed || welcomeHydrating);
   const showWorkspaceFilters = filter.kind !== 'trash' && filter.kind !== 'shared';
   const canImportFolders = filter.kind !== 'trash' && onImportFolders;
-  const showContextActions = activeFolder || (filter.kind === 'trash' && visible.length > 0)
+  const canExportAll = filter.kind === 'all' && onExportAll;
+  const showContextActions = canExportAll || activeFolder || (filter.kind === 'trash' && visible.length > 0)
     || (filter.kind === 'recent' && visible.some((doc) => !doc.pinned));
 
   return <div className="lib-screen">
@@ -1443,6 +1446,9 @@ export function LibraryView({ filter, onFilter, onOpen, onExport, onSync, onCanc
                 onClick={() => changeWorkspaceFilter(id)}>{label}</button>)}
             </div>}
             {showContextActions && <div className="lib-context-actions">
+              {canExportAll && <GlassAction onClick={onExportAll} disabled={!live.length}>
+                <ArrowDownToLine className="h-3.5 w-3.5" strokeWidth={1.5} />批量导出全部工作区
+              </GlassAction>}
               {activeFolder && <>
                 <span className="mr-1 flex items-center gap-1.5 text-[11.5px] text-[var(--ink-text-muted)]">
                   <span className="lib-folder-dot" style={{ backgroundColor: folderColor(activeFolder.id) }} />{t('library.folderDocCount', { count: folderDocuments.length })}
@@ -1481,7 +1487,7 @@ export function LibraryView({ filter, onFilter, onOpen, onExport, onSync, onCanc
                 <p className="fv-welcome-copy">{welcome.hydrating}</p>
               </> : <>
                 <button type="button" className="fv-welcome-dismiss" aria-label={welcome.dismiss} title={welcome.dismiss} onClick={dismissWelcome}><X size={16} strokeWidth={1.5} /></button>
-                <img src="/icons/folven-canvas-ceramic.svg" width={52} height={52} alt="" className="fv-welcome-mark" />
+                <BrandMark variant="canvas" size={52} className="fv-welcome-mark" />
                 <p className="fv-welcome-copy">{welcome[welcomeState]}</p>
                 <div className="fv-welcome-actions">
                   <button type="button" className="fv-welcome-primary" onClick={createWorkspace}><Plus size={15} strokeWidth={1.5} />{welcome.create}</button>
@@ -1647,16 +1653,7 @@ function MoveTarget({ color, label, onClick }: { color: string; label: string; o
   </GlassAction>;
 }
 
-/** Ceramic application mark shared by shell entry points. */
+/** Direction K theme-aware application mark shared by shell entry points. */
 export function InkMark({ size = 24 }: { size?: number }) {
-  return <img
-    src="/icons/folven-canvas-ceramic.svg"
-    alt=""
-    width={size}
-    height={size}
-    draggable={false}
-    aria-hidden="true"
-    className="block shrink-0 select-none"
-    style={{ width: size, height: size, borderRadius: Math.round(size * 0.22) }}
-  />;
+  return <BrandMark variant="canvas" size={size} />;
 }
