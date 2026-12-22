@@ -138,6 +138,7 @@ pub fn take_pending_deep_link(state: tauri::State<'_, PendingDeepLink>) -> Optio
         .take()
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn handle_incoming_deep_link(app: &AppHandle, uri: String) {
     if parse_deep_link(&uri).is_none() {
         return;

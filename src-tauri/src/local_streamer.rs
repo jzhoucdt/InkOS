@@ -2,7 +2,7 @@ use reqwest::header::{HeaderValue, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE, 
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, VecDeque},
-    net::IpAddr,
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     sync::{Arc, Mutex},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -20,6 +20,7 @@ const MAX_STREAMS: usize = 4;
 #[derive(Clone)]
 pub struct LocalStreamerState {
     inner: Arc<Mutex<Inner>>,
+    validation_policy: Arc<UpstreamValidationPolicy>,
 }
 
 struct Inner {
@@ -28,6 +29,69 @@ struct Inner {
     streams: HashMap<String, StreamEntry>,
     by_doc: HashMap<String, String>,
     client: reqwest::Client,
+}
+
+#[derive(Default)]
+struct UpstreamValidationPolicy {
+    allowed: Vec<AllowedNetwork>,
+}
+
+struct AllowedNetwork {
+    address: IpAddr,
+    prefix: u32,
+}
+
+impl AllowedNetwork {
+    fn parse(entry: &str) -> Option<Self> {
+        let (address, prefix) = match entry.split_once('/') {
+            Some((address, prefix)) => {
+                if !prefix.bytes().all(|byte| byte.is_ascii_digit())
+                    || (prefix.len() > 1 && prefix.starts_with('0'))
+                {
+                    return None;
+                }
+                (
+                    address.parse::<IpAddr>().ok()?,
+                    Some(prefix.parse::<u32>().ok()?),
+                )
+            }
+            None => (entry.parse::<IpAddr>().ok()?, None),
+        };
+        let (width, zeros) = match address {
+            IpAddr::V4(ip) => (32, ip.to_bits().trailing_zeros()),
+            IpAddr::V6(ip) => (128, ip.to_bits().trailing_zeros()),
+        };
+        let prefix = prefix.unwrap_or(width);
+        (prefix <= width && width - prefix <= zeros).then_some(Self { address, prefix })
+    }
+
+    fn contains(&self, address: IpAddr) -> bool {
+        let shared_bits = match (self.address, address) {
+            (IpAddr::V4(network), IpAddr::V4(ip)) => {
+                (network.to_bits() ^ ip.to_bits()).leading_zeros()
+            }
+            (IpAddr::V6(network), IpAddr::V6(ip)) => {
+                (network.to_bits() ^ ip.to_bits()).leading_zeros()
+            }
+            _ => return false,
+        };
+        shared_bits >= self.prefix
+    }
+}
+
+impl UpstreamValidationPolicy {
+    fn parse(value: &str) -> Self {
+        Self {
+            allowed: value
+                .split(',')
+                .filter_map(|entry| AllowedNetwork::parse(entry.trim()))
+                .collect(),
+        }
+    }
+
+    fn allows(&self, ip: IpAddr) -> bool {
+        !is_non_public_ip(ip) || self.allowed.iter().any(|network| network.contains(ip))
+    }
 }
 
 #[derive(Clone)]
@@ -41,16 +105,26 @@ struct StreamEntry {
     expires_at: Option<u64>,
     cache: HashMap<u64, Vec<u8>>,
     cache_order: VecDeque<u64>,
-    in_flight: HashMap<u64, watch::Receiver<Option<Result<Vec<u8>, String>>>>,
+    in_flight: HashMap<u64, InFlightChunkRx>,
     resolved_url: Arc<tokio::sync::RwLock<Option<String>>>,
 }
 
+type InFlightChunkRx = watch::Receiver<Option<Result<Vec<u8>, String>>>;
+
 impl Default for LocalStreamerState {
     fn default() -> Self {
-        let client = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(std::time::Duration::from_secs(10))
-            .timeout(std::time::Duration::from_secs(30))
+        let configured = std::env::var("FOLVEN_STREAMER_ALLOWED_CIDRS")
+            .ok()
+            .filter(|value| !value.trim().is_empty())
+            .or_else(|| std::env::var("INKOS_STREAMER_ALLOWED_CIDRS").ok())
+            .unwrap_or_default();
+        Self::with_policy(UpstreamValidationPolicy::parse(&configured))
+    }
+}
+
+impl LocalStreamerState {
+    fn with_policy(policy: UpstreamValidationPolicy) -> Self {
+        let client = build_upstream_client_builder()
             .build()
             .expect("reqwest client");
         Self {
@@ -61,8 +135,16 @@ impl Default for LocalStreamerState {
                 by_doc: HashMap::new(),
                 client,
             })),
+            validation_policy: Arc::new(policy),
         }
     }
+}
+
+fn build_upstream_client_builder() -> reqwest::ClientBuilder {
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(std::time::Duration::from_secs(10))
+        .timeout(std::time::Duration::from_secs(30))
 }
 
 #[derive(Debug, Deserialize)]
@@ -98,7 +180,7 @@ pub async fn register_direct_stream(
     request: RegisterDirectStreamRequest,
     state: tauri::State<'_, LocalStreamerState>,
 ) -> Result<RegisterDirectStreamResponse, String> {
-    validate_upstream_url(&request.url)?;
+    validate_and_resolve_upstream_url(&request.url, &state.validation_policy).await?;
     validate_headers(&request.headers)?;
     let _ = HeaderValue::from_str(
         request
@@ -115,7 +197,7 @@ async fn register_stream(
     state: &Arc<LocalStreamerState>,
     request: RegisterDirectStreamRequest,
 ) -> Result<RegisterDirectStreamResponse, String> {
-    let _port = ensure_server(&state).await?;
+    let _port = ensure_server(state).await?;
     let mut inner = state
         .inner
         .lock()
@@ -467,7 +549,7 @@ async fn stream_range_response(
         }
         pos = chunk_start.saturating_add(to as u64);
         let next_idx = pos / CHUNK_SIZE;
-        if pos <= end && pos % CHUNK_SIZE == 0 {
+        if pos <= end && pos.is_multiple_of(CHUNK_SIZE) {
             prefetch_chunks(
                 state.clone(),
                 stream_id.to_owned(),
@@ -723,12 +805,10 @@ async fn probe_head(
 ) -> Result<(Option<u64>, Option<String>), String> {
     let (bytes, total, ct) = fetch_upstream(state, entry, Some((0, 0))).await?;
     Ok((
-        total.or_else(|| {
-            if bytes.is_empty() {
-                None
-            } else {
-                Some(bytes.len() as u64)
-            }
+        total.or(if bytes.is_empty() {
+            None
+        } else {
+            Some(bytes.len() as u64)
         }),
         ct,
     ))
@@ -843,7 +923,7 @@ async fn send_upstream_response(
     candidates.push((entry.url.clone(), false));
     let mut last_error = "upstream request failed".to_owned();
     for (base, using_cache) in candidates {
-        match send_upstream_from(&client, entry, &base, range).await {
+        match send_upstream_from(&client, entry, &base, range, &state.validation_policy).await {
             Ok(response)
                 if response.status() == reqwest::StatusCode::OK
                     || response.status() == reqwest::StatusCode::PARTIAL_CONTENT =>
@@ -875,21 +955,47 @@ async fn send_upstream_response(
     Err(last_error)
 }
 
+fn is_sensitive_header(name: &str) -> bool {
+    name.eq_ignore_ascii_case("authorization")
+        || name.eq_ignore_ascii_case("proxy-authorization")
+        || name.eq_ignore_ascii_case("x-api-key")
+        || name.eq_ignore_ascii_case("x-auth-token")
+        || name.eq_ignore_ascii_case("cookie")
+        || name.eq_ignore_ascii_case("referer")
+}
+
+fn build_hop_client(
+    shared_client: &reqwest::Client,
+    url: &Url,
+    resolved_addrs: &[SocketAddr],
+) -> Result<reqwest::Client, String> {
+    if let Some(url::Host::Domain(domain)) = url.host() {
+        return build_upstream_client_builder()
+            .resolve_to_addrs(domain, resolved_addrs)
+            .build()
+            .map_err(|error| error.to_string());
+    }
+    Ok(shared_client.clone())
+}
+
 async fn send_upstream_from(
     client: &reqwest::Client,
     entry: &StreamEntry,
     base_url: &str,
     range: Option<(u64, u64)>,
+    validation_policy: &UpstreamValidationPolicy,
 ) -> Result<reqwest::Response, String> {
-    let original_host = Url::parse(&entry.url)
-        .ok()
-        .and_then(|url| url.host_str().map(str::to_owned));
-    let mut current = Url::parse(base_url).map_err(|error| error.to_string())?;
+    let original_origin = Url::parse(&entry.url)
+        .map_err(|error| error.to_string())?
+        .origin();
+    let (mut current, mut resolved_addrs) =
+        validate_and_resolve_upstream_url(base_url, validation_policy).await?;
     for hop in 0..=8 {
-        let same_host = original_host.as_deref() == current.host_str();
-        let mut request = client.get(current.clone());
+        let same_origin = original_origin == current.origin();
+        let hop_client = build_hop_client(client, &current, &resolved_addrs)?;
+        let mut request = hop_client.get(current.clone());
         for (name, value) in &entry.headers {
-            if same_host || !name.eq_ignore_ascii_case("authorization") {
+            if same_origin || !is_sensitive_header(name) {
                 request = request.header(name, value);
             }
         }
@@ -906,7 +1012,9 @@ async fn send_upstream_from(
                 .get("location")
                 .and_then(|value| value.to_str().ok())
                 .ok_or_else(|| "redirect missing location".to_owned())?;
-            current = current.join(location).map_err(|error| error.to_string())?;
+            let next_url = current.join(location).map_err(|error| error.to_string())?;
+            (current, resolved_addrs) =
+                validate_and_resolve_upstream_url(next_url.as_str(), validation_policy).await?;
             continue;
         }
         return Ok(response);
@@ -942,7 +1050,7 @@ async fn write_response_with_headers(
     for (k, v) in headers {
         out.push_str(&format!("{k}: {v}\r\n"));
     }
-    out.push_str(&format!("\r\n"));
+    out.push_str("\r\n");
     socket
         .write_all(out.as_bytes())
         .await
@@ -970,7 +1078,63 @@ fn allowed_origin(origin: &str) -> bool {
             || (url.scheme() == "tauri" && host == "localhost"))
 }
 
-fn validate_upstream_url(value: &str) -> Result<(), String> {
+fn is_non_public_ipv4(ip: Ipv4Addr) -> bool {
+    let octets = ip.octets();
+    ip.is_loopback()
+        || ip.is_private()
+        || ip.is_link_local()
+        || ip.is_broadcast()
+        || ip.is_documentation()
+        || ip.is_unspecified()
+        || ip.is_multicast()
+        || octets[0] == 0
+        || (octets[0] == 100 && (octets[1] & 0b1100_0000) == 64)
+        || (octets[0] == 192 && octets[1] == 0 && octets[2] == 0)
+        || (octets[0] == 198 && (octets[1] & 0xfe) == 18)
+        || octets[0] >= 240
+}
+
+fn is_non_public_ipv6(ip: Ipv6Addr) -> bool {
+    if let Some(mapped) = ip.to_ipv4_mapped() {
+        return is_non_public_ipv4(mapped);
+    }
+    let seg = ip.segments();
+    let nat64 = seg[..6] == [0x64, 0xff9b, 0, 0, 0, 0] || seg[..3] == [0x64, 0xff9b, 1];
+    let six_to_four = seg[0] == 0x2002;
+    let teredo = seg[..2] == [0x2001, 0];
+    ip.is_loopback()
+        || ip.is_unspecified()
+        || ip.is_multicast()
+        || nat64
+        || six_to_four
+        || teredo
+        || (seg[0] & 0xffc0) == 0xfe80
+        || (seg[0] & 0xfe00) == 0xfc00
+        || (seg[0] & 0xffc0) == 0xfec0
+        || (seg[0] == 0x2001 && seg[1] == 0x0db8)
+        || (seg[0] == 0x0100 && seg[1] == 0 && seg[2] == 0 && seg[3] == 0)
+        || (seg[0] == 0x2001 && seg[1] == 0x0002 && seg[2] == 0)
+        || (seg[0] == 0 && seg[1] == 0 && seg[2] == 0 && seg[3] == 0 && seg[4] == 0 && seg[5] == 0)
+}
+
+fn is_non_public_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => is_non_public_ipv4(v4),
+        IpAddr::V6(v6) => is_non_public_ipv6(v6),
+    }
+}
+
+fn is_blocked_hostname(host: &str) -> bool {
+    let normalized = host.trim_end_matches('.');
+    normalized.eq_ignore_ascii_case("localhost")
+        || normalized.to_ascii_lowercase().ends_with(".localhost")
+        || normalized.eq_ignore_ascii_case("metadata.google.internal")
+        || normalized.eq_ignore_ascii_case("metadata.goog")
+        || normalized.eq_ignore_ascii_case("metadata.azure.internal")
+        || normalized.eq_ignore_ascii_case("instance-data")
+}
+
+fn parse_and_check_url_structure(value: &str) -> Result<(Url, u16), String> {
     if value
         .bytes()
         .any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
@@ -984,21 +1148,40 @@ fn validate_upstream_url(value: &str) -> Result<(), String> {
     if !url.username().is_empty() || url.password().is_some() {
         return Err("upstream URL userinfo is not allowed".to_owned());
     }
-    let host = url
+    let host_str = url
         .host_str()
         .ok_or_else(|| "upstream URL host required".to_owned())?;
-    let normalized_host = host.trim_end_matches('.');
-    if normalized_host.eq_ignore_ascii_case("localhost")
-        || normalized_host.to_ascii_lowercase().ends_with(".localhost")
-    {
-        return Err("loopback upstream is not allowed".to_owned());
+    if host_str.contains('%') {
+        return Err("scoped IP upstream is not allowed".to_owned());
     }
-    if let Ok(ip) = host.parse::<IpAddr>() {
-        if ip.is_loopback() {
-            return Err("loopback upstream is not allowed".to_owned());
+    let port = url
+        .port_or_known_default()
+        .ok_or_else(|| "invalid upstream URL port".to_owned())?;
+    Ok((url, port))
+}
+
+async fn validate_and_resolve_upstream_url(
+    value: &str,
+    policy: &UpstreamValidationPolicy,
+) -> Result<(Url, Vec<SocketAddr>), String> {
+    let (url, port) = parse_and_check_url_structure(value)?;
+    let addresses = match url.host().ok_or("upstream URL host required")? {
+        url::Host::Ipv4(ip) => vec![SocketAddr::new(ip.into(), port)],
+        url::Host::Ipv6(ip) => vec![SocketAddr::new(ip.into(), port)],
+        url::Host::Domain(domain) => {
+            if is_blocked_hostname(domain) {
+                return Err("non-public upstream host is not allowed".to_owned());
+            }
+            tokio::net::lookup_host((domain, port))
+                .await
+                .map_err(|_| "unable to resolve upstream host".to_owned())?
+                .collect()
         }
+    };
+    if addresses.is_empty() || addresses.iter().any(|address| !policy.allows(address.ip())) {
+        return Err("non-public upstream address is not allowed".to_owned());
     }
-    Ok(())
+    Ok((url, addresses))
 }
 
 fn validate_headers(headers: &HashMap<String, String>) -> Result<(), String> {
@@ -1144,11 +1327,17 @@ mod tests {
         }
     }
 
+    fn test_state_allowing_loopback() -> Arc<LocalStreamerState> {
+        Arc::new(LocalStreamerState::with_policy(
+            UpstreamValidationPolicy::parse("127.0.0.1"),
+        ))
+    }
+
     #[test]
     fn loopback_streamer_serves_ranges_head_auth_and_reuses_document_mapping() {
         test_runtime().block_on(async {
             let (upstream, hits) = mock_upstream().await;
-            let state = Arc::new(LocalStreamerState::default());
+            let state = test_state_allowing_loopback();
             let registered = register_stream(
                 &state,
                 test_request(upstream.clone(), Some(MOCK_BYTES as u64)),
@@ -1399,7 +1588,7 @@ mod tests {
         test_runtime().block_on(async {
             let total = 104_857_600usize;
             let (upstream, hits) = virtual_upstream(total, None).await;
-            let state = Arc::new(LocalStreamerState::default());
+            let state = test_state_allowing_loopback();
             let mut request = test_request(upstream, Some(total as u64));
             request.filename = "lecture.mp4".to_owned();
             request.content_type = Some("application/octet-stream".to_owned());
@@ -1438,7 +1627,7 @@ mod tests {
         test_runtime().block_on(async {
             let total = 5 * 1024 * 1024 + 137;
             let (upstream, requests, maximum_active) = parallel_range_upstream(total).await;
-            let state = Arc::new(LocalStreamerState::default());
+            let state = test_state_allowing_loopback();
             let registered = register_stream(&state, test_request(upstream, Some(total as u64)))
                 .await
                 .unwrap();
@@ -1462,7 +1651,7 @@ mod tests {
         test_runtime().block_on(async {
             let total = 2 * 1024 * 1024 + 37;
             let upstream = range_ignoring_upstream(total).await;
-            let state = Arc::new(LocalStreamerState::default());
+            let state = test_state_allowing_loopback();
             let registered = register_stream(&state, test_request(upstream, Some(total as u64)))
                 .await
                 .unwrap();
@@ -1482,7 +1671,7 @@ mod tests {
     fn upstream_forbidden_becomes_gateway_error() {
         test_runtime().block_on(async {
             let (upstream, _) = virtual_upstream(1024, Some(403)).await;
-            let state = Arc::new(LocalStreamerState::default());
+            let state = test_state_allowing_loopback();
             let registered = register_stream(&state, test_request(upstream, Some(1024)))
                 .await
                 .unwrap();
@@ -1536,7 +1725,7 @@ mod tests {
                     });
                 }
             });
-            let state = Arc::new(LocalStreamerState::default());
+            let state = test_state_allowing_loopback();
             let registered = register_stream(&state, test_request(format!("http://{address}/redirect"), Some(4))).await.unwrap();
             let entry = state.inner.lock().unwrap().streams.get(&registered.stream_id).unwrap().clone();
             for _ in 0..2 {
@@ -1559,7 +1748,7 @@ mod tests {
         test_runtime().block_on(async {
             let total = 12 * 1024 * 1024usize;
             let (upstream, _) = virtual_upstream(total, None).await;
-            let state = Arc::new(LocalStreamerState::default());
+            let state = test_state_allowing_loopback();
             let registered = register_stream(&state, test_request(upstream, Some(total as u64)))
                 .await
                 .unwrap();
@@ -1577,15 +1766,320 @@ mod tests {
             );
             let body = response.bytes().await.unwrap();
             assert_eq!(body.len(), end - 123 + 1);
-            assert_eq!(body[0], (123 % 251) as u8);
+            assert_eq!(body[0], 123);
             assert_eq!(body[body.len() - 1], (end % 251) as u8);
         });
     }
 
     #[test]
     fn rejects_loopback() {
-        assert!(validate_upstream_url("http://127.0.0.1/file").is_err());
-        assert!(validate_upstream_url("file:///tmp/x").is_err());
+        test_runtime().block_on(async {
+            for blocked in [
+                "http://127.0.0.1/file",
+                "file:///tmp/x",
+                "http://[::1]:8080/file",
+                "http://[::ffff:127.0.0.1]:8080/file",
+                "http://[::ffff:10.0.0.1]:8080/file",
+                "http://[::ffff:169.254.169.254]/latest/meta-data/",
+                "http://0.0.0.0/file",
+                "http://0.1.2.3/file",
+                "http://[::]/file",
+                "http://169.254.169.254/latest/meta-data/",
+                "http://[fe80::1]/file",
+                "http://[64:ff9b::a00:1]/file",
+                "http://[64:ff9b:1:ffff::1]/file",
+                "http://[2002:c0a8:101::1]/file",
+                "http://[2001:0:ffff::1]/file",
+                "http://10.0.0.1/file",
+                "http://172.16.0.1/file",
+                "http://172.31.255.254/file",
+                "http://192.168.1.1/file",
+                "http://100.64.0.1/file",
+                "http://100.100.100.200/latest/meta-data/",
+                "http://[fc00::1]/file",
+                "http://[fd00:ec2::254]/latest/meta-data/",
+                "http://224.0.0.1/file",
+                "http://[ff02::1]/file",
+                "http://192.0.2.1/file",
+                "http://198.51.100.1/file",
+                "http://203.0.113.1/file",
+                "http://[2001:db8::1]/file",
+                "http://localhost/file",
+                "http://foo.localhost/file",
+                "http://metadata.google.internal/computeMetadata/v1/",
+            ] {
+                assert!(
+                    validate_and_resolve_upstream_url(
+                        blocked,
+                        &UpstreamValidationPolicy::default()
+                    )
+                    .await
+                    .is_err(),
+                    "expected {blocked} to be rejected"
+                );
+            }
+            for allowed in [
+                "https://93.184.216.34/file",
+                "http://[::ffff:93.184.216.34]:8080/file",
+                "https://[2606:2800:220:1:248:1893:25c8:1946]/file",
+            ] {
+                assert!(
+                    validate_and_resolve_upstream_url(
+                        allowed,
+                        &UpstreamValidationPolicy::default()
+                    )
+                    .await
+                    .is_ok(),
+                    "expected {allowed} to be accepted"
+                );
+            }
+        });
+    }
+
+    #[test]
+    fn upstream_allowlist_requires_explicit_valid_networks() {
+        test_runtime().block_on(async {
+            let empty = UpstreamValidationPolicy::parse("");
+            let malformed = UpstreamValidationPolicy::parse(
+                " ,bad,10.0.0.1/8,127.0.0.1/33,::/129,::/-1,0.0.0.0/+0,0.0.0.0/00,10.0.0.0/8/8,::/,localhost",
+            );
+            assert!(malformed.allowed.is_empty());
+            let policy = UpstreamValidationPolicy::parse(
+                " 192.168.5.0/24, 100.64.0.0/10,invalid,127.0.0.1,fd00:1234::/48,::1,64:ff9b::a00:1",
+            );
+            for host in ["192.168.5.99", "100.127.255.255", "127.0.0.1", "[fd00:1234::5]", "[::1]", "[64:ff9b::a00:1]"] {
+                let url = format!("http://{host}:8080/file");
+                assert!(validate_and_resolve_upstream_url(&url, &empty).await.is_err(), "{host}");
+                assert!(validate_and_resolve_upstream_url(&url, &policy).await.is_ok(), "{host}");
+            }
+            for host in ["192.168.6.1", "127.0.0.2", "[fd00:1234:1::5]", "[64:ff9b::a00:2]", "169.254.169.254"] {
+                let url = format!("http://{host}/file");
+                assert!(validate_and_resolve_upstream_url(&url, &policy).await.is_err(), "{host}");
+            }
+        });
+    }
+
+    fn test_stream_entry(url: String, headers: HashMap<String, String>) -> StreamEntry {
+        StreamEntry {
+            doc_id: Some("doc-ssrf-test".to_owned()),
+            url,
+            headers,
+            filename: "video.mp4".to_owned(),
+            size: Some(4),
+            content_type: Some("video/mp4".to_owned()),
+            expires_at: None,
+            cache: HashMap::new(),
+            cache_order: VecDeque::new(),
+            in_flight: HashMap::new(),
+            resolved_url: Arc::new(tokio::sync::RwLock::new(None)),
+        }
+    }
+
+    #[test]
+    fn send_upstream_from_rejects_redirects_to_loopback_and_non_public_ips() {
+        test_runtime().block_on(async {
+            let blocked_listener = TcpListener::bind("127.0.0.2:0").await.unwrap();
+            let blocked_addr = blocked_listener.local_addr().unwrap();
+            let blocked_hits = Arc::new(AtomicUsize::new(0));
+            let server_blocked_hits = blocked_hits.clone();
+            tauri::async_runtime::spawn(async move {
+                while let Ok((mut socket, _)) = blocked_listener.accept().await {
+                    server_blocked_hits.fetch_add(1, Ordering::Relaxed);
+                    let _ = socket
+                        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\nsecret")
+                        .await;
+                }
+            });
+
+            let redirector = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let redirector_addr = redirector.local_addr().unwrap();
+            let redirect_targets = Arc::new(vec![
+                format!("http://{blocked_addr}/secret"),
+                "http://[::1]:8080/secret".to_owned(),
+                "http://169.254.169.254/latest/meta-data/".to_owned(),
+            ]);
+            let targets_for_server = redirect_targets.clone();
+            tauri::async_runtime::spawn(async move {
+                while let Ok((mut socket, _)) = redirector.accept().await {
+                    let targets = targets_for_server.clone();
+                    tokio::spawn(async move {
+                        let mut buf = vec![0; 2048];
+                        let size = socket.read(&mut buf).await.unwrap_or(0);
+                        let req = String::from_utf8_lossy(&buf[..size]);
+                        let idx = if req.starts_with("GET /to-v6 ") {
+                            1
+                        } else if req.starts_with("GET /to-imds ") {
+                            2
+                        } else {
+                            0
+                        };
+                        let response = format!(
+                            "HTTP/1.1 302 Found\r\nLocation: {}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                            targets[idx]
+                        );
+                        let _ = socket.write_all(response.as_bytes()).await;
+                    });
+                }
+            });
+
+            let client = build_upstream_client_builder().build().unwrap();
+            let strict_entry = test_stream_entry(
+                format!("http://{redirector_addr}/to-loopback"),
+                HashMap::new(),
+            );
+            assert!(
+                send_upstream_from(&client, &strict_entry, &strict_entry.url, None, &UpstreamValidationPolicy::default())
+                    .await
+                    .is_err()
+            );
+
+            let policy = UpstreamValidationPolicy::parse("127.0.0.1");
+            for path in ["/to-loopback", "/to-v6", "/to-imds"] {
+                let url = format!("http://{redirector_addr}{path}");
+                let entry = test_stream_entry(url.clone(), HashMap::new());
+                let result =
+                    send_upstream_from(&client, &entry, &url, None, &policy).await;
+                assert!(
+                    result.is_err(),
+                    "expected redirect from {path} to be rejected"
+                );
+            }
+            assert_eq!(blocked_hits.load(Ordering::Relaxed), 0);
+        });
+    }
+
+    #[test]
+    fn send_upstream_from_strips_sensitive_headers_across_origins_and_downgrades() {
+        test_runtime().block_on(async {
+            let target_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let target_addr = target_listener.local_addr().unwrap();
+            let target_received_headers: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+            let target_headers_for_server = target_received_headers.clone();
+            tauri::async_runtime::spawn(async move {
+                while let Ok((mut socket, _)) = target_listener.accept().await {
+                    let captured = target_headers_for_server.clone();
+                    tokio::spawn(async move {
+                        let mut buf = vec![0; 4096];
+                        let size = socket.read(&mut buf).await.unwrap_or(0);
+                        let req = String::from_utf8_lossy(&buf[..size]).into_owned();
+                        captured.lock().unwrap().push(req);
+                        let _ = socket
+                            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\ndata")
+                            .await;
+                    });
+                }
+            });
+
+            let origin_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let origin_addr = origin_listener.local_addr().unwrap();
+            let origin_received_headers: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+            let origin_headers_for_server = origin_received_headers.clone();
+            tauri::async_runtime::spawn(async move {
+                while let Ok((mut socket, _)) = origin_listener.accept().await {
+                    let captured = origin_headers_for_server.clone();
+                    tokio::spawn(async move {
+                        let mut buf = vec![0; 4096];
+                        let size = socket.read(&mut buf).await.unwrap_or(0);
+                        let req = String::from_utf8_lossy(&buf[..size]).into_owned();
+                        captured.lock().unwrap().push(req);
+                        let response = format!(
+                            "HTTP/1.1 302 Found\r\nLocation: http://{target_addr}/final\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        );
+                        let _ = socket.write_all(response.as_bytes()).await;
+                    });
+                }
+            });
+
+            let mut headers = HashMap::new();
+            let extra_headers = ["Proxy-Authorization", "X-API-Key", "x-AuTh-ToKeN"];
+            for name in extra_headers {
+                headers.insert(name.to_owned(), "fixture".to_owned());
+            }
+            headers.insert("Authorization".to_owned(), "Bearer test-value".to_owned());
+            headers.insert("Cookie".to_owned(), "session=fixture".to_owned());
+            headers.insert("Referer".to_owned(), "https://drive.example.com/private".to_owned());
+            headers.insert("User-Agent".to_owned(), "StreamerTest/1.0".to_owned());
+
+            let client = build_upstream_client_builder().build().unwrap();
+            let policy = UpstreamValidationPolicy::parse("127.0.0.1");
+
+            let origin_url = format!("http://{origin_addr}/start");
+            let entry = test_stream_entry(origin_url.clone(), headers.clone());
+            let response =
+                send_upstream_from(&client, &entry, &origin_url, None, &policy)
+                    .await
+                    .unwrap();
+            assert_eq!(response.status(), reqwest::StatusCode::OK);
+
+            let origin_req = origin_received_headers.lock().unwrap()[0].to_ascii_lowercase();
+            assert!(origin_req.contains("authorization: bearer test-value"));
+            assert!(origin_req.contains("cookie: session=fixture"));
+            assert!(origin_req.contains("referer: https://drive.example.com/private"));
+            assert!(origin_req.contains("user-agent: streamertest/1.0"));
+
+            let target_req = target_received_headers.lock().unwrap()[0].to_ascii_lowercase();
+            assert!(!target_req.contains("authorization:"));
+            assert!(!target_req.contains("cookie:"));
+            assert!(!target_req.contains("referer:"));
+            assert!(target_req.contains("user-agent: streamertest/1.0"));
+
+            let downgrade_entry = test_stream_entry(
+                format!("https://{target_addr}/start"),
+                headers,
+            );
+            let http_target_url = format!("http://{target_addr}/downgraded");
+            let response = send_upstream_from(
+                &client,
+                &downgrade_entry,
+                &http_target_url,
+                None,
+                &policy,
+            )
+            .await
+            .unwrap();
+            assert_eq!(response.status(), reqwest::StatusCode::OK);
+
+            let downgrade_req = target_received_headers.lock().unwrap()[1].to_ascii_lowercase();
+            assert!(!downgrade_req.contains("authorization:"));
+            for name in extra_headers {
+                let header = format!("{}: fixture", name.to_ascii_lowercase());
+                assert!(origin_req.contains(&header));
+                assert!(!target_req.contains(&header));
+                assert!(!downgrade_req.contains(&header));
+            }
+            assert!(!downgrade_req.contains("cookie:"));
+            assert!(!downgrade_req.contains("referer:"));
+            assert!(downgrade_req.contains("user-agent: streamertest/1.0"));
+        });
+    }
+
+    #[test]
+    fn send_upstream_response_clears_invalid_cached_resolved_url() {
+        test_runtime().block_on(async {
+            let (upstream, hits) = virtual_upstream(16, None).await;
+            let state = test_state_allowing_loopback();
+            let registered = register_stream(&state, test_request(upstream.clone(), Some(16)))
+                .await
+                .unwrap();
+            let entry = state
+                .inner
+                .lock()
+                .unwrap()
+                .streams
+                .get(&registered.stream_id)
+                .unwrap()
+                .clone();
+
+            *entry.resolved_url.write().await =
+                Some("http://169.254.169.254/latest/meta-data/".to_owned());
+
+            let response = send_upstream_response(&state, &entry, Some((0, 3)))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), reqwest::StatusCode::PARTIAL_CONTENT);
+            assert!(entry.resolved_url.read().await.is_none());
+            assert_eq!(hits.load(Ordering::Relaxed), 1);
+        });
     }
     #[test]
     fn range_parser() {

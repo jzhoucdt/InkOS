@@ -35,13 +35,16 @@ export interface WebPaneNavigation {
 }
 
 const nativeWebPane = {
-  open: (paneId: string, url: string, bounds: WebPaneBounds, onNavigation: (state: WebPaneNavigation) => void) =>
-    invoke<void>('web_pane_open', { paneId, url, bounds, onNavigation: new Channel(onNavigation) }),
+  open: (paneId: string, url: string, bounds: WebPaneBounds, onNavigation: (state: WebPaneNavigation) => void,
+    profileScope?: string) =>
+    invoke<void>('web_pane_open', { paneId, url, bounds, onNavigation: new Channel(onNavigation), profileScope }),
   navigate: (paneId: string, url: string) => invoke<void>('web_pane_navigate', { paneId, url }),
   control: (paneId: string, action: WebPaneAction) => invoke<void>('web_pane_navigate', { paneId, action }),
   openExternal: (paneId: string) => invoke<void>('web_pane_open_external', { paneId }),
   setBounds: (paneId: string, bounds: WebPaneBounds) => invoke<void>('web_pane_set_bounds', { paneId, bounds }),
   close: (paneId: string) => invoke<void>('web_pane_close', { paneId }),
+  closeAll: () => invoke<void>('web_pane_close_all'),
+  clearProfile: (profileScope?: string) => invoke<void>('web_pane_clear_profile', { profileScope }),
   getAnchor: (paneId: string) => invoke<WebPaneAnchor>('web_pane_get_anchor', { paneId }),
   seekAnchor: (paneId: string, anchor: WebPaneAnchor) => invoke<void>('web_pane_seek_anchor', { paneId, anchor }),
   captureRegion: (paneId: string, region?: WebPaneBounds) =>

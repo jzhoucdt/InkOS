@@ -2,6 +2,7 @@ import { CloudUpload, FolderLock, ShieldAlert } from 'lucide-react';
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { LiquidPillButton } from '../ui/glass/LiquidPillButton';
 import { Dialog } from './Dialog';
+import { WindowControls, WindowDragRegion } from './WindowControls';
 import './logoutConfirmModals.css';
 
 const logoutRequestEvent = 'folven-canvas:request-account-logout';
@@ -169,17 +170,29 @@ export function LogoutConfirmModals(props: LogoutConfirmModalsProps) {
   </Dialog>;
 }
 
-export function SessionRevokedGate({ onLogin }: { onLogin: () => void }) {
+export function SessionRevokedGate({ onLogin, onUseLocal, onQuit }: {
+  onLogin: () => void;
+  onUseLocal?: () => void;
+  onQuit?: () => void;
+}) {
   const titleId = useId();
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => { heading.current?.focus(); }, []);
 
   return <main className="ink-session-revoked-gate" aria-labelledby={titleId}>
+    <header className="ink-session-revoked-topbar">
+      <WindowDragRegion />
+      <WindowControls />
+    </header>
     <section className="ink-session-revoked-card lg-modal ink-material-l3">
       <ShieldAlert size={28} strokeWidth={1.6} aria-hidden="true" />
       <h1 ref={heading} id={titleId} tabIndex={-1}>登录已失效</h1>
-      <p>请重新登录以访问你的工作区。</p>
-      <LiquidPillButton size="lg" variant="prominent" onClick={onLogin}>重新登录</LiquidPillButton>
+      <p>请重新登录以访问你的工作区，或先回到仅本机模式。</p>
+      <div className="ink-session-revoked-actions">
+        <LiquidPillButton size="lg" variant="prominent" onClick={onLogin}>重新登录</LiquidPillButton>
+        {onUseLocal && <LiquidPillButton size="lg" onClick={onUseLocal}>返回本机模式</LiquidPillButton>}
+        {onQuit && <LiquidPillButton variant="ghost" onClick={onQuit}>退出应用</LiquidPillButton>}
+      </div>
     </section>
   </main>;
 }

@@ -28,8 +28,9 @@ import subprocess
 import tempfile
 import time
 import uuid
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 try:  # resource 模块在 Windows 上不存在
     import resource  # type: ignore

@@ -14,6 +14,8 @@ import {
   getDualXhrHeader,
   readErrorCodeHeader,
 } from './headers';
+import { normalizeSyncUrl } from './syncConfig';
+export { normalizeSyncUrl } from './syncConfig';
 
 export const SYNC_IDLE_TIMEOUT_MS = 45_000;
 /** 快照上传是整包 JSON（大文档可达数十 MB 原始体积），15s 默认超时必然误杀。 */
@@ -468,6 +470,7 @@ export interface SyncOperation {
   via?: 'gui' | 'mcp' | 'api';
   batchId?: string;
   baseVersion?: number;
+  ownerAccountId?: string | null;
   lastConflict?: { code: string; opId?: string; collection?: string; clientRequestId?: string; attempts?: number; at: number };
 }
 
@@ -573,19 +576,6 @@ export function isSameTrustedOrigin(targetServerUrl: string, trustedServerUrl?: 
   }
 }
 
-export function normalizeSyncUrl(serverUrl: string): string {
-  const input = serverUrl.trim();
-  const relative = !/^[a-z][a-z\d+.-]*:/i.test(input);
-  const error = new Error('同步服务器地址须为同源路径或 HTTP / HTTPS URL');
-  if (input.includes('\\') || (relative ? input.startsWith('//') : !/^https?:\/\//i.test(input))) throw error;
-  const origin = globalThis.location?.origin;
-  let url: URL;
-  try { url = new URL(input, relative && origin ? `${origin}/` : undefined); } catch { throw error; }
-  if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password ||
-      url.search || url.hash || (relative && url.origin !== origin)) throw error;
-  return url.href.replace(/\/+$/, '');
-}
-
 function phoneAuthPath(basePath: string, suffix: string): string {
   const path = basePath.trim().replace(/^\/+|\/+$/g, '');
   if (!path || /[\\?#:]/.test(path) || path.split('/').some((part) => /^\.{1,2}$/.test(part))) {
@@ -621,6 +611,15 @@ export async function encodeSnapshotBody(
 
 let authenticatedRequests = new AbortController();
 const syncRequestHeaders = new WeakSet<Headers>();
+const transientAuthResponses = new WeakSet<Response>();
+
+export function markTransientAuthResponse(response: Response): void {
+  transientAuthResponses.add(response);
+}
+
+export function isTransientAuthResponse(response: Response): boolean {
+  return transientAuthResponses.has(response);
+}
 
 export function isObservedSyncRequest(headers?: HeadersInit): boolean {
   return headers instanceof Headers && syncRequestHeaders.has(headers);
@@ -688,7 +687,7 @@ export function createSyncClient(config: SyncConfig, { notifyQuota = true, repor
       const body: unknown = await response.json().catch(() => undefined);
       const error = responseError(response.status, body, headers.get('X-Client-Request-Id') ?? undefined, notifyQuota,
         readErrorCodeHeader(response.headers) ?? undefined, response.headers.get('Retry-After'));
-      if (headers.has('Authorization') && !response.redirected && isSameTrustedOrigin(response.url || base, base)) {
+      if (headers.has('Authorization') && !response.redirected && !isTransientAuthResponse(response) && isSameTrustedOrigin(response.url || base, base)) {
         reportAuthenticatedError(error);
       }
       throw error;

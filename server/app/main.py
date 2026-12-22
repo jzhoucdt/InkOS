@@ -986,7 +986,13 @@ def create_app(
     @app.get("/api/auth/me")
     def me(account: Annotated[str, Depends(owner)]):
         row = db.get_account_by_id(account)
-        return {"accountId": account, "username": row["username"] if row else account}
+        username = row["username"] if row else account
+        if isinstance(username, str) and (
+            username.lower().startswith("dailyos:")
+            or (not row and re.fullmatch(r"[0-9a-f]{32}|[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}", username, re.I))
+        ):
+            username = None
+        return {"accountId": account, "username": username}
 
     @app.post("/api/auth/logout")
     def logout(_account: Annotated[str, Depends(owner)], authorization: Annotated[str | None, Header()] = None):

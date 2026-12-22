@@ -6,6 +6,7 @@ import { shapePaint, traceShapeStroke, type StrokePath } from './shapePaint';
 
 const paths = new WeakMap<Stroke | PreparedStrokeGeometry, Path2D>();
 const preparedByStroke = new WeakMap<Stroke, PreparedStrokeGeometry>();
+const darkSurfaceColors = new Map<string, string>();
 
 function arrow(path: StrokePath, start: Point, end: Point, size: number): void {
   const direction = Math.atan2(end.y - start.y, end.x - start.x);
@@ -142,7 +143,16 @@ function dimmedStrokeColor(color: string, darkPaper: boolean): string {
 /** Auto-adapts dark neutral ink (black/charcoal) to crisp chalk-white on dark paper, matching Apple Notes/Freeform. */
 export function adaptStrokeColorForSurface(color: string, isDarkSurface: boolean, brushKind: Stroke['brush']['kind']): string {
   if (!isDarkSurface || brushKind === 'highlighter' || brushKind === 'neon') return color;
+  const cached = darkSurfaceColors.get(color);
+  if (cached !== undefined) return cached;
   if (!/^#(?:[\da-f]{3,4}|[\da-f]{6}|[\da-f]{8})$/i.test(color)) return color;
+  const adapted = adaptDarkInk(color);
+  if (darkSurfaceColors.size >= 128) darkSurfaceColors.clear();
+  darkSurfaceColors.set(color, adapted);
+  return adapted;
+}
+
+function adaptDarkInk(color: string): string {
   const hex = color.length <= 5 ? Array.from(color.slice(1), (digit) => digit.repeat(2)).join('') : color.slice(1);
   const red = Number.parseInt(hex.slice(0, 2), 16);
   const green = Number.parseInt(hex.slice(2, 4), 16);

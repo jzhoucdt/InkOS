@@ -100,7 +100,7 @@ fn validate_external_url(raw: &str) -> Result<url::Url, String> {
     if parsed.scheme() != "https" && !local_http {
         return Err("外部 URL 必须使用 HTTPS".to_owned());
     }
-    if parsed.host_str().map_or(true, str::is_empty) {
+    if parsed.host_str().is_none_or(str::is_empty) {
         return Err("URL 必须包含主机名".to_owned());
     }
     if !parsed.username().is_empty() || parsed.password().is_some() {
@@ -148,7 +148,7 @@ fn open_system_url(parsed: &url::Url) -> Result<(), String> {
         if result.0 as isize <= 32 {
             return Err("无法打开系统浏览器".to_owned());
         }
-        return Ok(());
+        Ok(())
     }
 
     #[cfg(target_os = "macos")]
@@ -157,7 +157,7 @@ fn open_system_url(parsed: &url::Url) -> Result<(), String> {
             .arg(parsed.as_str())
             .spawn()
             .map_err(|error| format!("无法打开系统浏览器: {error}"))?;
-        return Ok(());
+        Ok(())
     }
 
     #[cfg(target_os = "linux")]
@@ -166,7 +166,7 @@ fn open_system_url(parsed: &url::Url) -> Result<(), String> {
             .arg(parsed.as_str())
             .spawn()
             .map_err(|error| format!("无法打开系统浏览器: {error}"))?;
-        return Ok(());
+        Ok(())
     }
 
     #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
@@ -230,14 +230,14 @@ fn reveal_main_window(app: &AppHandle) {
 
 #[cfg(desktop)]
 fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
-    let show = MenuItem::with_id(app, "show", "打开 Folven Canvas", true, None::<&str>)?;
+    let show = MenuItem::with_id(app, "show", "打开 素幅 · Folven Canvas", true, None::<&str>)?;
     let sync = MenuItem::with_id(app, "sync", "立即同步", true, None::<&str>)?;
     let separator = PredefinedMenuItem::separator(app)?;
     let quit = MenuItem::with_id(app, "quit", "完全退出", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&show, &sync, &separator, &quit])?;
 
     let mut tray = TrayIconBuilder::with_id("folven-canvas-tray")
-        .tooltip("Folven Canvas · 后台同步与 P2P 加速")
+        .tooltip("素幅 · Folven Canvas · 后台同步与 P2P 加速")
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id().as_ref() {
@@ -423,6 +423,10 @@ pub fn run() {
             web_pane::web_pane_set_bounds,
             #[cfg(desktop)]
             web_pane::web_pane_close,
+            #[cfg(desktop)]
+            web_pane::web_pane_close_all,
+            #[cfg(desktop)]
+            web_pane::web_pane_clear_profile,
             #[cfg(desktop)]
             web_pane::web_pane_get_anchor,
             #[cfg(desktop)]
