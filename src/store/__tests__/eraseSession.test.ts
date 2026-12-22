@@ -1,10 +1,10 @@
 import 'fake-indexeddb/auto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { inkDb } from '../../db/inkDb';
-import { computePointsBBox } from '../../engine/spatialIndex';
+import { computePointsBBox, StrokeSpatialIndex } from '../../engine/spatialIndex';
 import type { CanvasImage, MarkdownNote, PdfClipCard, Stroke, StrokePoint } from '../../types/ink';
 import { newDocument } from '../library';
-import { strokesWithErasePreview, useInkStore, type ErasePreviewChange } from '../useInkStore';
+import { applyChanges, strokesWithErasePreview, useInkStore, type ErasePreviewChange } from '../useInkStore';
 
 const target = 'pdf-page:erase-test:1';
 const otherPage = 'pdf-page:erase-test:2';
@@ -333,5 +333,169 @@ describe('live stroke erase sessions', () => {
     expect(readLiveStrokes()).toEqual([first, second]);
     expect(state().undoByTarget[target]).toBeUndefined();
     unsubscribe();
+  });
+
+  it('reuses cached target StrokeSpatialIndex with zero full rebuilds across repeated erase sessions, commits, adds, undo, and redo', () => {
+    const initial = Array.from({ length: 200 }, (_, index) => line(`s-${index}`, index * 15));
+    useInkStore.setState({ strokesByTarget: { [target]: initial } });
+
+    const loadSpy = vi.spyOn(StrokeSpatialIndex.prototype, 'load');
+    const { beginEraseSession, applyLiveErase, commitEraseSession, cancelEraseSession, addStroke, undo, redo } = state();
+
+    beginEraseSession(target);
+    expect(loadSpy).toHaveBeenCalledTimes(1);
+    cancelEraseSession(target);
+
+    beginEraseSession(target);
+    expect(loadSpy).toHaveBeenCalledTimes(1);
+    applyLiveErase(target, [{ x: 50, y: 0 }], 5, 'partial');
+    commitEraseSession(target);
+
+    beginEraseSession(target);
+    expect(loadSpy).toHaveBeenCalledTimes(1);
+    applyLiveErase(target, [{ x: 10, y: 0 }], 5, 'stroke');
+    const afterFragmentErase = readLiveStrokes();
+    expect(afterFragmentErase.filter((candidate) => candidate.points[0].y === 0)).toHaveLength(1);
+    commitEraseSession(target);
+
+    const added = line('added-after', -40);
+    addStroke(added);
+    beginEraseSession(target);
+    expect(loadSpy).toHaveBeenCalledTimes(1);
+    applyLiveErase(target, [{ x: 50, y: -40 }], 5, 'stroke');
+    expect(readLiveStrokes()).not.toContain(added);
+    cancelEraseSession(target);
+
+    undo(target);
+    beginEraseSession(target);
+    expect(loadSpy).toHaveBeenCalledTimes(1);
+    cancelEraseSession(target);
+
+    redo(target);
+    beginEraseSession(target);
+    expect(loadSpy).toHaveBeenCalledTimes(1);
+    applyLiveErase(target, [{ x: 50, y: -40 }], 5, 'stroke');
+    expect(readLiveStrokes()).not.toContain(added);
+    cancelEraseSession(target);
+  });
+
+  it('reverts temporary preview fragments on cancelEraseSession so the next session hits restored originals with no ghost hits', () => {
+    const first = line('first', 0);
+    useInkStore.setState({ strokesByTarget: { [target]: [first] } });
+    const { beginEraseSession, applyLiveErase, cancelEraseSession, commitEraseSession } = state();
+
+    beginEraseSession(target);
+    applyLiveErase(target, [{ x: 50, y: 0 }], 5, 'partial');
+    expect(readLiveStrokes()).toHaveLength(2);
+    cancelEraseSession(target);
+    expect(readStrokes()).toEqual([first]);
+
+    beginEraseSession(target);
+    applyLiveErase(target, [{ x: 50, y: 0 }], 4, 'stroke');
+    expect(readLiveStrokes()).toEqual([]);
+    commitEraseSession(target);
+    expect(readStrokes()).toEqual([]);
+  });
+
+  it('clears cached target spatial indexes on evictWorkspaceFromMemory and clearAccountWorkspaceMemory', async () => {
+    const doc = newDocument('pdf', 'Evict test', 'evict-doc');
+    const evictTarget = `pdf-page:${doc.id}:1` as const;
+    const strokeOnEvict = { ...line('evict-stroke', 0), targetId: evictTarget };
+    useInkStore.setState({
+      documents: [doc],
+      hydratedWorkspaceIds: [doc.id],
+      strokesByTarget: { [evictTarget]: [strokeOnEvict] },
+    });
+
+    const loadSpy = vi.spyOn(StrokeSpatialIndex.prototype, 'load');
+    const { beginEraseSession, cancelEraseSession, evictWorkspaceFromMemory, clearAccountWorkspaceMemory } = state();
+
+    beginEraseSession(evictTarget);
+    cancelEraseSession(evictTarget);
+    expect(loadSpy).toHaveBeenCalledTimes(1);
+
+    await evictWorkspaceFromMemory(doc.id, { deleted: true });
+    useInkStore.setState({ strokesByTarget: { [evictTarget]: [strokeOnEvict] } });
+    beginEraseSession(evictTarget);
+    cancelEraseSession(evictTarget);
+    expect(loadSpy).toHaveBeenCalledTimes(2);
+
+    clearAccountWorkspaceMemory();
+    useInkStore.setState({ strokesByTarget: { [evictTarget]: [strokeOnEvict] } });
+    beginEraseSession(evictTarget);
+    cancelEraseSession(evictTarget);
+    expect(loadSpy).toHaveBeenCalledTimes(3);
+  });
+
+  it('keeps a same-ID replacement when canceling a partial erase after an external update', () => {
+    const first = line('changed', 0);
+    const moved = line('changed', 50);
+    const { beginEraseSession, applyLiveErase, cancelEraseSession } = state();
+    useInkStore.setState({ strokesByTarget: { [target]: [first] } });
+    beginEraseSession(target);
+    applyLiveErase(target, [{ x: 50, y: 0 }], 5, 'partial');
+    expect(readLiveStrokes()).toHaveLength(2);
+    useInkStore.setState({ strokesByTarget: { [target]: [moved] } });
+    applyLiveErase(target, [{ x: 50, y: 0 }], 5, 'stroke');
+    cancelEraseSession(target);
+    beginEraseSession(target);
+    applyLiveErase(target, [{ x: 50, y: 50 }], 5, 'stroke');
+    expect(readLiveStrokes()).toEqual([]);
+  });
+});
+
+describe('applyChanges parity with legacy splice', () => {
+  type Item = { id: string; value: number };
+  type Change = { entity: Item; index: number };
+  const item = (id: string, value = 0): Item => ({ id, value });
+  const base = Array.from({ length: 10 }, (_, index) => item(`s-${index}`, index));
+
+  function referenceSplice(items: Item[] | undefined, removed: Change[], inserted: Change[]): Item[] {
+    const replacedIds = new Set([...removed, ...inserted].map(({ entity }) => entity.id));
+    const next = (items ?? []).filter(({ id }) => !replacedIds.has(id));
+    for (const { entity, index } of inserted) next.splice(index, 0, entity);
+    return next;
+  }
+
+  it.each([
+    { name: 'empty source', items: undefined, indices: [0] },
+    { name: 'ordered inserts', items: base, indices: [0, 4, 9] },
+    { name: 'beyond the end', items: base, indices: [99, 100] },
+    { name: 'duplicate indices', items: base, indices: [2, 2] },
+    { name: 'non-monotonic indices', items: base, indices: [6, 1, 4] },
+    { name: 'negative indices', items: base, indices: [2, -1, -20] },
+    { name: 'fractional indices', items: base, indices: [1.5, 3] },
+  ])('matches splice for $name', ({ items, indices }) => {
+    const inserted = indices.map((index, order) => ({ entity: item(`insert-${order}`), index }));
+    const expected = referenceSplice(items, [], inserted);
+    expect(applyChanges(items, [], inserted)).toStrictEqual(expected);
+  });
+
+  it('matches erase-only and same-ID replacement edits', () => {
+    const removed = [2, 5].map((index) => ({ entity: base[index], index }));
+    const inserted = [{ entity: item(base[3].id, 42), index: 4 }];
+    expect(applyChanges(base, removed, [])).toStrictEqual(referenceSplice(base, removed, []));
+    expect(applyChanges(base, removed, inserted)).toStrictEqual(referenceSplice(base, removed, inserted));
+  });
+
+  it('matches splice through a 2,000-stroke erase, undo and redo', () => {
+    const source = Array.from({ length: 2000 }, (_, index) => item(`s-${index}`, index));
+    const removed: Change[] = [];
+    const inserted: Change[] = [];
+    for (let index = 0; index < source.length; index += 8) {
+      const position = index + removed.length;
+      removed.push({ entity: source[index], index });
+      inserted.push({ entity: item(`left-${index}`), index: position });
+      inserted.push({ entity: item(`right-${index}`), index: position + 1 });
+    }
+    const expectedErase = referenceSplice(source, removed, inserted);
+    const expectedUndo = referenceSplice(expectedErase, inserted, removed);
+    const expectedRedo = referenceSplice(expectedUndo, removed, inserted);
+    const erased = applyChanges(source, removed, inserted);
+    expect(erased).toStrictEqual(expectedErase);
+    const undone = applyChanges(erased, inserted, removed);
+    expect(undone).toStrictEqual(expectedUndo);
+    expect(undone).toStrictEqual(source);
+    expect(applyChanges(undone, removed, inserted)).toStrictEqual(expectedRedo);
   });
 });

@@ -408,6 +408,47 @@
 .settings-sync-mode-radio { width: 16px; height: 16px; flex: 0 0 16px; border: 1px solid var(--fv-border-hair); border-radius: 50%; }
 .settings-sync-mode[aria-checked="true"] .settings-sync-mode-radio { border: 5px solid var(--fv-accent-fill, #0a0a0a); }
 
+.ink-server-switch-dialog.ink-dialog {
+  --lg-modal-bg: light-dark(rgb(250 251 254 / 96%), rgb(29 31 37 / 97%));
+  background: var(--lg-modal-bg);
+}
+.ink-server-switch-dialog .ink-dialog-body {
+  display: grid;
+  gap: 12px;
+  padding-block: 22px 14px;
+}
+.server-switch-title {
+  font-size: 17px;
+  font-weight: 650;
+  line-height: 1.4;
+}
+.ink-server-switch-dialog p {
+  margin: 0;
+  color: var(--ink-text-secondary);
+  font-size: 13px;
+  line-height: 1.6;
+}
+.server-switch-destination {
+  display: grid;
+  gap: 2px;
+  overflow-wrap: anywhere;
+}
+.server-switch-field {
+  display: grid;
+  gap: 6px;
+  color: var(--ink-text-primary);
+}
+.server-switch-field input { width: 100%; }
+.ink-server-switch-dialog .server-switch-warning {
+  padding: 8px 10px;
+  border: 1px solid var(--fv-warn-border);
+  border-radius: var(--fv-radius-control, 10px);
+  background: var(--fv-warn-bg);
+  color: var(--fv-warn);
+}
+.ink-server-switch-dialog .server-switch-error { color: var(--fv-danger); }
+.server-switch-actions { display: grid; gap: 7px; }
+
 
 .settings-rail-nav > .lg-sel-lens-prominent {
   --lg-prominent-bg: var(--fv-accent-fill);

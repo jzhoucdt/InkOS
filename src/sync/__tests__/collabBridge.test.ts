@@ -776,7 +776,8 @@ it('keeps owner document operations pending during sync catch-up and sends them 
   const config = { serverUrl, authToken: 'owner-token' };
   const scope = await workspaceSync.ownerRoomVersionScope(config);
   await personalDb.kv.put({ key: `workspace-sync:${scope}`, value: {
-    cursor: 100, metadataBootstrapped: true, dirtySnapshots: {}, snapshotDates: {},
+    cursor: 100, metadataBootstrapped: true, metadataReconcileVersion: workspaceSync.METADATA_RECONCILE_VERSION,
+    dirtySnapshots: {}, snapshotDates: {},
   } });
   const offlineNote = note('offline-note', 'Queued before sync');
   await personalDb.syncOps.put(createSyncOperation('notes', workspaceId, offlineNote.id, offlineNote));

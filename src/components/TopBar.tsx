@@ -371,11 +371,11 @@ export function TopBar({ zoom, onZoomChange, onFit, onOpen, onSettings, onCloudA
           <MenuRow icon={ScanSearch} label="搜索与命令" hint="Ctrl K" onClick={onCommand} />
           <MenuRow icon={Settings} label="设置" onClick={onSettings} />
           <RecentDropdown />
-          <MenuRow icon={Maximize2} label="禅模式" hint="Tab" onClick={() => setZen(true)} />
+          <MenuRow icon={Maximize2} label="禅模式" hint="Ctrl Shift \" onClick={() => setZen(true)} />
           <MenuRow icon={CircleHelp} label="关于与开源致谢" onClick={onAbout} />
         </div>
       </Popover>
-      <button type="button" onClick={() => setZen(true)} title="禅模式 (Tab)" aria-label="禅模式"
+      <button type="button" onClick={() => setZen(true)} title="禅模式 (Ctrl+Shift+\)" aria-label="禅模式"
         className="ws-icon-button ws-compact-action grid h-7 w-7 shrink-0 place-items-center">
         <Maximize2 className={icon} strokeWidth={1.5} />
       </button>

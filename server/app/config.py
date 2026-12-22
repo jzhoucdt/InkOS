@@ -1,5 +1,7 @@
 """Runtime capacity settings for the sync server."""
 
+from functools import lru_cache
+from ipaddress import IPv4Network, IPv6Network, ip_network
 import os
 
 
@@ -34,3 +36,22 @@ def web_video_proxy_allowed(mode: str, allowed_for_user: bool, role: str | None)
     if not allowed_for_user or mode == "disabled":
         return False
     return mode == "all" or (mode == "owner_only" and role == "owner")
+
+
+@lru_cache(maxsize=16)
+def _parse_trusted_proxy_networks(raw: str) -> tuple[IPv4Network | IPv6Network, ...]:
+    networks: list[IPv4Network | IPv6Network] = []
+    for item in raw.split(","):
+        entry = item.strip()
+        if not entry:
+            continue
+        try:
+            networks.append(ip_network(entry, strict=False))
+        except ValueError:
+            continue
+    return tuple(networks)
+
+
+def trusted_proxy_networks() -> tuple[IPv4Network | IPv6Network, ...]:
+    """Return configured trusted reverse-proxy networks from INKOS_TRUSTED_PROXY_CIDRS."""
+    return _parse_trusted_proxy_networks(os.environ.get("INKOS_TRUSTED_PROXY_CIDRS", ""))
