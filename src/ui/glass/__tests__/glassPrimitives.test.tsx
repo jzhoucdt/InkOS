@@ -292,6 +292,11 @@ describe('Liquid Glass optical primitives', () => {
     expect(opticsSource).not.toMatch(/data-glass-motion="active"[^}]*rgba\(252,\s*252,\s*254/s);
   });
 
+  it('fades capsules without changing hit testing for them or their descendants', () => {
+    expect(opticsSource).toMatch(/\.is-proximity-faded\s*\{\s*opacity:\s*0\.14\s*!important;\s*\}/);
+    expect(opticsSource).not.toMatch(/\.is-proximity-faded\b[^}]*pointer-events\s*:/i);
+  });
+
   it('keeps syncing transfer pill glass backdrop-filter and refraction intact', () => {
     expect(transferPillSource).toMatch(/data-transfer-state="syncing"\]\s+\.transfer-pill-ring[^}]*isolation:\s*isolate/s);
     expect(transferPillSource).not.toMatch(/data-transfer-state="syncing"[^}]*backdrop-filter:\s*none/s);
