@@ -339,7 +339,6 @@ html[data-ink-lock="writing"] .lg-lens::after {
 }
 .is-proximity-faded {
   opacity: 0.14 !important;
-  pointer-events: none !important;
 }
 .lg-seg { position: relative; isolation: isolate; display: inline-flex; border-radius: var(--r-pill); background: var(--lg-track-bg); }
 .lg-seg > button { position: relative; z-index: 2; background: transparent; border: 0; }
