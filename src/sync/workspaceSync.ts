@@ -19,7 +19,7 @@ import { stripLegacyTranscriptionStrokeIds } from '../engine/transcriptionFinger
 import { multiWindowSync } from './multiWindowSync';
 import { assemblePdf, cachedPdfLength } from './pdfChunkCache';
 import { cancelBlobUploadsForDocuments, uploadBlobSmart } from './smartBlobUpload';
-import { ensurePreCloudMergeSafetySnapshot } from './localSafetySnapshot';
+import { verifyPreCloudMergeSafetySnapshot } from './localSafetySnapshot';
 import {
   isRemoteSessionState, isSessionStateOperation, persistRemoteSessionState, processRemoteSessionHandoff, REMOTE_SESSION_KV_KEY,
 } from './sessionHandoff';
@@ -66,6 +66,7 @@ const dataTables = [inkDb.documents, inkDb.folders, ...inkCollections.map((name)
 const syncTables = [inkDb.syncOps, inkDb.syncVersions, inkDb.kv];
 const seedBatchSize = 200;
 const PUSH_BATCH_BYTE_BUDGET = 1.5 * 1024 * 1024;
+const utf8Encoder = new TextEncoder();
 export const LAGGING_BOOTSTRAP_CURSOR_GAP = 2000;
 export const METADATA_RECONCILE_VERSION = 1;
 const blobKeyPattern = /^[a-f0-9]{64}$/;
@@ -225,16 +226,25 @@ async function blockedAccountIds(db: InkOSDB, ids: string[], accountId: string |
 
 async function claimCloudRecords(accountId: string | undefined) {
   if (!accountId) return;
-  await inkDb.transaction('rw', [inkDb.documents, inkDb.folders], async () => {
+
+  async function eligibleDocuments() {
     const docs = await inkDb.documents.toArray();
+    if (docs.every((doc) => doc.ownerAccountId)) return [];
     const blocked = localOnlyDocumentIds(docs);
     const locked = new Set(docs.filter((doc) => !belongsToSyncAccount(doc, accountId)).map(({ id }) => id));
-    const eligible = docs.filter((doc) => !doc.ownerAccountId && !blocked.has(doc.id) &&
+    return docs.filter((doc) => !doc.ownerAccountId && !blocked.has(doc.id) &&
       !locked.has(doc.parentWorkspaceId ?? '') && !isStarterBoard(doc));
+  }
+
+  if (!(await eligibleDocuments()).length) return;
+  await inkDb.transaction('rw', [inkDb.documents, inkDb.folders], async () => {
+    const eligible = await eligibleDocuments();
+    if (!eligible.length) return;
     await inkDb.documents.bulkPut(eligible.map((doc) => ({ ...doc, ownerAccountId: accountId })));
     const ownedFolderIds = new Set(eligible.flatMap(({ folderId }) => folderId ? [folderId] : []));
+    if (!ownedFolderIds.size) return;
     const folders = await inkDb.folders.filter((folder) => !folder.ownerAccountId && ownedFolderIds.has(folder.id)).toArray();
-    await inkDb.folders.bulkPut(folders.map((folder) => ({ ...folder, ownerAccountId: accountId })));
+    if (folders.length) await inkDb.folders.bulkPut(folders.map((folder) => ({ ...folder, ownerAccountId: accountId })));
   });
 }
 
@@ -883,31 +893,30 @@ async function pushLocalChanges(config: SyncConfig, client: Client, scope: strin
   const sessionGroup = groups.find(({ newest }) => isSessionStateOperation(newest) && isRemoteSessionState(newest.value));
   const session = sessionGroup?.newest.value;
   const operationGroups = groups.filter((group) => group !== sessionGroup && !group.newest.lastConflict);
-  let batchCount = 0;
-  let countedGroups = 0;
-  let countedBytes = 0;
-  for (const group of operationGroups) {
-    const size = new TextEncoder().encode(JSON.stringify(outgoingOperation(group.newest))).length;
-    if (countedGroups && (countedGroups >= 75 || countedBytes + size > PUSH_BATCH_BYTE_BUDGET)) {
-      batchCount++;
-      countedGroups = 0;
-      countedBytes = 0;
-    }
-    countedGroups++;
-    countedBytes += size;
-    if (size > PUSH_BATCH_BYTE_BUDGET) {
-      batchCount++;
-      countedGroups = 0;
-      countedBytes = 0;
-    }
-  }
-  if (countedGroups) batchCount++;
-  let batchIndex = 0;
-  let opsProcessed = 0;
   const targetIndex = share ? operationGroups.findIndex(({ newest }) => newest.collection === 'documents' &&
     newest.entityId === share.workspaceId && newest.action === 'put') : -1;
   if (targetIndex > 0) operationGroups.unshift(...operationGroups.splice(targetIndex, 1));
+  const prepared = operationGroups.map((group) => {
+    const operation = outgoingOperation(group.newest);
+    return { ...group, operation, bytes: utf8Encoder.encode(JSON.stringify(operation)).length };
+  });
   const operationHash = (operation: SyncOperation) => operation.collection === 'documents' ? sourceHash(operation.value) : undefined;
+  const batches: (typeof prepared)[] = [];
+  for (let start = 0; start < prepared.length;) {
+    let end = start + 1;
+    let bytes = prepared[start].bytes;
+    while (end < prepared.length && end - start < 75 && bytes + prepared[end].bytes <= PUSH_BATCH_BYTE_BUDGET) {
+      bytes += prepared[end].bytes;
+      end++;
+    }
+    // Publish the workspace before preparing any unrelated source blobs.
+    if (start === 0 && targetIndex >= 0 && prepared.slice(1, end).some(({ newest }) => operationHash(newest))) end = 1;
+    batches.push(prepared.slice(start, end));
+    start = end;
+  }
+  const batchCount = batches.length;
+  let batchIndex = 0;
+  let opsProcessed = 0;
   const legacyGroup = ({ newest }: (typeof groups)[number]) => !extendedCollections.has(newest.collection);
   let sessionAcknowledged = false;
   let triedSessionWithOperations = false;
@@ -926,32 +935,19 @@ async function pushLocalChanges(config: SyncConfig, client: Client, scope: strin
     triedSessionWithOperations = true;
   }
 
-  for (let start = 0; start < operationGroups.length;) {
+  for (let batch of batches) {
     signal?.throwIfAborted();
-    let batch: typeof operationGroups = [];
-    let batchBytes = 0;
-    while (start + batch.length < operationGroups.length && batch.length < 75) {
-      const candidate = operationGroups[start + batch.length];
-      const candidateBytes = new TextEncoder().encode(JSON.stringify(outgoingOperation(candidate.newest))).length;
-      if (batch.length && batchBytes + candidateBytes > PUSH_BATCH_BYTE_BUDGET) break;
-      batch.push(candidate);
-      batchBytes += candidateBytes;
-      if (candidateBytes > PUSH_BATCH_BYTE_BUDGET) break;
-    }
-    // Publish the workspace before preparing any unrelated source blobs.
-    if (start === 0 && targetIndex >= 0 && batch.slice(1).some(({ newest }) => operationHash(newest))) batch = batch.slice(0, 1);
-    start += batch.length;
     const blocked = await blockedSyncDocumentIds(batch.map(({ newest }) => newest.documentId));
     batch = batch.filter(({ newest }) => !blocked.has(newest.documentId));
     if (!supportsExtendedCollections) batch = batch.filter(legacyGroup);
     if (!batch.length) continue;
     batchIndex++;
-    let operations = batch.map(({ newest }) => outgoingOperation(newest));
+    let operations = batch.map(({ operation }) => operation);
     onProgress?.({ stage: 'push', batchIndex, batchCount,
       opsProcessed, opsTotal: operationGroups.length, cursor: (await readState(scope))?.cursor });
     const documents = batch.filter(({ newest }) => newest.collection === 'documents').map(({ newest }) => newest.value);
     await uploadDocumentBlobs(config, client, documents, signal);
-    await uploadEntityImageBlobs(config, client, batch.map(({ newest }) => outgoingOperation(newest)), signal);
+    await uploadEntityImageBlobs(config, client, operations, signal);
     // An upload can yield long enough for Trash to supersede the queued operation.
     const allowed = await stillPushable(operations, scope);
     batch = batch.filter(({ newest }) => allowed.has(newest.opId));
@@ -981,7 +977,7 @@ async function pushLocalChanges(config: SyncConfig, client: Client, scope: strin
       supportsExtendedCollections = false;
       batch = batch.filter(legacyGroup);
       if (!batch.length) continue;
-      operations = batch.map(({ newest }) => outgoingOperation(newest));
+      operations = batch.map(({ operation }) => operation);
       await pushBatch(operations);
     }
     pushed = true;
@@ -2056,7 +2052,7 @@ export async function syncWorkspace(
       lockTimer = undefined;
     }
     signal?.throwIfAborted();
-    await ensurePreCloudMergeSafetySnapshot(config);
+    await verifyPreCloudMergeSafetySnapshot(config);
     await beginAccountScope(config, scope, generation);
     const accountId = authenticatedAccountId(config);
     await claimCloudRecords(accountId);

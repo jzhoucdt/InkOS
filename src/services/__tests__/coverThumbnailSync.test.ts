@@ -2,7 +2,7 @@
 import 'fake-indexeddb/auto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { inkDb } from '../../db/inkDb';
-import { newDocument, updateDocument } from '../../store/library';
+import { newDocument, refreshLibrary, updateDocument } from '../../store/library';
 import { useInkStore } from '../../store/useInkStore';
 import { keepaliveBody } from '../../sync/appExit';
 import { putCoalescedSyncOps, readLatestPendingSyncOps } from '../../sync/pendingSyncOps';
@@ -129,24 +129,52 @@ describe('cover thumbnail encoding and storage', () => {
     expect(bitmap.close).toHaveBeenCalledOnce();
   });
 
-  it('resamples the capture to 480px and writes one compact blob and one metadata operation for an unchanged cover', async () => {
-    const { drawImage, toBlob, encode } = mockCanvas();
-    toBlob.mockImplementation((callback) => callback(blobOf(webp)));
-    const doc = newDocument('board', 'Sketchbook', 'board');
+  it('persists a local cover through reload without encoding, queueing sync, or changing its timestamp', async () => {
+    const { drawImage, toBlob } = mockCanvas();
+    const doc = { ...newDocument('board', 'Sketchbook', 'board'), coverDataUrl: webp, coverBlobSha256: await hashOf(webp) };
     await inkDb.documents.put(doc);
     useInkStore.setState({ documents: [doc] });
 
     await Promise.all([updateDocument(doc.id, { coverDataUrl: png }, false), updateDocument(doc.id, { coverDataUrl: png }, false)]);
+
+    const saved = { ...doc, coverDataUrl: png };
+    expect(await inkDb.documents.get(doc.id)).toEqual(saved);
+    expect(useInkStore.getState().documents[0]).toEqual(saved);
+    useInkStore.setState({ documents: [] });
+    await refreshLibrary();
+    expect(useInkStore.getState().documents[0]).toMatchObject(saved);
+    expect(drawImage).not.toHaveBeenCalled();
+    expect(toBlob).not.toHaveBeenCalled();
+    expect(await inkDb.blobs.count()).toBe(0);
+    expect(await inkDb.syncOps.count()).toBe(0);
+  });
+
+  it('resamples a local capture to 480px and queues one compact thumbnail on explicit sync', async () => {
+    const { drawImage, toBlob, encode } = mockCanvas();
+    toBlob.mockImplementation((callback) => callback(blobOf(webp)));
+    const doc = { ...newDocument('board', 'Sketchbook', 'board'), coverBlobSha256: await hashOf(png) };
+    await inkDb.documents.put(doc);
+    useInkStore.setState({ documents: [doc] });
+
+    await updateDocument(doc.id, { coverDataUrl: png }, false);
+    await updateDocument(doc.id, { coverDataUrl: png }, true);
     const hash = await hashOf(webp);
     expect(drawImage).toHaveBeenCalledExactlyOnceWith(expect.anything(), 0, 0, 480, 270);
     expect(toBlob).toHaveBeenCalledExactlyOnceWith(expect.any(Function), 'image/webp', 0.78);
     expect(encode).not.toHaveBeenCalled();
-    expect(await inkDb.documents.get(doc.id)).toMatchObject({ coverDataUrl: png, coverBlobSha256: hash });
+    const saved = await inkDb.documents.get(doc.id);
+    expect(saved).toMatchObject({ coverDataUrl: png, coverBlobSha256: hash });
+    expect(saved!.updatedAt).toBeGreaterThan(doc.updatedAt);
     expect((await inkDb.blobs.get(hash))?.blob.type).toBe('image/webp');
     expect(await inkDb.blobs.count()).toBe(1);
-    expect((await inkDb.syncOps.toArray()).map(({ value }) => value)).toEqual([
+    const queued = await inkDb.syncOps.toArray();
+    expect(queued.map(({ value }) => value)).toEqual([
       expect.objectContaining({ coverDataUrl: null, coverBlobSha256: hash }),
     ]);
+
+    await updateDocument(doc.id, { coverDataUrl: png }, true);
+    expect(await inkDb.documents.get(doc.id)).toEqual(saved);
+    expect(await inkDb.syncOps.toArray()).toEqual(queued);
   });
 
   it('falls back to legacy PNG data URLs if toBlob and WebP encoding are unavailable', async () => {
