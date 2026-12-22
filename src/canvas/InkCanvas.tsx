@@ -136,6 +136,12 @@ const noPageFrames: CanvasPageFrame[] = [];
 const pageFrameOverscan = 160;
 const isObjectOnlyLayer = (layer: LayerMeta) => layer.autoKey === 'base' || layer.autoKey === 'images' || layer.autoKey === 'text'
   || layer.autoKey === 'ai-notes' || Boolean(layer.isPdfImportLayer);
+
+function useStableLayerSet(ids: ReadonlySet<LayerId>) {
+  const stable = useShallow((next: ReadonlySet<LayerId>) => next);
+  return stable(ids);
+}
+
 /** Time-machine diff tints: strokes only in the snapshot (removed since) vs. strokes added since. */
 export const DIFF_REMOVED_COLOR = '#DC2626';
 export const DIFF_ADDED_COLOR = '#059669';
@@ -498,16 +504,28 @@ function InkCanvasTarget({ targetId, paper: configuredPaper, artboard, initialOr
   const { index, order } = canvasStrokes;
   useMemo(() => canvasStrokes.setSource(strokes, previewing
     ? undefined : useInkStore.getState().getPublishedErasePreview(targetId)), [canvasStrokes, previewing, strokes, targetId]);
-  const objects = useMemo(() => ({ strokes: noStrokes,
-    notes: notes.filter((note) => visibleLayers.has(noteLayer(note))),
-    clips: clips.filter((clip) => visibleLayers.has(imageLayer(clip))),
-    docRefs: docRefs.filter((card) => visibleLayers.has(imageLayer(card))),
-    images: images.filter((image) => visibleLayers.has(imageLayer(image))),
-    pageFrames: pageFrames.filter((frame) => {
-      const layer = imageLayer(frame);
-      return visibleLayers.has(layer) && (layerOpacity.get(layer) ?? 1) > 0;
-    }).sort((a, b) => a.z - b.z),
-  }), [visibleLayers, imageLayer, noteLayer, notes, clips, docRefs, images, pageFrames, layerOpacity]);
+  const { objects, noteLayers, cardLayers, pdfLayers } = useMemo(() => {
+    const noteLayers = new Set<LayerId>();
+    const cardLayers = new Set<LayerId>();
+    const pdfLayers = new Set<LayerId>();
+    const include = (id: LayerId, ids: Set<LayerId>, pdf = false) => {
+      if (!visibleLayers.has(id)) return false;
+      ids.add(id);
+      if (pdf) pdfLayers.add(id);
+      return true;
+    };
+    const objects = { strokes: noStrokes,
+      notes: notes.filter((note) => include(noteLayer(note), noteLayers)),
+      clips: clips.filter((clip) => include(imageLayer(clip), cardLayers, true)),
+      docRefs: docRefs.filter((card) => include(imageLayer(card), cardLayers)),
+      images: images.filter((image) => include(imageLayer(image), cardLayers)),
+      pageFrames: pageFrames.filter((frame) => {
+        const id = imageLayer(frame);
+        return (layerOpacity.get(id) ?? 1) > 0 && include(id, cardLayers, true);
+      }).sort((a, b) => a.z - b.z),
+    };
+    return { objects, noteLayers, cardLayers, pdfLayers };
+  }, [visibleLayers, imageLayer, noteLayer, notes, clips, docRefs, images, pageFrames, layerOpacity]);
   const editableObjects = useMemo(() => ({
     notes: objects.notes.filter((note) => canEdit(noteLayer(note))),
     clips: objects.clips.filter((clip) => canEdit(imageLayer(clip))),
@@ -515,20 +533,15 @@ function InkCanvasTarget({ targetId, paper: configuredPaper, artboard, initialOr
     images: objects.images.filter((image) => canEdit(imageLayer(image))),
     pageFrames: objects.pageFrames.filter((frame) => canEdit(imageLayer(frame))),
   }), [objects, canEdit, imageLayer, noteLayer]);
-  const noteLayerKey = JSON.stringify([...new Set(objects.notes.map(noteLayer))].sort());
-  const cardLayerKey = JSON.stringify([...new Set([
-    ...objects.images.map(imageLayer), ...objects.clips.map(imageLayer), ...objects.docRefs.map(imageLayer),
-    ...objects.pageFrames.map(imageLayer),
-  ])].sort());
-  const pdfLayerKey = JSON.stringify([...new Set([
-    ...objects.clips.map(imageLayer), ...objects.pageFrames.map(imageLayer),
-  ])].sort());
+  const noteIds = useStableLayerSet(noteLayers);
+  const cardIds = useStableLayerSet(cardLayers);
+  const pdfIds = useStableLayerSet(pdfLayers);
   const inkLayerCounts = useRef<{
     strokes: readonly Stroke[]; resolveLayer: (stroke: Stroke) => LayerId; counts: Map<LayerId, number>;
   } | null>(null);
   const objectOnlyLayerKey = JSON.stringify(layers.filter(isObjectOnlyLayer).map((layer) => layer.id));
   const objectOnlyLayerIds = useMemo(() => new Set<LayerId>(JSON.parse(objectOnlyLayerKey)), [objectOnlyLayerKey]);
-  const inkInObjectLayersKey = useMemo(() => {
+  const inkIds = useStableLayerSet(useMemo(() => {
     const previous = inkLayerCounts.current;
     const counts = previous?.resolveLayer === resolveLayer ? previous.counts : new Map<LayerId, number>();
     const adjust = (stroke: Stroke, amount: number) => {
@@ -543,8 +556,8 @@ function InkCanvasTarget({ targetId, paper: configuredPaper, artboard, initialOr
       for (const stroke of strokes) adjust(stroke, 1);
     }
     inkLayerCounts.current = { strokes, resolveLayer, counts };
-    return JSON.stringify([...objectOnlyLayerIds].filter((id) => (counts.get(id) ?? 0) > 0));
-  }, [strokes, resolveLayer, objectOnlyLayerIds]);
+    return new Set([...objectOnlyLayerIds].filter((id) => (counts.get(id) ?? 0) > 0));
+  }, [strokes, resolveLayer, objectOnlyLayerIds]));
   const stack = useMemo(() => {
     const getTileCache = (id: string) => {
       let cache = tileCachePool.current.get(id);
@@ -554,10 +567,6 @@ function InkCanvasTarget({ targetId, paper: configuredPaper, artboard, initialOr
       }
       return cache;
     };
-    const cardIds = new Set<string>(JSON.parse(cardLayerKey));
-    const pdfIds = new Set<string>(JSON.parse(pdfLayerKey));
-    const noteIds = new Set<string>(JSON.parse(noteLayerKey));
-    const inkIds = new Set<string>(JSON.parse(inkInObjectLayersKey));
     type StackEntry =
       | { id: LayerId; kind: 'pdf' | 'cards' | 'notes' }
       | { id: string; kind: 'ink'; ids: Set<LayerId>; cache: InkTileCache; highlighter?: boolean; singleLayerId?: LayerId };
@@ -608,13 +617,12 @@ function InkCanvasTarget({ targetId, paper: configuredPaper, artboard, initialOr
     if (!result.some(({ kind }) => kind === 'ink')) {
       result.unshift({ id: 'ink:empty', kind: 'ink', ids: new Set(), cache: getTileCache('ink:empty') });
     }
-    const forcedCardIds = new Set([...pdfIds]);
-    const forcedCards = result.filter(({ id, kind }) => forcedCardIds.has(id) && (kind === 'pdf' || kind === 'cards'));
-    const withoutForcedCards = result.filter(({ id, kind }) => !(forcedCardIds.has(id) && (kind === 'pdf' || kind === 'cards')));
+    const forcedCards = result.filter(({ id, kind }) => pdfIds.has(id) && (kind === 'pdf' || kind === 'cards'));
+    const withoutForcedCards = result.filter(({ id, kind }) => !(pdfIds.has(id) && (kind === 'pdf' || kind === 'cards')));
     const firstInk = withoutForcedCards.findIndex(({ kind }) => kind === 'ink');
     withoutForcedCards.splice(firstInk < 0 ? 0 : firstInk, 0, ...forcedCards);
     return withoutForcedCards;
-  }, [layerOrder, visibleLayers, cardLayerKey, pdfLayerKey, noteLayerKey, inkInObjectLayersKey, manualLayer, objectOnlyLayerIds]);
+  }, [layerOrder, visibleLayers, cardIds, pdfIds, noteIds, inkIds, manualLayer, objectOnlyLayerIds]);
   const [eraseSelectionRevision, refreshEraseSelection] = useState(0);
   const selectedIds = useMemo(() => new Set(selectionIds), [selectionIds]);
   const selectedStrokes = useMemo(() => selectedIds.size ? [...selectedIds].flatMap((id) => {

@@ -3,7 +3,7 @@ import type { ReactNode } from 'react';
 import { selectCanRedo, selectCanUndo, useInkStore } from '../store/useInkStore';
 import { canEditWorkspaceContent } from '../store/collabStore';
 import { resolveFocusedContext } from '../store/focusedContext';
-import type { BBox, BrushPreset, CanvasTargetId, InkSelection, Stroke } from '../types/ink';
+import type { BBox, BrushPreset, CanvasTargetId, InkSelection, Stroke, WorkspaceSettings } from '../types/ink';
 import type { Camera, Point } from './geometry';
 import { PalmRejectionController } from './palmRejection';
 
@@ -46,6 +46,15 @@ function sameSelection(current: ActiveCanvasSelection, targetId: CanvasTargetId,
 export function isEditing(target: EventTarget | null): boolean {
   return target instanceof Element && ((target instanceof HTMLElement && target.isContentEditable)
     || Boolean(target.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="textbox"]')));
+}
+
+export function isShortcutBlocked(event: KeyboardEvent): boolean {
+  return event.defaultPrevented || event.isComposing || isEditing(event.target)
+    || Boolean(document.querySelector('dialog[open], [aria-modal="true"]'));
+}
+
+export function allowsSingleKeyShortcuts(settings?: Pick<WorkspaceSettings, 'singleKeyShortcutsEnabled'>): boolean {
+  return settings?.singleKeyShortcutsEnabled !== false;
 }
 
 function useInteraction(onOpenPdf: (file: File) => void) {
@@ -123,13 +132,13 @@ function useInteraction(onOpenPdf: (file: File) => void) {
     };
     const blocked = (target: EventTarget | null) => isEditing(target) || Boolean(document.querySelector('dialog[open], [aria-modal="true"]'));
     const keydown = (e: KeyboardEvent) => {
-      if (blocked(e.target) || e.isComposing) return;
+      if (isShortcutBlocked(e)) return;
       const key = e.key.toLowerCase();
       const modifier = e.ctrlKey || e.metaKey;
-      const { state, target, commands: available } = current(!modifier && (key === 't' || key === '='));
-      if (key === 'tab' && e.target instanceof HTMLElement
-        && e.target.closest('.ink-selection-actions, .study-pane-header, .study-resource-popover, .companion-notes-header')) return;
-      if (key === 'tab' && state.activeTabId && !e.shiftKey && !modifier && !e.repeat) {
+      const isBackslash = e.code === 'Backslash' || e.key === '|' || e.key === '\\';
+      const allowSingleKey = !modifier && !e.altKey && allowsSingleKeyShortcuts(useInkStore.getState().workspaceSettings);
+      const { state, target, commands: available } = current(allowSingleKey && (key === 't' || key === '='));
+      if (modifier && e.shiftKey && !e.altKey && isBackslash && state.activeTabId && !e.repeat) {
         e.preventDefault();
         state.toggleZenMode();
       } else if (key === 'escape') {
@@ -160,10 +169,10 @@ function useInteraction(onOpenPdf: (file: File) => void) {
       } else if (!modifier && key === 'delete' && available && !available.readOnly) {
         e.preventDefault();
         available.remove();
-      } else if (!modifier && key === 't' && available && !available.readOnly && !e.repeat) {
+      } else if (allowSingleKey && key === 't' && available && !available.readOnly && !e.repeat) {
         e.preventDefault();
         available.note();
-      } else if (!modifier && key === '=' && available && !available.readOnly && state.workspaceSettings.mathAutoEval && !e.repeat) {
+      } else if (allowSingleKey && key === '=' && available && !available.readOnly && state.workspaceSettings.mathAutoEval && !e.repeat) {
         e.preventDefault();
         available.mathNote();
       }
@@ -254,11 +263,11 @@ export function CanvasInteractionProvider({ children, onOpenPdf }: { children: R
     [setActiveTarget, getActiveTarget, isWriting, subscribeWriting, registerLazyTarget, getCanvasCenter, getCanvasCamera, fitCanvas, zoomCanvas, revealSearchResult, notify]);
   const targetCommands = useMemo(() => ({ signals, palm, register, setActiveTarget, setWriting, spaceHeld, onOpenPdf, notify, clearSearchFocus, reportSelection }),
     [signals, palm, register, setActiveTarget, setWriting, spaceHeld, onOpenPdf, notify, clearSearchFocus, reportSelection]);
-  return <CanvasInteraction.Provider value={interaction}>
-    <CanvasSurfaceInteraction.Provider value={commands}>
-      <CanvasTargetInteraction.Provider value={targetCommands}>{children}</CanvasTargetInteraction.Provider>
-    </CanvasSurfaceInteraction.Provider>
-  </CanvasInteraction.Provider>;
+  return <CanvasInteraction value={interaction}>
+    <CanvasSurfaceInteraction value={commands}>
+      <CanvasTargetInteraction value={targetCommands}>{children}</CanvasTargetInteraction>
+    </CanvasSurfaceInteraction>
+  </CanvasInteraction>;
 }
 
 export function useCanvasInteraction() {

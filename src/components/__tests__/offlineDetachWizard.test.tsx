@@ -115,6 +115,7 @@ describe('safe return to offline pre-flight', () => {
     await open();
     fireEvent.click(screen.getByRole('checkbox', { name: /同时清空/ }));
     expect(screen.queryByRole('radiogroup')).toBeNull();
+    expect(screen.getByText(/一并清除本机安全快照（inkDb\.kv）/)).toBeTruthy();
     expect(screen.getByText(/清空本机数据会一并移除这些更改/)).toBeTruthy();
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: '清空本机数据并退回离线' })); });
     expect(executeSafeOfflineDetach).toHaveBeenCalledWith(expect.objectContaining({ mode: 'keep-local-only', wipeLocalDevice: true }));

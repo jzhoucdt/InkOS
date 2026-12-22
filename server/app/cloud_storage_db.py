@@ -10,7 +10,7 @@ from pathlib import Path
 import re
 import time
 
-from .snapshot_store import SnapshotChanges, owner_digest, snapshot_document
+from .snapshot_store import SnapshotChanges, snapshot_document
 from .storage import blob_key
 
 

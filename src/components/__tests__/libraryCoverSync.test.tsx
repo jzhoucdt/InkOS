@@ -141,14 +141,17 @@ describe('bookshelf cover hydration', () => {
     await installDocuments([doc]);
     const syncError = vi.fn();
     const unsubscribe = subscribeAuthenticatedSyncError(syncError);
-    const fetch = vi.fn(async () => {
+    const fetch = vi.fn(async (_input: string) => {
       if (typeof failure === 'string') throw new TypeError('network unavailable');
       return new Response(null, { status: failure });
     });
     vi.stubGlobal('fetch', fetch);
     try {
       const { container } = renderShelf();
-      await waitFor(() => expect(fetch).toHaveBeenCalledTimes(failure === 401 ? 1 : 2));
+      const blobPath = `/api/blobs/${doc.coverBlobSha256}`;
+      const coverRequests = () => fetch.mock.calls.map(([input]) => new URL(input).pathname)
+        .filter((path) => path !== '/api/id/me');
+      await waitFor(() => expect(coverRequests()).toEqual(failure === 401 ? [`${blobPath}/url`] : [`${blobPath}/url`, blobPath]));
       expect(container.querySelector('.lib-notebook-cover')).toBeTruthy();
       expect(await inkDb.blobs.count()).toBe(0);
       expect(await inkDb.documents.get(doc.id)).toEqual(doc);

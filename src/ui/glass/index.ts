@@ -9,5 +9,4 @@ export * from './LiquidSwitch';
 export * from './LiquidSlider';
 export * from './LiquidPillButton';
 export * from './LiquidNavRail';
-export * from './LiquidModal';
 export * from './GlassLabPage';
