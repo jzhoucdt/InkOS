@@ -230,14 +230,29 @@ function InkCanvasTarget({
   const { index, order } = canvasStrokes;
   useMemo(() => canvasStrokes.setSource(strokes, previewing ? undefined : useInkStore.getState().getPublishedErasePreview(targetId)), [canvasStrokes, previewing, strokes, targetId]);
 
-  const objects = useMemo(() => ({
-    strokes: noStrokes,
-    notes: notes.filter((note) => visibleLayers.has(noteLayer(note))),
-    clips: clips.filter((clip) => visibleLayers.has(imageLayer(clip))),
-    docRefs: docRefs.filter((card) => visibleLayers.has(imageLayer(card))),
-    images: images.filter((image) => visibleLayers.has(imageLayer(image))),
-    pageFrames: pageFrames.filter((frame) => { const layer = imageLayer(frame); return visibleLayers.has(layer) && (layerOpacity.get(layer) ?? 1) > 0; }).sort((a, b) => a.z - b.z),
-  }), [visibleLayers, imageLayer, noteLayer, notes, clips, docRefs, images, pageFrames, layerOpacity]);
+  const { objects, noteLayers, cardLayers, pdfLayers } = useMemo(() => {
+    const noteLayers = new Set<LayerId>();
+    const cardLayers = new Set<LayerId>();
+    const pdfLayers = new Set<LayerId>();
+    const include = (id: LayerId, ids: Set<LayerId>, pdf = false) => {
+      if (!visibleLayers.has(id)) return false;
+      ids.add(id);
+      if (pdf) pdfLayers.add(id);
+      return true;
+    };
+    const objects = {
+      strokes: noStrokes,
+      notes: notes.filter((note) => include(noteLayer(note), noteLayers)),
+      clips: clips.filter((clip) => include(imageLayer(clip), cardLayers, true)),
+      docRefs: docRefs.filter((card) => include(imageLayer(card), cardLayers)),
+      images: images.filter((image) => include(imageLayer(image), cardLayers)),
+      pageFrames: pageFrames.filter((frame) => {
+        const id = imageLayer(frame);
+        return (layerOpacity.get(id) ?? 1) > 0 && include(id, cardLayers, true);
+      }).sort((a, b) => a.z - b.z),
+    };
+    return { objects, noteLayers, cardLayers, pdfLayers };
+  }, [visibleLayers, imageLayer, noteLayer, notes, clips, docRefs, images, pageFrames, layerOpacity]);
   const editableObjects = useMemo(() => ({
     notes: objects.notes.filter((note) => canEdit(noteLayer(note))),
     clips: objects.clips.filter((clip) => canEdit(imageLayer(clip))),
@@ -326,7 +341,7 @@ function InkCanvasTarget({
     targetId, root, rootRect, snapPill, finite, offscreen, previewing, paper, artboard, darkPaper, tool,
     magneticSnapEnabled, camera, zoom, committedCamera, viewportRef, sync, storedStrokes, strokes, hiddenAuthorIds,
     authorVisible, authorOpacity, layers, manualLayer, visibleLayers, layerOrder, layerOpacity, resolveLayer,
-    imageLayer, noteLayer, canEdit, canvasStrokes, objects, hasSelection, selectedIds, selectedPreview, transform,
+    imageLayer, noteLayer, canEdit, canvasStrokes, objects, noteLayers, cardLayers, pdfLayers, hasSelection, selectedIds, selectedPreview, transform,
     refreshEraseSelection, gesture, predicted, pendingStrokes, laserTrails, lastCanvasPointer,
     mathAnswerRef: mathAndSnap.mathAnswerRef, mathAnswer: mathAndSnap.mathAnswer, editingMath: mathAndSnap.editingMath,
   });

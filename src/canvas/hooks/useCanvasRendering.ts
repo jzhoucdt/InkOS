@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { Dispatch, MutableRefObject, SetStateAction } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { recordInkDiagnosticFrame } from '../../runtime/desktopDiagnostics';
 import { computePointsBBox } from '../../engine/spatialIndex';
 import { getIncrementalStrokeChanges, useInkStore } from '../../store/useInkStore';
@@ -47,6 +48,11 @@ import {
   type WorkspaceSyncValue,
 } from './types';
 
+function useStableLayerSet(ids: ReadonlySet<LayerId>) {
+  const stable = useShallow((next: ReadonlySet<LayerId>) => next);
+  return stable(ids);
+}
+
 export interface UseCanvasRenderingParams {
   targetId: CanvasTargetId;
   root: MutableRefObject<HTMLDivElement | null>;
@@ -81,6 +87,9 @@ export interface UseCanvasRenderingParams {
   canEdit: (id: LayerId) => boolean;
   canvasStrokes: CanvasStrokeIndex;
   objects: CanvasObjects;
+  noteLayers?: ReadonlySet<LayerId>;
+  cardLayers?: ReadonlySet<LayerId>;
+  pdfLayers?: ReadonlySet<LayerId>;
   hasSelection: boolean;
   selectedIds: ReadonlySet<string>;
   selectedPreview: InkSelection;
@@ -130,6 +139,9 @@ export function useCanvasRendering({
   canEdit,
   canvasStrokes,
   objects,
+  noteLayers,
+  cardLayers,
+  pdfLayers,
   hasSelection,
   selectedIds,
   selectedPreview,
@@ -209,49 +221,55 @@ export function useCanvasRendering({
     activeFrame.current = 0;
   }, [offscreen]);
 
-  const noteLayerKey = JSON.stringify([...new Set(objects.notes.map(noteLayer))].sort());
-  const cardLayerKey = JSON.stringify(
-    [
-      ...new Set([
+  const computedNoteLayers = useMemo(
+    () => noteLayers ?? new Set(objects.notes.map(noteLayer)),
+    [noteLayers, objects.notes, noteLayer],
+  );
+  const computedCardLayers = useMemo(
+    () =>
+      cardLayers ??
+      new Set([
         ...objects.images.map(imageLayer),
         ...objects.clips.map(imageLayer),
         ...objects.docRefs.map(imageLayer),
         ...objects.pageFrames.map(imageLayer),
       ]),
-    ].sort(),
+    [cardLayers, objects.images, objects.clips, objects.docRefs, objects.pageFrames, imageLayer],
   );
-  const pdfLayerKey = JSON.stringify(
-    [...new Set([...objects.clips.map(imageLayer), ...objects.pageFrames.map(imageLayer)])].sort(),
+  const computedPdfLayers = useMemo(
+    () => pdfLayers ?? new Set([...objects.clips.map(imageLayer), ...objects.pageFrames.map(imageLayer)]),
+    [pdfLayers, objects.clips, objects.pageFrames, imageLayer],
   );
+  const noteIds = useStableLayerSet(computedNoteLayers);
+  const cardIds = useStableLayerSet(computedCardLayers);
+  const pdfIds = useStableLayerSet(computedPdfLayers);
   const inkLayerCounts = useRef<{
     strokes: readonly Stroke[];
     resolveLayer: (stroke: Stroke) => LayerId;
     counts: Map<LayerId, number>;
   } | null>(null);
   const objectOnlyLayerIds = useMemo(() => new Set(layers.filter(isObjectOnlyLayer).map((layer) => layer.id)), [layers]);
-  const inkInObjectLayersKey = useMemo(() => {
-    const previous = inkLayerCounts.current;
-    const counts = previous?.resolveLayer === resolveLayer ? previous.counts : new Map<LayerId, number>();
-    const adjust = (stroke: Stroke, amount: number) => {
-      const id = resolveLayer(stroke);
-      counts.set(id, (counts.get(id) ?? 0) + amount);
-    };
-    if (previous?.resolveLayer === resolveLayer) {
-      const { inserted, removed } = getIncrementalStrokeChanges(previous.strokes, strokes);
-      for (const stroke of removed) adjust(stroke, -1);
-      for (const stroke of inserted) adjust(stroke, 1);
-    } else {
-      for (const stroke of strokes) adjust(stroke, 1);
-    }
-    inkLayerCounts.current = { strokes, resolveLayer, counts };
-    return JSON.stringify([...objectOnlyLayerIds].filter((id) => (counts.get(id) ?? 0) > 0));
-  }, [strokes, resolveLayer, objectOnlyLayerIds]);
+  const inkIds = useStableLayerSet(
+    useMemo(() => {
+      const previous = inkLayerCounts.current;
+      const counts = previous?.resolveLayer === resolveLayer ? previous.counts : new Map<LayerId, number>();
+      const adjust = (stroke: Stroke, amount: number) => {
+        const id = resolveLayer(stroke);
+        counts.set(id, (counts.get(id) ?? 0) + amount);
+      };
+      if (previous?.resolveLayer === resolveLayer) {
+        const { inserted, removed } = getIncrementalStrokeChanges(previous.strokes, strokes);
+        for (const stroke of removed) adjust(stroke, -1);
+        for (const stroke of inserted) adjust(stroke, 1);
+      } else {
+        for (const stroke of strokes) adjust(stroke, 1);
+      }
+      inkLayerCounts.current = { strokes, resolveLayer, counts };
+      return new Set([...objectOnlyLayerIds].filter((id) => (counts.get(id) ?? 0) > 0));
+    }, [strokes, resolveLayer, objectOnlyLayerIds]),
+  );
 
   const stack = useMemo(() => {
-    const cardIds = new Set<string>(JSON.parse(cardLayerKey));
-    const pdfIds = new Set<string>(JSON.parse(pdfLayerKey));
-    const noteIds = new Set<string>(JSON.parse(noteLayerKey));
-    const inkIds = new Set<string>(JSON.parse(inkInObjectLayersKey));
     const result: StackEntry[] = [];
     let current: Set<LayerId> | undefined;
     for (const layer of layers) {
@@ -285,15 +303,14 @@ export function useCanvasRendering({
     if (!result.some(({ kind }) => kind === 'ink')) {
       result.unshift({ id: 'ink:empty', kind: 'ink', ids: new Set(), cache: new InkTileCache() });
     }
-    const forcedCardIds = new Set([...pdfIds]);
-    const forcedCards = result.filter(({ id, kind }) => forcedCardIds.has(id) && (kind === 'pdf' || kind === 'cards'));
+    const forcedCards = result.filter(({ id, kind }) => pdfIds.has(id) && (kind === 'pdf' || kind === 'cards'));
     const withoutForcedCards = result.filter(
-      ({ id, kind }) => !(forcedCardIds.has(id) && (kind === 'pdf' || kind === 'cards')),
+      ({ id, kind }) => !(pdfIds.has(id) && (kind === 'pdf' || kind === 'cards')),
     );
     const firstInk = withoutForcedCards.findIndex(({ kind }) => kind === 'ink');
     withoutForcedCards.splice(firstInk < 0 ? 0 : firstInk, 0, ...forcedCards);
     return withoutForcedCards;
-  }, [layers, cardLayerKey, pdfLayerKey, noteLayerKey, inkInObjectLayersKey, manualLayer, objectOnlyLayerIds]);
+  }, [layers, cardIds, pdfIds, noteIds, inkIds, manualLayer, objectOnlyLayerIds]);
 
   const selectedGeometry = useMemo(() => {
     if (offscreen || !hasSelection) return [];

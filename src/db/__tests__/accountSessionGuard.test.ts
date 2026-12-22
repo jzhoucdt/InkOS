@@ -1,13 +1,14 @@
 import 'fake-indexeddb/auto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { inkDb } from '../inkDb';
-import { classifyAuthRevocation, finishAccountLogin, getAccountGuardState, prepareAccountCache,
-  restoreAccountSessionGuard, revokeAccountSession, signOutAccount } from '../accountSessionGuard';
+import { accountOwnerScope } from '../../sync/accountOwnerScope';
+import { classifyAuthRevocation, filterAccountDocuments, filterAccountFolders, finishAccountLogin, getAccountGuardState,
+  installAccountSessionGuard, isAccountRecordVisible, prepareAccountCache, restoreAccountSessionGuard, revokeAccountSession, signOutAccount } from '../accountSessionGuard';
 import { initializeLibrary, newDocument, openTab, refreshLibrary } from '../../store/library';
 import { defaultWorkspaceSettings } from '../../store/libraryState';
 import { useInkStore } from '../../store/useInkStore';
-import { createSyncClient, createSyncOperation, subscribeAuthenticatedSyncError } from '../../sync/syncClient';
-import { countPendingAccountSyncOps } from '../../sync/workspaceSync';
+import { createSyncClient, createSyncOperation, subscribeAuthenticatedSyncError, SyncHttpError } from '../../sync/syncClient';
+import { countPendingAccountSyncOps, readAccountSyncOperations } from '../../sync/workspaceSync';
 
 const serverUrl = 'https://sync.example.test';
 const sessionA = { ...defaultWorkspaceSettings, authToken: 'test-a', accountId: 'account-a', serverUrl };
@@ -66,8 +67,9 @@ describe('account session guard', () => {
     useInkStore.setState({ workspaceSettings: sessionA, hydrated: true });
     const document = await seed();
     await initializeLibrary();
-    expect(await inkDb.documents.get(document.id)).toMatchObject({ ownerAccountId: sessionA.accountId });
-    expect(await inkDb.folders.get('private-folder')).toMatchObject({ ownerAccountId: sessionA.accountId });
+    const expectedOwner = accountOwnerScope(sessionA.serverUrl, sessionA.accountId);
+    expect(await inkDb.documents.get(document.id)).toMatchObject({ ownerAccountId: expectedOwner });
+    expect(await inkDb.folders.get('private-folder')).toMatchObject({ ownerAccountId: expectedOwner });
     openTab(document.id);
     await useInkStore.getState().hydrateWorkspace(document.id);
     expect(useInkStore.getState().notesByTarget[target]).toHaveLength(1);
@@ -144,6 +146,98 @@ describe('account session guard', () => {
     } finally { unsubscribe(); }
   });
 
+  describe('authenticated cursor refresh', () => {
+    const accountProfile = { name: 'Test User', username: 'test-user', avatarUrl: `${serverUrl}/avatar` };
+    const session = { ...sessionA, accountId: '11111111-2222-4333-8444-555555555555', refreshToken: 'refresh-a', accountProfile };
+    const cursorUrl = `${serverUrl}/api/sync/cursor-window`;
+    const refreshUrl = `${serverUrl}/api/id/refresh`;
+    const cursor = { oldestRetainedCursor: 1, headCursor: 9 };
+    const initialGet = ['GET', cursorUrl, `Bearer ${session.authToken}`];
+    const refreshPost = ['POST', refreshUrl, null];
+    const refresh = vi.fn<() => Promise<Response>>();
+    const rawFetch = vi.fn<typeof fetch>(async (input, init) => {
+      if (String(input) === refreshUrl) return refresh();
+      if (String(input) === cursorUrl && new Headers(init?.headers).get('Authorization') === 'Bearer rotated-a') {
+        return Response.json(cursor);
+      }
+      return Response.json({}, { status: 401 });
+    });
+    let cleanup: () => void;
+
+    function requests() {
+      return rawFetch.mock.calls.map(([input, init]) => [init?.method, String(input), new Headers(init?.headers).get('Authorization')]);
+    }
+
+    beforeEach(() => {
+      useInkStore.setState({ workspaceSettings: session, hydrated: true });
+      refresh.mockReset().mockResolvedValue(Response.json({}, { status: 401 }));
+      vi.stubGlobal('window', new EventTarget());
+      vi.stubGlobal('fetch', rawFetch.mockClear());
+      const uninstall = installAccountSessionGuard();
+      const unsubscribe = subscribeAuthenticatedSyncError((error, config) => { revokeAccountSession(error, config); });
+      cleanup = () => { unsubscribe(); uninstall(); };
+    });
+
+    afterEach(async () => {
+      cleanup();
+      await restoreAccountSessionGuard();
+    });
+
+    it('rotates both tokens for a UUID account and retries with a live signal without losing the profile', async () => {
+      refresh.mockResolvedValueOnce(Response.json({ access_token: 'rotated-a', refresh_token: 'rotated-refresh-a' }));
+      await expect(createSyncClient(session).cursorWindow()).resolves.toEqual(cursor);
+      expect(requests()).toEqual([initialGet, refreshPost, ['GET', cursorUrl, 'Bearer rotated-a']]);
+      const [initial, post, retry] = rawFetch.mock.calls;
+      expect(JSON.parse(String(post[1]?.body))).toEqual({ refresh_token: session.refreshToken });
+      expect(initial[1]?.signal?.aborted).toBe(false);
+      expect(retry[1]?.signal?.aborted).toBe(false);
+      expect(useInkStore.getState().workspaceSettings).toMatchObject({
+        accountId: session.accountId, authToken: 'rotated-a', refreshToken: 'rotated-refresh-a', accountProfile,
+      });
+      expect(getAccountGuardState()).toBe('ready');
+    });
+
+    it.each(['HTTP 500', 'network error'])('shares a deferred refresh on %s without retrying or revoking either request', async (failure) => {
+      let started!: () => void;
+      let release!: () => void;
+      const refreshing = new Promise<void>((resolve) => { started = resolve; });
+      const deferred = new Promise<void>((resolve) => { release = resolve; });
+      refresh.mockImplementation(async () => {
+        started();
+        await deferred;
+        if (failure === 'network error') throw new TypeError('Failed to fetch');
+        return Response.json({}, { status: 500 });
+      });
+      const client = createSyncClient(session);
+      const pending = Promise.allSettled([client.cursorWindow(), client.cursorWindow()]);
+      await Promise.race([refreshing, pending]);
+      release();
+      const results = await pending;
+      expect(requests()).toEqual([initialGet, initialGet, refreshPost]);
+      for (const result of results) {
+        expect(result).toMatchObject({ status: 'rejected', reason: expect.any(SyncHttpError) });
+        expect(result).toMatchObject({ reason: { status: 401 } });
+      }
+      expect(getAccountGuardState()).toBe('ready');
+      expect(useInkStore.getState().workspaceSettings).toMatchObject({
+        authToken: session.authToken, refreshToken: session.refreshToken, accountProfile,
+      });
+    });
+
+    it('revokes the UUID session when refresh returns 401', async () => {
+      await expect(createSyncClient(session).cursorWindow()).rejects.toMatchObject({ status: 401 });
+      expect(requests()).toEqual([initialGet, refreshPost]);
+      expect(getAccountGuardState()).toBe('revoked');
+    });
+
+    it('revokes a legacy PAT or self-hosted password session on 401 without refreshing', async () => {
+      useInkStore.setState({ workspaceSettings: sessionA });
+      await expect(createSyncClient(sessionA).cursorWindow()).rejects.toMatchObject({ status: 401 });
+      expect(requests()).toEqual([initialGet]);
+      expect(getAccountGuardState()).toBe('revoked');
+    });
+  });
+
   it('classifies account revocation separately from cloud access restrictions', () => {
     for (const problem of [401, 4401, { status: 403, detail: 'ACCOUNT_BANNED' },
       { status: 403, detail: 'ACCOUNT_SUSPENDED' }, { status: 403, code: 'USER_BANNED' },
@@ -172,5 +266,42 @@ describe('account session guard', () => {
     expect(await inkDb.blob_chunks.count()).toBe(1);
     expect(await inkDb.thumbnails.count()).toBe(1);
     expect(await inkDb.notes.count()).toBe(1);
+  });
+
+  it('strictly isolates the same accountId across different server origins and preserves bare legacy owners', async () => {
+    const cloudSession = { ...defaultWorkspaceSettings, authToken: 'tok-cloud', accountId: 'same-id', serverUrl: 'https://cloud.a.test' };
+    const selfSession = { ...defaultWorkspaceSettings, authToken: 'tok-self', accountId: 'same-id', serverUrl: 'https://self.b.test' };
+    const cloudOwner = accountOwnerScope(cloudSession.serverUrl, cloudSession.accountId)!;
+    const selfOwner = accountOwnerScope(selfSession.serverUrl, selfSession.accountId)!;
+    const cloudDoc = { ...newDocument('board', 'Cloud doc', 'cloud-doc'), syncState: 'synced' as const, ownerAccountId: cloudOwner };
+    const selfDoc = { ...newDocument('board', 'Self doc', 'self-doc'), syncState: 'synced' as const, ownerAccountId: selfOwner };
+    const legacyDoc = { ...newDocument('board', 'Legacy doc', 'legacy-doc'), syncState: 'synced' as const, ownerAccountId: 'same-id' };
+    const cloudFolder = { id: 'f-cloud', name: 'Cloud', parentId: null, createdAt: 1, updatedAt: 1, ownerAccountId: cloudOwner };
+    const selfFolder = { id: 'f-self', name: 'Self', parentId: null, createdAt: 1, updatedAt: 1, ownerAccountId: selfOwner };
+    const legacyFolder = { id: 'f-legacy', name: 'Legacy', parentId: null, createdAt: 1, updatedAt: 1, ownerAccountId: 'same-id' };
+
+    expect(isAccountRecordVisible(cloudDoc, cloudSession)).toBe(true);
+    expect(isAccountRecordVisible(selfDoc, cloudSession)).toBe(false);
+    expect(isAccountRecordVisible(cloudDoc, selfSession)).toBe(false);
+    expect(isAccountRecordVisible(legacyDoc, cloudSession)).toBe(true);
+    expect(isAccountRecordVisible(legacyDoc, selfSession)).toBe(true);
+
+    expect(filterAccountDocuments([cloudDoc, selfDoc, legacyDoc], cloudSession).map(({ id }) => id))
+      .toEqual(['cloud-doc', 'legacy-doc']);
+    expect(filterAccountDocuments([cloudDoc, selfDoc, legacyDoc], selfSession).map(({ id }) => id))
+      .toEqual(['self-doc', 'legacy-doc']);
+    expect(filterAccountFolders([cloudFolder, selfFolder, legacyFolder], cloudSession).map(({ id }) => id))
+      .toEqual(['f-cloud', 'f-legacy']);
+
+    await inkDb.documents.bulkPut([cloudDoc, selfDoc, legacyDoc]);
+    await inkDb.syncOps.bulkPut([
+      { ...createSyncOperation('documents', cloudDoc.id, cloudDoc.id, cloudDoc, 1), ownerAccountId: cloudOwner },
+      { ...createSyncOperation('documents', selfDoc.id, selfDoc.id, selfDoc, 2), ownerAccountId: selfOwner },
+      { ...createSyncOperation('documents', legacyDoc.id, legacyDoc.id, legacyDoc, 3), ownerAccountId: 'same-id' },
+    ]);
+    expect((await readAccountSyncOperations(cloudSession)).map(({ documentId }) => documentId).sort())
+      .toEqual(['cloud-doc', 'legacy-doc']);
+    expect((await readAccountSyncOperations(selfSession)).map(({ documentId }) => documentId).sort())
+      .toEqual(['legacy-doc', 'self-doc']);
   });
 });

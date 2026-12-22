@@ -568,6 +568,19 @@ export function createPreferencesSlice(set: InkSetState, get: InkGetState, runti
       }
       savePreferences({ workspaceSettings });
     },
+    replaceRefreshedTokens: ({ authToken, refreshToken, expectedAuthToken, expectedAccountId, expectedServerUrl }: Parameters<InkStore['replaceRefreshedTokens']>[0]) => {
+      const nextAccess = authToken.trim();
+      if (!nextAccess) return false;
+      const previous = get().workspaceSettings;
+      if (!previous.authToken?.trim()) return false;
+      if (expectedAuthToken !== undefined && previous.authToken.trim() !== expectedAuthToken.trim()) return false;
+      if (expectedAccountId !== undefined && previous.accountId !== expectedAccountId) return false;
+      if (expectedServerUrl !== undefined && previous.serverUrl !== expectedServerUrl) return false;
+      const nextRefresh = refreshToken?.trim();
+      const workspaceSettings = { ...previous, authToken: nextAccess, ...(nextRefresh ? { refreshToken: nextRefresh } : {}) };
+      savePreferences({ workspaceSettings });
+      return true;
+    },
     setZenMode: (zenMode: boolean) => savePreferences({ zenMode }),
     toggleZenMode: () => savePreferences({ zenMode: !get().zenMode }),
     setActiveTool: (activeTool: InkTool) => {

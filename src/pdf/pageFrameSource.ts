@@ -5,6 +5,7 @@ import { getGuestShareAuthHeaders, useCollabStore } from '../store/collabStore';
 import { useInkStore } from '../store/useInkStore';
 import type { InkPdfRangeTransport } from './inkPdfRangeTransport';
 import type { loadPdf } from './pdfLoader';
+import { prepareRasterBlob, registerPdfRasterSource } from './pdfRasterBackend';
 
 interface FrameSource {
   docId: string;
@@ -31,7 +32,10 @@ const openSources = new Map<string, OpenSource>();
 async function openSource(options: FrameSource, signal: AbortSignal, update: Listener) {
   let task: ReturnType<typeof loadPdf> | undefined;
   let range: InkPdfRangeTransport | undefined;
+  let releaseRaster: (() => void) | undefined;
   const destroyTask = () => {
+    releaseRaster?.();
+    releaseRaster = undefined;
     const previous = task;
     task = undefined;
     return previous?.destroy().catch(() => undefined);
@@ -42,18 +46,22 @@ async function openSource(options: FrameSource, signal: AbortSignal, update: Lis
   };
   signal.addEventListener('abort', dispose, { once: true });
 
-  async function open(input: Parameters<typeof loadPdf>[0]) {
+  async function open(input: Parameters<typeof loadPdf>[0], original?: Blob) {
     const { loadPdf } = await import('./pdfLoader');
     signal.throwIfAborted();
+    const blob = input instanceof Uint8Array && prepareRasterBlob(input, original);
     task = loadPdf(input);
-    return task.promise;
+    const pdf = await task.promise;
+    signal.throwIfAborted();
+    if (blob) releaseRaster = registerPdfRasterSource(pdf, blob, options.sha256);
+    return pdf;
   }
 
   try {
     const blob = (await inkDb.blobs.get(options.sha256))?.blob;
     signal.throwIfAborted();
     if (blob) {
-      update({ pdf: await open(new Uint8Array(await blob.arrayBuffer())) });
+      update({ pdf: await open(new Uint8Array(await blob.arrayBuffer()), blob) });
       return;
     }
 

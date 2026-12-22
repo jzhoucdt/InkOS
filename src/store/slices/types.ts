@@ -394,6 +394,13 @@ export interface InkStore extends InkPreferences, InkCollections, LibraryState {
   setShapeConfig(patch: Partial<ShapeToolConfig>): void;
   setLaserConfig(patch: Partial<LaserToolConfig>): void;
   setWorkspaceSettings(patch: Partial<WorkspaceSettings>): void;
+  replaceRefreshedTokens(tokens: {
+    authToken: string;
+    refreshToken?: string;
+    expectedAuthToken?: string;
+    expectedAccountId?: string;
+    expectedServerUrl?: string;
+  }): boolean;
 
   addStroke(stroke: Stroke, explicitLayerId?: LayerId): boolean;
   toggleShapeMaskReveal(targetId: CanvasTargetId, strokeId: string): void;

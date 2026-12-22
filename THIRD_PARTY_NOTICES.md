@@ -9,12 +9,13 @@
 - 每个生态内按直接包名去重，含开发、测试和条件依赖；不把附带资源、传递依赖或外部服务重复计入。列出开发工具不表示其代码随应用分发。
 - 表中为许可证及归属索引，年份按已核对的声明摘录，不用包作者或发布日期推算。`OR` 表示可选其一，`AND` 表示两者均适用。发行时须核对实际产物及其传递依赖，随附所需的原文；本文件不能代替完整许可包。
 
-## 2. 直接依赖（84 项）
+## 2. 直接依赖（85 项）
 
-### 2.1 前端运行时（18）
+### 2.1 前端运行时（19）
 
 | 包 | 锁定版本 | 许可证 | 版权或来源 |
 | --- | --- | --- | --- |
+| `@embedpdf/pdfium` / PDFium | 2.15.1 | MIT（封装）；BSD-3-Clause、Apache-2.0（引擎，见 `LICENSE.pdfium`） | 2024 CloudPDF, Ji Chang；2014 PDFium Authors。Type 1 shading 页面按需加载的 WASM，内嵌资源见[第 6 节](#6-随附资源与附加声明) |
 | `@fontsource-variable/jetbrains-mono` | 5.3.0 | OFL-1.1 | 2020 The JetBrains Mono Project Authors |
 | `@fontsource-variable/plus-jakarta-sans` | 5.3.0 | OFL-1.1 | 2020 The Plus Jakarta Sans Project Authors |
 | `@noble/hashes` | 1.8.0 | MIT | 2022 Paul Miller |
@@ -49,7 +50,7 @@
 | `vite` | 8.4.1 | MIT | 2019-present, VoidZero Inc. and Vite contributors |
 | `vitest` | 5.1.2 | MIT | 2021-Present VoidZero Inc. and Vitest contributors |
 
-npm 33 包按锁文件主许可统计（合并顺序相反的 `OR`）：MIT × 20、Apache-2.0 × 4、MIT OR Apache-2.0 × 3、OFL-1.1 × 2、ISC、BSD-2-Clause、MIT OR GPL-3.0-or-later、MIT AND Zlib 各 1。除 Biome（按锁文件完整性校验上游发布包）外，均核对过相同版本的本地安装包。
+npm 34 包按锁文件主许可统计（合并顺序相反的 `OR`）：MIT × 21、Apache-2.0 × 4、MIT OR Apache-2.0 × 3、OFL-1.1 × 2、ISC、BSD-2-Clause、MIT OR GPL-3.0-or-later、MIT AND Zlib 各 1。除 Biome（按锁文件完整性校验上游发布包）外，均核对过相同版本的本地安装包。
 
 ### 2.3 原生端 Rust（16）
 
@@ -99,7 +100,7 @@ npm 33 包按锁文件主许可统计（合并顺序相反的 `OR`）：MIT × 2
 | OCR | `opencv-python`、`opencv-python-headless` | 上游 4.11.0.86 | 打包代码 MIT；OpenCV Apache-2.0 | Olli-Pekka Heinisuo、OpenCV 贡献者；另见 `LICENSE-3RD-PARTY.txt`（含 FFmpeg 等） |
 | OCR | `onnxruntime` | 上游 1.24.4 | MIT | Microsoft Corporation |
 | OCR | `rapidocr-onnxruntime`、`rapidocr` | 上游 1.4.4、3.9.1 | Apache-2.0 | 2021 RapidOCR Authors、2021 RapidAI |
-| OCR | `rapid-latex-ocr` | 上游 0.0.9 | **待澄清**：元数据 Apache-2.0，随包 `LICENSE` 为 MIT | 2023 RapidAI；不可据此推定为双许可 |
+| OCR | `rapid-latex-ocr` | 上游 0.0.9 | **待澄清**：元数据为 Apache-2.0，wheel 内 `LICENSE` 为 MIT | 2023 RapidAI；不可据此推定为双许可 |
 | OCR | `requests` | 本地 2.32.5 | Apache-2.0 | Kenneth Reitz |
 | OCR | `pix2text` | 上游 1.1.7 | MIT | 2022 BreezeDeus |
 | OCR | `cnocr[ort-cpu]`、`cnstd` | 上游 2.3.2、1.2.7 | Apache-2.0 | Breezedeus 等；保留随包第三方声明 |
@@ -207,6 +208,13 @@ Copyright (c) 2013-present Cole Bemis
 - **PDF 写出**：`pdf-lib` 的 `@pdf-lib/standard-fonts` 字体度量数据包为 MIT（2018 Andrew Dillon；原 `afm` 项目 2015–2018 Christopher Brown）。保留各数据集内的 Adobe 版权与商标声明，另核对数据再分发条件。图像处理还使用 `@pdf-lib/upng`（MIT，2017 Photopea）。
 - **DOCX 符号**：Mammoth 使用 `dingbat-to-unicode`（BSD-2-Clause，2021 Michael Williamson）的符号映射表，不是相应的字体文件。
 
+**PDFium WASM**：[渲染工作线程](./src/pdf/pdfium.worker.ts) 通过 `?url&no-inline` 引用 `@embedpdf/pdfium` 的 `pdfium.wasm`。按需加载的二进制文件也属于发行资源。包内 `LICENSE` 是封装层的 MIT 许可；`LICENSE.pdfium` 包含 PDFium 的 BSD 三条款声明和 Apache 2.0 全文。分发时应保留两份文件，并核对该构建所含第三方组件的声明。Python 的 `pypdfium2` 另见[第 2.4 节](#24-python35)。
+
+在 2.15.1 的 `dist/pdfium.wasm` 中核对到以下内嵌资源：
+
+- **字体**：`AdobeFont-1.0: ChromeSansMM`、`AdobeFont-1.0: ChromeSerifMM`。内嵌版权声明为 `Copyright (c) 1990-1994 Adobe Systems Incorporated`。
+- **CMap**：`Adobe-CNS1-UCS2`、`Adobe-GB1-UCS2`、`Adobe-Japan1-UCS2`、`Adobe-Korea1-UCS2`。分发时另核对对应的 Adobe 声明。
+
 [PDF.js 资源加载器](./src/pdf/pdfResources.ts) 还导入下列 `pdfjs-dist` 资源。文件匹配规则并不复制许可文本；分发时须另附对应声明，不应将所有资源统称为 Apache-2.0。
 
 | 资源 | 包内原文 | 归属及许可 |
@@ -246,6 +254,7 @@ Copyright (c) 2013-present Cole Bemis
 | v1.0 | 2026-12 | 首次发布：Phase 0 依赖清单，13 个上游组件 |
 | v1.1 | 2026-12 | 补充自托管后端、OCR、数学求值与 MCP 上游组件（PostgreSQL、SQLite、FastAPI、Uvicorn、Pix2Text、RapidOCR、ONNX Runtime、SymPy、mpmath、MCP SDK） |
 | v1.2 | 2026-12 | 按清单区分直接依赖、随附资源与外部运行时，核对归属和发行要求 |
+| v1.3 | 2026-12 | 补充 PDFium 2.15.1 封装、引擎、WASM 内嵌字体与 CMap 声明；标明 `rapid-latex-ocr` 0.0.9 的元数据与 wheel 许可冲突 |
 
 ---
 
