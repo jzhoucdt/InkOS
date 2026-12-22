@@ -259,33 +259,86 @@ function mergeIntervals(intervals: Interval[]): Interval[] {
   return merged;
 }
 
-/** Subtracts the eraser's swept circle from a stroke's centerline in canvas coordinates. */
-export function sliceStrokeByEraser(stroke: Stroke, eraserPoints: readonly Point[], radius: number): Stroke[] {
-  if (eraserPoints.length === 0 || !Number.isFinite(radius) || radius < 0) return [stroke];
+const LINEAR_ERASER_SEGMENT_LIMIT = 16;
 
-  const eraser = new RBush<EraserSegment>();
-  const starts = eraserPoints.length === 1 ? eraserPoints : eraserPoints.slice(0, -1);
-  eraser.load(starts.map((start, index) => {
+export interface EraserSegmentIndex {
+  readonly points: readonly Point[];
+  readonly segments: readonly EraserSegment[];
+  readonly tree: RBush<EraserSegment> | null;
+}
+
+export function createEraserSegmentIndex(eraserPoints: readonly Point[]): EraserSegmentIndex {
+  if (eraserPoints.length === 0) {
+    return { points: eraserPoints, segments: [], tree: null };
+  }
+  const segmentCount = Math.max(1, eraserPoints.length - 1);
+  const segments = new Array<EraserSegment>(segmentCount);
+  for (let index = 0; index < segmentCount; index += 1) {
+    const start = eraserPoints[index];
     const end = eraserPoints[index + 1] ?? start;
-    return { ...computePointsBBox([start, end], radius), start, end };
-  }));
+    segments[index] = {
+      minX: Math.min(start.x, end.x),
+      minY: Math.min(start.y, end.y),
+      maxX: Math.max(start.x, end.x),
+      maxY: Math.max(start.y, end.y),
+      start,
+      end,
+    };
+  }
+  let tree: RBush<EraserSegment> | null = null;
+  if (segmentCount > LINEAR_ERASER_SEGMENT_LIMIT) {
+    tree = new RBush<EraserSegment>();
+    tree.load(segments);
+  }
+  return { points: eraserPoints, segments, tree };
+}
+
+export function sliceStrokeByEraserBatch(stroke: Stroke, eraser: EraserSegmentIndex, radius: number): Stroke[] {
+  if (eraser.segments.length === 0 || !Number.isFinite(radius) || radius < 0) return [stroke];
 
   if (stroke.shape && (stroke.shape.fillMode !== 'stroke' || stroke.shape.maskReveal) &&
-    eraserPoints.some((point) => pointInShapeFill(stroke.shape!, point))) return [];
+    eraser.points.some((point) => pointInShapeFill(stroke.shape!, point))) return [];
   const ruler = activeRulerSnap(stroke);
   const paths = stroke.snappedShape || stroke.shape
     ? strokePaths(stroke).map((path) => toStrokePoints(path, stroke.points))
     : [ruler ? smoothPoints(stroke.points, stroke.brush.smoothing, ruler) : stroke.points];
   const fragments: StrokePoint[][] = [];
+  const queryBox: BBox = { minX: 0, minY: 0, maxX: 0, maxY: 0 };
+  const radiusSquared = radius * radius;
+  const { segments, tree } = eraser;
   let cut = false;
 
   for (const path of paths) {
     const pathFragments: StrokePoint[][] = [];
     if (path.length === 1) {
       const [point] = path;
-      const erased = eraser.search(computePointsBBox([point])).some(({ start, end }) =>
-        squaredDistanceToSegment(point, start, end) <= radius * radius,
-      );
+      const minX = point.x - radius;
+      const minY = point.y - radius;
+      const maxX = point.x + radius;
+      const maxY = point.y + radius;
+      let erased = false;
+      if (tree) {
+        queryBox.minX = minX;
+        queryBox.minY = minY;
+        queryBox.maxX = maxX;
+        queryBox.maxY = maxY;
+        const hits = tree.search(queryBox);
+        for (let segmentIndex = 0; segmentIndex < hits.length; segmentIndex += 1) {
+          if (squaredDistanceToSegment(point, hits[segmentIndex].start, hits[segmentIndex].end) <= radiusSquared) {
+            erased = true;
+            break;
+          }
+        }
+      } else {
+        for (let segmentIndex = 0; segmentIndex < segments.length; segmentIndex += 1) {
+          const segment = segments[segmentIndex];
+          if (segment.maxX < minX || segment.minX > maxX || segment.maxY < minY || segment.minY > maxY) continue;
+          if (squaredDistanceToSegment(point, segment.start, segment.end) <= radiusSquared) {
+            erased = true;
+            break;
+          }
+        }
+      }
       if (erased) cut = true;
       else pathFragments.push(path);
     }
@@ -294,10 +347,38 @@ export function sliceStrokeByEraser(stroke: Stroke, eraserPoints: readonly Point
     for (let index = 1; index < path.length; index += 1) {
       const start = path[index - 1];
       const end = path[index];
-      const intervals = mergeIntervals(eraser.search(computePointsBBox([start, end])).flatMap((segment) =>
-        capsuleIntervals(start, end, segment, radius),
-      ));
+      const minX = Math.min(start.x, end.x) - radius;
+      const minY = Math.min(start.y, end.y) - radius;
+      const maxX = Math.max(start.x, end.x) + radius;
+      const maxY = Math.max(start.y, end.y) + radius;
 
+      const rawIntervals: Interval[] = [];
+      if (tree) {
+        queryBox.minX = minX;
+        queryBox.minY = minY;
+        queryBox.maxX = maxX;
+        queryBox.maxY = maxY;
+        const hits = tree.search(queryBox);
+        for (let segmentIndex = 0; segmentIndex < hits.length; segmentIndex += 1) {
+          const hitIntervals = capsuleIntervals(start, end, hits[segmentIndex], radius);
+          for (let intervalIndex = 0; intervalIndex < hitIntervals.length; intervalIndex += 1) rawIntervals.push(hitIntervals[intervalIndex]);
+        }
+      } else {
+        for (let segmentIndex = 0; segmentIndex < segments.length; segmentIndex += 1) {
+          const segment = segments[segmentIndex];
+          if (segment.maxX < minX || segment.minX > maxX || segment.maxY < minY || segment.minY > maxY) continue;
+          const hitIntervals = capsuleIntervals(start, end, segment, radius);
+          for (let intervalIndex = 0; intervalIndex < hitIntervals.length; intervalIndex += 1) rawIntervals.push(hitIntervals[intervalIndex]);
+        }
+      }
+
+      if (rawIntervals.length === 0) {
+        if (active.length === 0) active.push(start);
+        active.push(end);
+        continue;
+      }
+
+      const intervals = mergeIntervals(rawIntervals);
       let cursor = 0;
       for (const interval of intervals) {
         if (stroke.shape) return [];
@@ -349,4 +430,9 @@ export function sliceStrokeByEraser(stroke: Stroke, eraserPoints: readonly Point
       updatedAt,
     }];
   });
+}
+
+export function sliceStrokeByEraser(stroke: Stroke, eraserPoints: readonly Point[], radius: number): Stroke[] {
+  if (eraserPoints.length === 0 || !Number.isFinite(radius) || radius < 0) return [stroke];
+  return sliceStrokeByEraserBatch(stroke, createEraserSegmentIndex(eraserPoints), radius);
 }
