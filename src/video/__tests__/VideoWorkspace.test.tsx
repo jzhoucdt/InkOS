@@ -130,6 +130,60 @@ describe('VideoWorkspace', () => {
     Object.defineProperty(document, 'fullscreenElement', { configurable: true, value: null });
   });
 
+  it('blocks F fullscreen toggle when single-key shortcuts are disabled, a modal is open, or focus is in a textbox', async () => {
+    const { container } = show();
+    const section = container.querySelector('.video-workspace') as HTMLElement & { requestFullscreen: () => Promise<void> };
+    const request = vi.fn(async () => {
+      Object.defineProperty(document, 'fullscreenElement', { configurable: true, value: section });
+      document.dispatchEvent(new Event('fullscreenchange'));
+    });
+    const exit = vi.fn(async () => {
+      Object.defineProperty(document, 'fullscreenElement', { configurable: true, value: null });
+      document.dispatchEvent(new Event('fullscreenchange'));
+    });
+    section.requestFullscreen = request;
+    document.exitFullscreen = exit;
+
+    useInkStore.setState((state) => ({
+      workspaceSettings: { ...state.workspaceSettings, singleKeyShortcutsEnabled: false },
+    }));
+    expect(fireEvent.keyDown(window, { key: 'f' })).toBe(true);
+    expect(request).not.toHaveBeenCalled();
+
+    // Entering fullscreen via button and exiting with Escape still works when single-key shortcuts are off.
+    fireEvent.click(screen.getByRole('button', { name: '全屏' }));
+    await waitFor(() => expect(request).toHaveBeenCalledOnce());
+    fireEvent.keyDown(window, { key: 'Escape' });
+    await waitFor(() => expect(exit).toHaveBeenCalledOnce());
+
+    useInkStore.setState((state) => ({
+      workspaceSettings: { ...state.workspaceSettings, singleKeyShortcutsEnabled: true },
+    }));
+
+    const dialog = document.createElement('dialog');
+    dialog.setAttribute('open', '');
+    document.body.append(dialog);
+    expect(fireEvent.keyDown(window, { key: 'f' })).toBe(true);
+    expect(request).toHaveBeenCalledOnce();
+    dialog.remove();
+
+    const ariaModal = document.createElement('div');
+    ariaModal.setAttribute('aria-modal', 'true');
+    document.body.append(ariaModal);
+    expect(fireEvent.keyDown(window, { key: 'f' })).toBe(true);
+    expect(request).toHaveBeenCalledOnce();
+    ariaModal.remove();
+
+    const textbox = document.createElement('div');
+    textbox.setAttribute('role', 'textbox');
+    document.body.append(textbox);
+    expect(fireEvent.keyDown(textbox, { key: 'f' })).toBe(true);
+    expect(request).toHaveBeenCalledOnce();
+    textbox.remove();
+
+    Object.defineProperty(document, 'fullscreenElement', { configurable: true, value: null });
+  });
+
   it('uses Safari video fullscreen when the section fullscreen API is unavailable', async () => {
     const { container } = show();
     const video = container.querySelector('video') as HTMLVideoElement & {

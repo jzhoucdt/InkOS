@@ -10,10 +10,11 @@ import type { CanvasPageFrame, InkDocument, SpatialLink } from '../types/ink';
 import { LiquidSurface } from '../ui/glass/LiquidSurface';
 import { releaseCanvas } from './pdfClipCapture';
 import { listPdfPages } from './pdfPageOrder';
-import { renderPdfPage, retainPdfPage } from './pdfPageLifetime';
+import { retainPdfPage } from './pdfPageLifetime';
+import { drawWithFallback, rasterBackend, type RasterBackend } from './pdfRasterBackend';
 import { MAX_PDF_RASTER_EDGE, pdfRasterPool, PdfRasterPriority, pdfRasterSize } from './pdfRasterPool';
 import { subscribePageFrameSource, type FrameSourceState } from './pageFrameSource';
-import { pageFrameBitmapKey, previewBitmapCache } from './previewBitmapCache';
+import { pageFrameBitmapKey, previewBitmapCache, type PreviewBitmapMetadata } from './previewBitmapCache';
 import './pageFrameCard.css';
 
 interface PageFrameCardProps {
@@ -80,7 +81,7 @@ function PageFrameRaster({ frame: { docId, page, w, h }, zoom, rasterPriority, s
         const scale = Math.max(1 / edge, Math.min(w / base.width * zoom, h / base.height * zoom, MAX_PDF_RASTER_EDGE / edge));
         const viewport = pdfPage.getViewport({ scale });
         const { width, height, density } = pdfRasterSize(viewport.width, viewport.height, dpr);
-        const metadata = { page, zoom: scale * density, sourceSha: sha256, revision: `${width}x${height}` };
+        const metadata: PreviewBitmapMetadata = { page, zoom: scale * density, sourceSha: sha256, revision: `${width}x${height}`, backend: rasterBackend(pdf, page) as RasterBackend };
         await pdfRasterPool.schedule({ pixels: width * height, priority: surface.priority, surface, signal,
           run: async (renderSignal, retain) => {
             const canvas = document.createElement('canvas');
@@ -91,7 +92,7 @@ function PageFrameRaster({ frame: { docId, page, w, h }, zoom, rasterPriority, s
               const cached = previewBitmapCache.get(cacheId, page, metadata);
               const context = cached && canvas.getContext('2d');
               if (cached && context) context.drawImage(cached.canvas, 0, 0);
-              else await renderPdfPage(pdfPage, { canvas, viewport, transform: [density, 0, 0, density, 0, 0] }, renderSignal);
+              else metadata.backend = await drawWithFallback(pdfPage, { canvas, viewport, transform: [density, 0, 0, density, 0, 0] }, renderSignal, pdf);
               retain((wasEvicted) => {
                 previewBitmapCache.delete(cacheId, page, canvas);
                 canvas.remove();

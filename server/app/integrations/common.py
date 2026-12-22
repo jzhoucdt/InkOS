@@ -3,8 +3,9 @@
 import mimetypes
 import asyncio
 import time
+from collections.abc import Awaitable, Callable
 from pathlib import PurePosixPath
-from typing import Awaitable, Callable, Literal
+from typing import Literal
 from urllib.parse import unquote
 
 

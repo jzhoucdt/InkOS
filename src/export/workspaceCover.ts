@@ -1,4 +1,3 @@
-import type { PDFDocumentProxy } from 'pdfjs-dist';
 import { inkDb } from '../db/inkDb';
 import { releaseCanvas } from '../pdf/pdfClipCapture';
 import { renderPdfPage, retainPdfPage } from '../pdf/pdfPageLifetime';
@@ -8,9 +7,10 @@ import { resolveStudyWorkspace } from '../store/workspaceModel';
 import { resourceForDockTab } from '../store/workspaceModel';
 import { useInkStore } from '../store/useInkStore';
 import type { InkDocument } from '../types/ink';
+import { decodeCoverBitmap } from '../utils/coverBitmap';
 import { loadPageFramePreviews } from './pageFramePreviews';
 import { area, computeContentBounds } from './vectorExport';
-import { dataUrl, selectionPng } from '../canvas/clipboard';
+import { dataUrl, decodeImage, selectionPng } from '../canvas/clipboard';
 import { resolveBoardPaper } from '../store/useInkStore';
 import { DOCX_CONTENT_STYLES, DOCX_PAGE_HEIGHT, DOCX_PAGE_WIDTH } from '../engine/docxLayout';
 
@@ -50,19 +50,48 @@ function drawTree(ctx: CanvasRenderingContext2D, node: ReturnType<typeof resolve
   });
 }
 
-async function pdfPageImage(document: InkDocument, pageNumber: number, width: number, height: number): Promise<HTMLCanvasElement | null> {
+type CoverImage = HTMLCanvasElement | HTMLImageElement | ImageBitmap;
+
+async function decodeCoverImage(source: Blob | string): Promise<HTMLImageElement | ImageBitmap> {
+  if (typeof source === 'string' && !source.startsWith('data:image/')) throw new Error('Expected a cover image data URL');
+  const bitmap = await decodeCoverBitmap(source);
+  if (bitmap) return bitmap;
+  if (typeof source === 'string') return decodeImage(source);
+  const url = URL.createObjectURL(source);
+  try {
+    return await decodeImage(url);
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+function releaseCoverImage(image: CoverImage | null) {
+  if (image instanceof HTMLCanvasElement) releaseCanvas(image);
+  else if (image && 'close' in image) image.close();
+}
+
+async function pdfPageImage(document: InkDocument, pageNumber: number, width: number, height: number): Promise<CoverImage | null> {
   const hash = document.sourceSha256;
   if (!hash) return null;
+  const pageId = listPdfPages(document.pageCount, document.virtualPages, document.hiddenPages)[pageNumber - 1]?.id;
+  if (!pageId || pageId > document.pageCount) return null;
+  const key = `${hash}:${pageId}`;
+  for (const candidate of [`${key}:hi`, key]) {
+    try {
+      const cached = await inkDb.thumbnails.get(candidate);
+      if (cached?.dataUrl) return await decodeCoverImage(cached.dataUrl);
+    } catch {
+      continue;
+    }
+  }
   const stored = await inkDb.blobs.get(hash);
   if (!stored?.blob) return null;
   const bytes = new Uint8Array(await stored.blob.arrayBuffer());
   const { loadPdf } = await import('../pdf/pdfLoader');
   const task = loadPdf(bytes);
-  let pdf: PDFDocumentProxy | undefined;
   try {
-    pdf = await task.promise;
-    const pageId = listPdfPages(document.pageCount, document.virtualPages, document.hiddenPages)[pageNumber - 1]?.id;
-    if (!pageId || pageId > pdf.numPages) return null;
+    const pdf = await task.promise;
+    if (pageId > pdf.numPages) return null;
     const page = await pdf.getPage(pageId);
     const release = retainPdfPage(page);
     try {
@@ -140,12 +169,13 @@ async function docxPageImage(document: InkDocument, pageNumber: number, width: n
 
 /** Compose the resolved dock tree into a 16:9 home-card cover. Errors are intentionally swallowed. */
 export async function composeWorkspaceCover(doc: InkDocument, options: WorkspaceCoverOptions = {}): Promise<string | null> {
+  let canvas: HTMLCanvasElement | undefined;
   try {
     const docs = [doc, ...useInkStore.getState().documents.filter(({ id }) => id !== doc.id)];
     const config = resolveStudyWorkspace(doc, docs);
     if (!doc.workspace?.dockRoot && !doc.workspace?.layout) return null;
     const size = workspaceCoverDimensions(options);
-    const canvas = window.document.createElement('canvas');
+    canvas = window.document.createElement('canvas');
     canvas.width = size.width;
     canvas.height = size.height;
     const ctx = canvas.getContext('2d');
@@ -162,7 +192,7 @@ export async function composeWorkspaceCover(doc: InkDocument, options: Workspace
       if (!resource || resource.kind === 'companion') return;
       const x = Math.round(rect.x); const y = Math.round(rect.y);
       const width = Math.max(1, Math.round(rect.width)); const height = Math.max(1, Math.round(rect.height));
-      let image: HTMLCanvasElement | HTMLImageElement | null = null;
+      let image: CoverImage | null = null;
       try {
         if (resource.kind === 'pdf' || resource.kind === 'docx') {
           const target = docs.find((item) => item.id === (resource.docId ?? resource.id));
@@ -183,16 +213,10 @@ export async function composeWorkspaceCover(doc: InkDocument, options: Workspace
               const pageFramePreview = await loadPageFramePreviews(selection.pageFrames, scale);
               const png = await selectionPng(selection, { bounds, padding: 0, scale, pageFramePreview,
                 paper: resolveBoardPaper(useInkStore.getState(), doc), layers: doc.layers });
-              const img = new Image();
-              await new Promise<void>((resolve, reject) => { img.onload = () => resolve(); img.onerror = reject; img.src = URL.createObjectURL(png); });
-              image = img;
+              image = await decodeCoverImage(png);
             } else if (targetId === `board:${doc.id}`) {
               const cover = await captureBoardCover(doc);
-              if (cover) {
-                const img = new Image();
-                await new Promise<void>((resolve, reject) => { img.onload = () => resolve(); img.onerror = reject; img.src = cover; });
-                image = img;
-              }
+              if (cover) image = await decodeCoverImage(cover);
             }
           }
         }
@@ -200,15 +224,16 @@ export async function composeWorkspaceCover(doc: InkDocument, options: Workspace
       } catch {
         // Keep the pane's neutral paper background when page rasterization fails.
       } finally {
-        if (image instanceof HTMLCanvasElement) releaseCanvas(image);
-        else if (image instanceof HTMLImageElement && image.src.startsWith('blob:')) URL.revokeObjectURL(image.src);
+        releaseCoverImage(image);
       }
     };
     await Promise.all(drawTree(ctx, config.dockRoot, { x: 0, y: 0, width: size.width, height: size.height }, paint));
     const webp = await canvasDataUrl(canvas, 'image/webp', 0.82);
     if (webp?.startsWith('data:image/webp')) return webp;
-    return canvasDataUrl(canvas, 'image/jpeg', 0.82);
+    return await canvasDataUrl(canvas, 'image/jpeg', 0.82);
   } catch {
     return null;
+  } finally {
+    if (canvas) releaseCanvas(canvas);
   }
 }
