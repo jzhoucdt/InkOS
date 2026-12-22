@@ -15,3 +15,9 @@ export async function fetchLocalAssetBytes(url: string, resourceName: string, si
   if (!response.ok) throw new Error(`Could not load PDF resource: ${resourceName}`);
   return new Uint8Array(await response.arrayBuffer());
 }
+
+export async function fetchLocalAssetBuffer(url: string, errorPrefix: string, signal?: AbortSignal): Promise<ArrayBuffer> {
+  const response = await fetch(url, signal ? { signal } : undefined);
+  if (!response.ok) throw new Error(`${errorPrefix} (${response.status})`);
+  return response.arrayBuffer();
+}

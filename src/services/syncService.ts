@@ -43,6 +43,7 @@ export type SyncHttpError = syncClient.SyncHttpError;
 export const SyncDisplayContext = syncDisplay.SyncDisplayContext;
 export const WorkspaceSyncContext = workspaceSyncUiState.WorkspaceSyncContext;
 export const WorkspaceSyncStateMachine = workspaceSyncUiState.WorkspaceSyncStateMachine;
+export type WorkspaceSyncStateMachine = workspaceSyncUiState.WorkspaceSyncStateMachine;
 export const multiWindowSync = multiWindowSyncMod.multiWindowSync;
 export const syncStageLabels = syncProgress.syncStageLabels;
 export const pendingExitKey = appExit.pendingExitKey;

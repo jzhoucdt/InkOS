@@ -16,6 +16,16 @@ export function getLocalDb() {
   return inkDbMod.inkDb;
 }
 
+/** Check whether the active local IndexedDB instance is the personal (non-guest) database. */
+export function isPersonalLocalDbActive(): boolean {
+  return inkDbMod.inkDb === inkDbMod.personalInkDb;
+}
+
+/** Read a KV entry from the personal local IndexedDB instance. */
+export async function getPersonalLocalKvValue<T = unknown>(key: string): Promise<T | undefined> {
+  return (await inkDbMod.personalInkDb.kv.get(key))?.value as T | undefined;
+}
+
 // Blob storage helpers
 export async function getLocalBlob(sha256: string): Promise<Blob | undefined> {
   return (await inkDbMod.inkDb.blobs.get(sha256))?.blob;

@@ -4,6 +4,7 @@ import {
   clearRegisteredUiStorage,
   readClipboardMirror,
   readCollapsedFolderIds,
+  readLastServerUrl,
   readPdfImportMode,
   readPenWheelAnchorRaw,
   readShareNickname,
@@ -13,6 +14,7 @@ import {
   UI_STORAGE_KEYS,
   writeClipboardMirror,
   writeCollapsedFolderIds,
+  writeLastServerUrl,
   writePdfImportMode,
   writePenWheelAnchorRaw,
   writeShareNickname,
@@ -39,6 +41,7 @@ describe('uiStorage', () => {
       welcomeDismissed: 'folven-canvas-welcome-dismissed',
       clipboardMirror: 'inkos-clipboard-v1',
       videoResumePrefix: 'inkos:video-resume:v1:',
+      lastServerUrl: 'inkos-last-server-url',
     });
   });
 
@@ -71,6 +74,11 @@ describe('uiStorage', () => {
     expect(localStorage.getItem('inkos-clipboard-v1')).toBe('{"v":1}');
     expect(readClipboardMirror()).toBe('{"v":1}');
 
+    expect(readLastServerUrl()).toBeUndefined();
+    expect(writeLastServerUrl('https://sync.example.com')).toBe(true);
+    expect(localStorage.getItem('inkos-last-server-url')).toBe('https://sync.example.com');
+    expect(readLastServerUrl()).toBe('https://sync.example.com');
+
     const videoKeys = ['inkos:video-resume:v1:res:w1:r1', 'inkos:video-resume:v1:blob:b1'];
     expect(writeVideoResumeRaw(videoKeys, '{"currentTime":42}')).toBe(true);
     expect(readVideoResumeRaw(videoKeys[0])).toBe('{"currentTime":42}');
@@ -83,6 +91,7 @@ describe('uiStorage', () => {
     writePdfImportMode('workspace');
     writeShareNickname('Bob');
     writeWelcomeDismissed(true);
+    writeLastServerUrl('https://sync.example.com');
     writeVideoResumeRaw(['inkos:video-resume:v1:res:w1:r1'], '{"currentTime":15}');
 
     clearRegisteredUiStorage();
@@ -90,6 +99,7 @@ describe('uiStorage', () => {
     expect(readPdfImportMode()).toBeUndefined();
     expect(readShareNickname()).toBe('');
     expect(readWelcomeDismissed()).toBe(false);
+    expect(readLastServerUrl()).toBeUndefined();
     expect(readVideoResumeRaw('inkos:video-resume:v1:res:w1:r1')).toBeNull();
     expect(localStorage.getItem('unrelated-app-key')).toBe('keep-me');
   });
@@ -109,6 +119,8 @@ describe('uiStorage', () => {
     expect(writeWelcomeDismissed(true)).toBe(false);
     expect(readClipboardMirror()).toBeNull();
     expect(writeClipboardMirror('x')).toBe(false);
+    expect(readLastServerUrl()).toBeUndefined();
+    expect(writeLastServerUrl('https://sync.example.com')).toBe(false);
     expect(removeVideoResumeKeys(['inkos:video-resume:v1:res:w1:r1'])).toBe(false);
   });
 });

@@ -88,7 +88,7 @@ export async function upgradeLegacyClips(pdf: PDFDocumentProxy, docId: string, s
         const scale = computeClipCaptureScale(width, height, dpr);
         if (pixels > 0 && pixels < width * 2.8 && pixels < 2600 && pixels < width * scale) {
           const page = await pdf.getPage(clip.sourcePage);
-          const hiResUrl = await capturePdfRegionToDataUrl(page, clip.sourceRect, dpr, signal);
+          const hiResUrl = await capturePdfRegionToDataUrl(pdf, page, clip.sourceRect, dpr, signal);
           signal.throwIfAborted();
           const state = useInkStore.getState();
           const current = state.clipsByTarget[clip.targetId]?.find(({ id }) => id === clip.id);

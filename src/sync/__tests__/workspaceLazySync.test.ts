@@ -69,7 +69,10 @@ describe('metadata-first workspace sync', () => {
   });
 
   async function putSyncState(cursor: number, metadataBootstrapped?: boolean) {
-    await inkDb.kv.put({ key: stateKey, value: { cursor, metadataBootstrapped, dirtySnapshots: {}, snapshotDates: {} } });
+    await inkDb.kv.put({ key: stateKey, value: {
+      cursor, metadataBootstrapped, ...(metadataBootstrapped && { metadataReconcileVersion: 1 }),
+      dirtySnapshots: {}, snapshotDates: {},
+    } });
   }
 
   it('waits for the open workspace and reports pending edits made after the push', async () => {
@@ -189,7 +192,9 @@ describe('metadata-first workspace sync', () => {
       expect(await inkDb.syncVersions.get(`${scope}:folders:${deleted.id}`)).toMatchObject({ timestamp: 10, opId: 'delete-folder' });
       expect(await inkDb.syncVersions.get(`${scope}:toolPresets:${preset.id}`)).toMatchObject({ timestamp: 2, opId: 'remote-preset' });
       expect(await inkDb.kv.get(REMOTE_SESSION_KV_KEY)).toMatchObject({ value: sessionState });
-      expect(await inkDb.kv.get(`workspace-sync-owner:${scope}`)).toMatchObject({ value: config.accountId });
+      expect(await inkDb.kv.get(`workspace-sync-owner:${scope}`)).toMatchObject({
+        value: JSON.stringify([config.serverUrl, config.accountId]),
+      });
       expect(await inkDb.kv.get(stateKey)).toMatchObject({ value: { cursor: 30, metadataBootstrapped: true, remoteHydratedWorkspaces: {} } });
     });
 
@@ -197,6 +202,122 @@ describe('metadata-first workspace sync', () => {
     expect(onShelfPulled).toHaveBeenCalledOnce();
     expect(requestLog).toEqual(['GET /api/sync/bootstrap-metadata', 'shelf', 'POST /api/sync/ops', 'GET /api/sync/ops?since=30&limit=1000']);
     expect(await inkDb.syncOps.count()).toBe(0);
+  });
+
+  it('bootstraps the full bookshelf after an unbound legacy scope cannot seed another account', async () => {
+    const legacyConfig = { ...config, accountId: undefined };
+    const legacyScope = await ownerRoomVersionScope(legacyConfig);
+    const folders: Folder[] = ['期末周周周周周周', '高三物化', '家教', '燕燕', '生活', '实验室', '柳才权', '沈轩']
+      .map((name, index) => ({ id: `folder-${index}`, name, parentId: null, createdAt: 1, updatedAt: index + 1 }));
+    const documents = Array.from({ length: 205 }, (_, index) => {
+      const id = index === 0 ? 'b49501a7' : `d660-${String(index).padStart(3, '0')}`;
+      const document = { ...newDocument(index < 162 ? 'board' : index < 192 ? 'pdf' : 'board', `Document ${index}`, id),
+        updatedAt: index + 10, folderId: folders[index % folders.length].id };
+      if (index >= 162 && index < 192) document.parentWorkspaceId = 'd660-000';
+      if (index >= 192) document.trashedAt = 176000 + index;
+      return document;
+    });
+    const versions = {
+      documents: Object.fromEntries(documents.map((doc) => [doc.id, { timestamp: doc.updatedAt, opId: `remote-${doc.id}` }])),
+      folders: Object.fromEntries(folders.map((folder) => [folder.id, { timestamp: folder.updatedAt, opId: `remote-${folder.id}` }])),
+    };
+    await inkDb.kv.put({ key: `workspace-sync:${legacyScope}`, value: {
+      cursor: 176021, metadataBootstrapped: false, dirtySnapshots: {}, snapshotDates: {},
+    } });
+    // These newer versions came from an earlier token-only session. b49501a7
+    // is the only metadata row that does not collide with that stale scope.
+    await inkDb.syncVersions.bulkPut([
+      ...documents.filter(({ id }) => id !== 'b49501a7').map((doc) => ({
+        key: `${legacyScope}:documents:${doc.id}`, timestamp: 999999, opId: 'old-session-newer', documentId: doc.id,
+      })),
+      ...folders.map((folder) => ({
+        key: `${legacyScope}:folders:${folder.id}`, timestamp: 999999, opId: 'old-session-newer', documentId: folder.id,
+      })),
+    ]);
+    useInkStore.setState({ workspaceSettings: { ...useInkStore.getState().workspaceSettings, ...config, syncMode: 'cloud' } });
+    useInkStore.setState({ workspaceSettings: { ...useInkStore.getState().workspaceSettings, syncMode: 'self-hosted' } });
+    mockApi((url) => {
+      if (url.pathname === '/api/sync/cursor-window') return Response.json({ oldestRetainedCursor: 1, headCursor: 176021 });
+      if (url.pathname === '/api/sync/bootstrap-metadata') {
+        return Response.json({ cursor: 176021, folders, documents, toolPresets: [], sessionState: null, versions });
+      }
+      if (url.pathname === '/api/sync/ops') return Response.json({ cursor: 176021, operations: [], hasMore: false });
+      if (url.pathname === '/api/sync/session') return Response.json({ sessionState: null });
+      throw new Error(`Unexpected request ${url.pathname}`);
+    });
+
+    await expect(syncWorkspace(config, refreshLibrary)).resolves.toMatchObject({ cursor: 176021, changed: true });
+    const visible = useInkStore.getState().documents.filter((doc) => doc.trashedAt === null && !doc.parentWorkspaceId);
+    expect(visible).toHaveLength(162);
+    expect(visible.map(({ id }) => id)).toContain('b49501a7');
+    expect(useInkStore.getState().folders.map(({ name }) => name).sort()).toEqual(folders.map(({ name }) => name).sort());
+    expect(await inkDb.documents.count()).toBe(205);
+    expect(await inkDb.folders.count()).toBe(8);
+    expect(await inkDb.kv.get(`workspace-sync:${scope}`)).toMatchObject({ value: { cursor: 176021, metadataBootstrapped: true } });
+  });
+
+  it('self-heals an already-poisoned v0.9.0 scope when cursor equals headCursor and restores missing docs/folders once', async () => {
+    const folders: Folder[] = ['期末周周周周周周', '高三物化', '家教', '燕燕', '生活', '实验室', '柳才权', '沈轩']
+      .map((name, index) => ({ id: `folder-${index}`, name, parentId: null, createdAt: 1, updatedAt: index + 1 }));
+    const documents = Array.from({ length: 205 }, (_, index) => {
+      const id = index === 0 ? 'b49501a7' : `d660-${String(index).padStart(3, '0')}`;
+      const document = { ...newDocument(index < 162 ? 'board' : index < 192 ? 'pdf' : 'board', `Document ${index}`, id),
+        updatedAt: index + 10, folderId: folders[index % folders.length].id };
+      if (index >= 162 && index < 192) document.parentWorkspaceId = 'd660-000';
+      if (index >= 192) document.trashedAt = 176000 + index;
+      return document;
+    });
+    const versions = {
+      documents: Object.fromEntries(documents.map((doc) => [doc.id, { timestamp: doc.updatedAt, opId: `remote-${doc.id}` }])),
+      folders: Object.fromEntries(folders.map((folder) => [folder.id, { timestamp: folder.updatedAt, opId: `remote-${folder.id}` }])),
+    };
+    const owner = JSON.stringify([config.serverUrl, config.accountId]);
+    // Reproduce exact live founder PC state: already cursor=176021 === headCursor,
+    // metadataBootstrapped=true, no metadataReconcileVersion, only b49501a7 in IDB,
+    // and stale newer syncVersions poisoning the other 204 docs + 8 folders.
+    await inkDb.kv.put({ key: stateKey, value: {
+      cursor: 176021, metadataBootstrapped: true, dirtySnapshots: {}, snapshotDates: {}, remoteHydratedWorkspaces: { b49501a7: 1 },
+    } });
+    await inkDb.documents.put({ ...documents[0], ownerAccountId: owner });
+    await inkDb.syncVersions.bulkPut([
+      ...documents.filter(({ id }) => id !== 'b49501a7').map((doc) => ({
+        key: `${scope}:documents:${doc.id}`, timestamp: 999999, opId: 'poisoned-newer', documentId: doc.id,
+      })),
+      ...folders.map((folder) => ({
+        key: `${scope}:folders:${folder.id}`, timestamp: 999999, opId: 'poisoned-newer', documentId: folder.id,
+      })),
+    ]);
+    // Add one pending local delete that must NOT be resurrected by self-heal.
+    await inkDb.syncOps.put({
+      opId: 'pending-del', collection: 'documents', entityId: 'd660-005', documentId: 'd660-005',
+      action: 'delete', timestamp: 1000, ownerAccountId: owner,
+    });
+    useInkStore.setState({ workspaceSettings: { ...useInkStore.getState().workspaceSettings, ...config, syncMode: 'cloud' } });
+    const requests: string[] = [];
+    mockApi((url) => {
+      requests.push(url.pathname);
+      if (url.pathname === '/api/sync/cursor-window') return Response.json({ oldestRetainedCursor: 1, headCursor: 176021 });
+      if (url.pathname === '/api/sync/bootstrap-metadata') {
+        return Response.json({ cursor: 176021, folders, documents, toolPresets: [], sessionState: null, versions });
+      }
+      if (url.pathname === '/api/sync/ops') return Response.json({ cursor: 176021, operations: [], hasMore: false });
+      if (url.pathname === '/api/sync/session') return Response.json({ sessionState: null });
+      throw new Error(`Unexpected request ${url.pathname}`);
+    });
+
+    await expect(syncWorkspace(config, refreshLibrary)).resolves.toMatchObject({ cursor: 176021, changed: true });
+    expect(requests).toContain('/api/sync/bootstrap-metadata');
+    const visible = useInkStore.getState().documents.filter((doc) => doc.trashedAt === null && !doc.parentWorkspaceId);
+    expect(visible).toHaveLength(161); // 162 minus d660-005 with pending local delete
+    expect(useInkStore.getState().folders.map(({ name }) => name).sort()).toEqual(folders.map(({ name }) => name).sort());
+    expect(await inkDb.documents.get('d660-005')).toBeUndefined();
+    expect(await inkDb.kv.get(stateKey)).toMatchObject({ value: {
+      cursor: 176021, metadataBootstrapped: true, metadataReconcileVersion: 1, remoteHydratedWorkspaces: { b49501a7: 1 },
+    } });
+    // Second sync must NOT re-call bootstrap-metadata
+    requests.length = 0;
+    await syncWorkspace(config, refreshLibrary);
+    expect(requests).not.toContain('/api/sync/bootstrap-metadata');
   });
 
   it.each([404, 405])('falls back to the full operation history when metadata returns HTTP %i', async (status) => {
@@ -229,7 +350,9 @@ describe('metadata-first workspace sync', () => {
 
     await expect(syncWorkspace(config)).resolves.toEqual({ cursor: 30, changed: true });
     expect(await inkDb.documents.get(cloudDefault.id)).toMatchObject({ title: cloudDefault.title });
-    expect(await inkDb.documents.get(existing.id)).toEqual({ ...existing, ownerAccountId: config.accountId });
+    expect(await inkDb.documents.get(existing.id)).toEqual({
+      ...existing, ownerAccountId: JSON.stringify([config.serverUrl, config.accountId]),
+    });
     expect(await inkDb.syncVersions.get(`${scope}:documents:${existing.id}`)).toMatchObject({ timestamp: 50, opId: 'newer-stored' });
   });
 
@@ -303,7 +426,7 @@ describe('metadata-first workspace sync', () => {
   });
 
   it.each([true, false])('recovers an expired cursor with metadata endpoint available=%s', async (available) => {
-    await inkDb.kv.put({ key: stateKey, value: { cursor: 100, metadataBootstrapped: true,
+    await inkDb.kv.put({ key: stateKey, value: { cursor: 100, metadataBootstrapped: true, metadataReconcileVersion: 1,
       remoteHydratedWorkspaces: { study: 100 }, dirtySnapshots: {}, snapshotDates: {} } });
     const pulled: string[] = [];
     mockApi((url) => {

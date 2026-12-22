@@ -5,6 +5,7 @@ import { AliyunCaptchaSdkError, useAliyunCaptcha, type AliyunCaptchaConfig } fro
 import { suiteConfig } from '../config/suiteConfig';
 import { healTauriServerUrl } from '../config/tauriOrigin';
 import { runtimeAdapter } from '../runtime/adapter';
+import { openExternalUrl } from '../runtime/externalUrl';
 import { useInkStore } from '../store/useInkStore';
 import {
   applyCanonicalOriginMigration, applyVerifiedAccount, assertWorkspaceSyncAccount, ensurePreCloudMergeSafetySnapshot,
@@ -13,8 +14,10 @@ import {
   validateInviteCode, type LifeosIdConfig,
 } from '../services/authService';
 import { createSyncClient, normalizeSyncUrl, SyncHttpError, type AuthSession, type PhoneAuthConfig, type StandaloneAuthConfig } from '../services/syncService';
+import { readLastServerUrl, writeLastServerUrl } from '../services/uiStorage';
 import { LiquidPillButton } from '../ui/glass/LiquidPillButton';
 import { LiquidSegmented } from '../ui/glass/LiquidSegmented';
+import { BrandMark } from './BrandMark';
 import { Dialog } from './Dialog';
 import './cloudAuthModal.css';
 
@@ -57,6 +60,25 @@ function captchaRequired(reason: unknown): boolean {
 const requiresInvite = (config: LifeosIdConfig) => ['invite', 'invite-only', 'invite_only', 'invite-required', 'invite_required']
   .includes(config.signup_mode.trim().toLowerCase());
 
+const defaultInviteApplyUrl = 'https://lcnixm01o0ez.feishu.cn/share/base/shrcn5lSmYj5lI6uV4ov9tAeMop';
+
+function inviteApplyUrl(value: unknown, serverUrl: string, officialServerUrl?: string): string | undefined {
+  const configured = typeof value === 'string' && value.trim() ? value.trim() : undefined;
+  if (!configured) {
+    try {
+      if (officialServerUrl && new URL(normalizeSyncUrl(serverUrl)).origin === new URL(normalizeSyncUrl(officialServerUrl)).origin) {
+        return defaultInviteApplyUrl;
+      }
+    } catch { /* A missing server URL cannot select the official application page. */ }
+    return undefined;
+  }
+  if (!/^https:\/\//i.test(configured) || /[\u0000-\u0020\u007f]/.test(configured)) return undefined;
+  try {
+    const parsed = new URL(configured);
+    return parsed.protocol === 'https:' && parsed.hostname && !parsed.username && !parsed.password ? parsed.href : undefined;
+  } catch { return undefined; }
+}
+
 export function CloudAuthModal({ onClose, onSuccess, serverUrl: suppliedServerUrl }: { onClose(): void; onSuccess(): void; serverUrl?: string }) {
   const cloud = suiteConfig.cloud?.enabled ? suiteConfig.cloud : undefined;
   const configuredMode = cloud?.authMode ?? 'password';
@@ -64,11 +86,12 @@ export function CloudAuthModal({ onClose, onSuccess, serverUrl: suppliedServerUr
   const smsMode = Boolean(configuredMode !== 'password' && phonePath);
   const settings = useInkStore((state) => state.workspaceSettings);
   const defaultServerUrl = suiteConfig.cloud?.defaultServerUrl;
+  const cachedServerUrl = readLastServerUrl();
   const url: string = suppliedServerUrl?.trim() || import.meta.env.VITE_SYNC_SERVER_URL?.trim() || (runtimeAdapter.platform === 'tauri'
-    ? healTauriServerUrl(settings.serverUrl, defaultServerUrl) || defaultServerUrl || ''
-    : settings.serverUrl.trim() || defaultServerUrl?.trim() || globalThis.location?.origin || '/');
+    ? healTauriServerUrl(settings.serverUrl, defaultServerUrl) || cachedServerUrl || defaultServerUrl || ''
+    : settings.serverUrl.trim() || cachedServerUrl || defaultServerUrl?.trim() || globalThis.location?.origin || '/');
   const [tab, setTab] = useState<'login' | 'register'>('login');
-  const [loginMode, setLoginMode] = useState<'phone-sms' | 'phone-password' | 'email-password'>(smsMode ? 'phone-sms' : 'email-password');
+  const [loginMode, setLoginMode] = useState<'phone-sms' | 'phone-password' | 'email-password'>('phone-sms');
   const [phone, setPhone] = useState('');
   const [email, setEmail] = useState('');
   const [displayName, setDisplayName] = useState('');
@@ -106,6 +129,7 @@ export function CloudAuthModal({ onClose, onSuccess, serverUrl: suppliedServerUr
   const tokenEnabled = Boolean(phonePath && (cloud?.tokenLoginEnabled || remote?.patEnabled));
   const signupMode = lifeosConfig.signup_mode.trim().toLowerCase();
   const inviteRequired = requiresInvite(lifeosConfig);
+  const inviteApplicationUrl = inviteApplyUrl(lifeosConfig.apply_url, url, defaultServerUrl);
   const registrationEnabled = standaloneMode ? standaloneRegistrationEnabled : !['disabled', 'closed', 'off', 'none'].includes(signupMode);
 
   useEffect(() => () => active.current?.abort(), []);
@@ -381,10 +405,16 @@ export function CloudAuthModal({ onClose, onSuccess, serverUrl: suppliedServerUr
     if (signal.aborted) return;
     await ensurePreCloudMergeSafetySnapshot({ serverUrl, authToken: token, accountId });
     if (signal.aborted) return;
+    const refreshToken = (
+      (result as { refresh_token?: string; refreshToken?: string }).refresh_token
+      ?? (result as { refreshToken?: string }).refreshToken
+    )?.trim();
     useInkStore.getState().setWorkspaceSettings({
       syncEnabled: true, serverUrl, authToken: token, accountId,
+      ...(refreshToken ? { refreshToken } : { refreshToken: undefined }),
       syncMode: sessionMode ?? (settings.syncMode === 'self-hosted' ? 'self-hosted' : 'cloud'),
     });
+    writeLastServerUrl(serverUrl);
     applyVerifiedAccount({ ...account, accountId }, token, result);
     void refreshActiveSuiteProfile(suiteConfig, token);
     onSuccess();
@@ -476,10 +506,12 @@ export function CloudAuthModal({ onClose, onSuccess, serverUrl: suppliedServerUr
         : loginMode === 'phone-password' ? phone.trim() && password
           : email.trim() && password;
 
-  return <Dialog title={standaloneMode ? (tab === 'register' ? '注册服务器账号' : '登录服务器账号') : '织野账号 · Folven ID'} onClose={close} className="ink-compact-dialog ink-cloud-auth-dialog">
+  const dialogTitle = standaloneMode ? (tab === 'register' ? '注册服务器账号' : '登录服务器账号')
+    : settings.syncMode === 'self-hosted' ? '服务器账号' : '织野账号 · Folven ID';
+  return <Dialog title={dialogTitle} onClose={close} className="ink-compact-dialog ink-cloud-auth-dialog">
     <form onSubmit={submit}>
       <div className="ink-cloud-auth-fields">
-        {!standaloneMode && <div className="ink-cloud-auth-emblem"><img src="/icons/folven-mark-ceramic.svg" alt="" width={48} height={48} /></div>}
+        {!standaloneMode && <div className="ink-cloud-auth-emblem"><BrandMark variant="folven" size={48} /></div>}
         {oidcServer === url && <LiquidPillButton variant="subtle" bucket="lg-refract-pill-sm" onClick={beginOidc} disabled={Boolean(busy)}>
           {busy === 'oidc' ? <LoaderCircle size={15} aria-hidden="true" className="animate-spin" /> : <KeyRound size={15} aria-hidden="true" />}
           使用统一身份登录 (OIDC)
@@ -559,6 +591,7 @@ export function CloudAuthModal({ onClose, onSuccess, serverUrl: suppliedServerUr
               {inviteRequired && <label className="ink-cloud-auth-field">
                 <span className="apple-row-title">邀请码</span>
                 <input className="ink-glass-input" type="text" autoComplete="off" value={inviteCode} disabled={Boolean(busy)} onChange={(event) => setInviteCode(event.currentTarget.value)} />
+                {inviteApplicationUrl && <button className="ink-cloud-auth-text-button ink-cloud-auth-apply-link" type="button" onClick={() => { void openExternalUrl(inviteApplicationUrl).catch(() => undefined); }}>没有邀请码？前往申请 ↗</button>}
               </label>}
               <label className="ink-cloud-auth-field">
                 <span className="apple-row-title">手机号</span>

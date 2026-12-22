@@ -19,7 +19,8 @@ import { useEntityImageUrl } from '../services/localDataService';
 import { clampMarginPx, MAX_PDF_MARGIN_PX } from './margin';
 import type { OrderedPdfPage } from './pdfPageOrder';
 import { capturePdfRegionToDataUrl, releaseCanvas } from './pdfClipCapture';
-import { renderPdfPage, retainPdfPage } from './pdfPageLifetime';
+import { retainPdfPage } from './pdfPageLifetime';
+import { drawWithFallback, rasterBackend, type RasterBackend } from './pdfRasterBackend';
 import { pdfRasterPool, PdfRasterPriority, pdfRasterSize } from './pdfRasterPool';
 import { previewBitmapCache } from './previewBitmapCache';
 
@@ -148,7 +149,7 @@ export const PdfPageFrame = memo(function PdfPageFrame({ pdf, docId, sourceSha, 
   const [dialCoupled, setDialCoupled] = useState(false);
   const rasterHost = useRef<HTMLDivElement>(null);
   const surface = useRef({ priority: rasterPriority }).current;
-  const renderedRaster = useRef<{ canvas: HTMLCanvasElement; page: PDFPageProxy; scale: number } | null>(null);
+  const renderedRaster = useRef<{ canvas: HTMLCanvasElement; page: PDFPageProxy; scale: number; backend: string } | null>(null);
   const [rasterRevision, retryRaster] = useState(0);
   const drag = useRef<{ start: Point; pointerId: number } | null>(null);
   const marginDrag = useRef<MarginDrag | null>(null);
@@ -212,7 +213,8 @@ export const PdfPageFrame = memo(function PdfPageFrame({ pdf, docId, sourceSha, 
     const { width, height, density } = pdfRasterSize(viewport?.width ?? paperWidth,
       viewport?.height ?? paperHeight, window.devicePixelRatio);
     const revision = `${width}x${height}:${paper ?? 'pdf'}:${JSON.stringify(paperConfig ?? null)}`;
-    const cached = previewBitmapCache.get(docId, pageId, { zoom, sourceSha, revision });
+    const backend: RasterBackend | undefined = resolvedPaper ? undefined : rasterBackend(pdf, pageId);
+    const cached = previewBitmapCache.get(docId, pageId, { zoom, sourceSha, revision, backend });
     if (cached) {
       const canvas = document.createElement('canvas');
       canvas.width = cached.canvas.width;
@@ -222,7 +224,7 @@ export const PdfPageFrame = memo(function PdfPageFrame({ pdf, docId, sourceSha, 
         context.drawImage(cached.canvas, 0, 0);
         canvas.className = cached.canvas.className;
         host.replaceChildren(canvas);
-        renderedRaster.current = page && !resolvedPaper ? { canvas, page, scale: zoom * density } : null;
+        renderedRaster.current = page && backend ? { canvas, page, scale: zoom * density, backend } : null;
         setReady(true);
         setError('');
         return () => { canvas.remove(); releaseCanvas(canvas); };
@@ -239,12 +241,14 @@ export const PdfPageFrame = memo(function PdfPageFrame({ pdf, docId, sourceSha, 
         canvas.height = height;
         const releasePage = page && !resolvedPaper ? retainPdfPage(page) : undefined;
         let retained = false;
+        let actualBackend: RasterBackend | undefined = backend;
         try {
           if (resolvedPaper) {
             const ctx = canvas.getContext('2d');
             if (ctx) renderPaper(ctx, resolvedPaper, { x: paperMargin * density, y: 0, zoom }, density);
           } else if (page && viewport) {
-            await renderPdfPage(page, { canvas, viewport, transform: [density, 0, 0, density, 0, 0] }, signal);
+            actualBackend = await drawWithFallback(page, { canvas, viewport, transform: [density, 0, 0, density, 0, 0] }, signal, pdf);
+            signal.throwIfAborted();
           }
           canvas.className = resolvedPaper ? 'pdf-virtual-paper' : 'pdf-page-raster';
           const cachedCanvas = document.createElement('canvas');
@@ -255,7 +259,7 @@ export const PdfPageFrame = memo(function PdfPageFrame({ pdf, docId, sourceSha, 
             cachedContext.drawImage(canvas, 0, 0);
             cachedCanvas.className = canvas.className;
             previewBitmapCache.set(docId, { canvas: cachedCanvas,
-              metadata: { page: pageId, zoom, sourceSha, revision } });
+              metadata: { page: pageId, zoom, sourceSha, revision, backend: actualBackend } });
           } else releaseCanvas(cachedCanvas);
           retain((evicted) => {
             if (renderedRaster.current?.canvas === canvas) renderedRaster.current = null;
@@ -269,7 +273,7 @@ export const PdfPageFrame = memo(function PdfPageFrame({ pdf, docId, sourceSha, 
           });
           retained = true;
           host.append(canvas);
-          renderedRaster.current = page && !resolvedPaper ? { canvas, page, scale: zoom * density } : null;
+          renderedRaster.current = page && actualBackend ? { canvas, page, scale: zoom * density, backend: actualBackend } : null;
           setReady(true);
           setError('');
         } finally {
@@ -435,8 +439,9 @@ export const PdfPageFrame = memo(function PdfPageFrame({ pdf, docId, sourceSha, 
     clipTask.current?.abort();
     const controller = new AbortController();
     clipTask.current = controller;
-    void capturePdfRegionToDataUrl(page, sourceRect, window.devicePixelRatio, controller.signal,
-      () => renderedRaster.current?.page === page ? renderedRaster.current : null)
+    void capturePdfRegionToDataUrl(pdf, page, sourceRect, window.devicePixelRatio, controller.signal,
+      () => renderedRaster.current?.page === page && renderedRaster.current.backend === rasterBackend(pdf, pageId)
+        ? renderedRaster.current : null)
       .then((image) => { if (!controller.signal.aborted) onClip(pageId, sourceRect, image); })
       .catch(() => { if (!controller.signal.aborted) setClipError(true); });
   }

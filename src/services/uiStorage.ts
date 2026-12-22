@@ -14,6 +14,7 @@ export const UI_STORAGE_KEYS = {
   welcomeDismissed: 'folven-canvas-welcome-dismissed',
   clipboardMirror: 'inkos-clipboard-v1',
   videoResumePrefix: 'inkos:video-resume:v1:',
+  lastServerUrl: 'inkos-last-server-url',
 } as const;
 
 function getStorage(): Storage | null {
@@ -120,6 +121,14 @@ export function writeClipboardMirror(serialized: string): boolean {
   return writeStorageString(UI_STORAGE_KEYS.clipboardMirror, serialized);
 }
 
+export function readLastServerUrl(): string | undefined {
+  return readStorageString(UI_STORAGE_KEYS.lastServerUrl)?.trim() || undefined;
+}
+
+export function writeLastServerUrl(serverUrl: string): boolean {
+  return writeStorageString(UI_STORAGE_KEYS.lastServerUrl, serverUrl);
+}
+
 export function readVideoResumeRaw(key: string): string | null {
   return readStorageString(key);
 }
@@ -161,6 +170,7 @@ export function clearRegisteredUiStorage(): void {
     storage.removeItem(UI_STORAGE_KEYS.collapsedFolders);
     storage.removeItem(UI_STORAGE_KEYS.welcomeDismissed);
     storage.removeItem(UI_STORAGE_KEYS.clipboardMirror);
+    storage.removeItem(UI_STORAGE_KEYS.lastServerUrl);
     const dynamicKeys: string[] = [];
     for (let i = 0; i < storage.length; i++) {
       const key = storage.key(i);

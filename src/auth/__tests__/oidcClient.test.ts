@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { createElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CloudAuthModal } from '../../components/CloudAuthModal';
@@ -80,6 +80,7 @@ describe('OIDC', () => {
     const modal = () => createElement(CloudAuthModal, { onClose: vi.fn(), onSuccess: vi.fn() });
     const view = render(modal());
     expect(await screen.findByRole('button', { name: /OIDC/ })).toBeTruthy();
+    fireEvent.click(screen.getByRole('radio', { name: '邮箱密码' }));
     expect(screen.getByLabelText('密码')).toBeTruthy();
     expect(screen.queryByLabelText('同步服务器')).toBeNull();
     for (const [index, value] of ['/other', '/offline'].entries()) {

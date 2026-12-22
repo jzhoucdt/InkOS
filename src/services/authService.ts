@@ -81,6 +81,10 @@ export function isAccountAvatar(...args: Parameters<typeof ssoClient.isAccountAv
   return ssoClient.isAccountAvatar(...args);
 }
 
+export function isInternalAccountId(...args: Parameters<typeof ssoClient.isInternalAccountId>) {
+  return ssoClient.isInternalAccountId(...args);
+}
+
 export function lifeosIdPageUrl(...args: Parameters<typeof ssoClient.lifeosIdPageUrl>) {
   return ssoClient.lifeosIdPageUrl(...args);
 }
@@ -122,8 +126,16 @@ export function accountSessionGuardNeedsRestore(...args: Parameters<typeof accou
   return accountSessionGuard.accountSessionGuardNeedsRestore(...args);
 }
 
+export function authenticatedAccountId(...args: Parameters<typeof accountSessionGuard.authenticatedAccountId>) {
+  return accountSessionGuard.authenticatedAccountId(...args);
+}
+
 export function classifyAuthRevocation(...args: Parameters<typeof accountSessionGuard.classifyAuthRevocation>) {
   return accountSessionGuard.classifyAuthRevocation(...args);
+}
+
+export function exitRevokedGateToLocal(...args: Parameters<typeof accountSessionGuard.exitRevokedGateToLocal>) {
+  return accountSessionGuard.exitRevokedGateToLocal(...args);
 }
 
 export function finishAccountLogin(...args: Parameters<typeof accountSessionGuard.finishAccountLogin>) {
@@ -140,6 +152,10 @@ export function hasForeignAccountCache(...args: Parameters<typeof accountSession
 
 export function installAccountSessionGuard(...args: Parameters<typeof accountSessionGuard.installAccountSessionGuard>) {
   return accountSessionGuard.installAccountSessionGuard(...args);
+}
+
+export function invalidateAccountWork(...args: Parameters<typeof accountSessionGuard.invalidateAccountWork>) {
+  return accountSessionGuard.invalidateAccountWork(...args);
 }
 
 export function prepareAccountCache(...args: Parameters<typeof accountSessionGuard.prepareAccountCache>) {
