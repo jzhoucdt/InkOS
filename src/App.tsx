@@ -21,6 +21,7 @@ import { StylusHud } from './components/StylusHud';
 import { TopBar } from './components/TopBar';
 import { StorageRecoveryScreen } from './components/StorageRecoveryScreen';
 import { VersionUpdateBanner } from './components/VersionUpdateBanner';
+import { WindowControls, WindowDragRegion } from './components/WindowControls';
 import { bindWorkspaceSidebarShortcut, hasWorkspaceFileDrag } from './components/WorkspaceExplorer';
 import { suiteConfig, useAppTheme } from './config/suiteConfig';
 import { allowsSingleKeyShortcuts, boardTarget, CanvasInteractionProvider, isEditing, isShortcutBlocked, useCanvasInteraction } from './canvas/canvasInteraction';
@@ -1195,7 +1196,9 @@ function AppWorkspace({ onImport, prepareSource, pptxToast, onDismissPptxToast, 
     const failed = downloadState === 'failed';
     return <div className="ink-app" onDragOver={(event) => event.preventDefault()} onDrop={(event) => event.preventDefault()}>
       {exitGuard}
-      <main className="ink-launch-overlay">
+      <main className="ink-launch-overlay folven-window-drag-host">
+        <WindowDragRegion />
+        <WindowControls className="ink-launch-window-controls" />
         <LiquidSurface tier="lens" bucket="lg-refract-orb" className="ink-launch-crest"><InkMark size={38} /></LiquidSurface>
         <h1 className="ink-launch-title">{failed ? '工作区下载未完成' : '正在载入工作区'}</h1>
         <LiquidSurface tier="control" bucket="lg-refract-pill-sm" className="ink-launch-stage" role={failed ? 'alert' : 'status'}>
@@ -1290,7 +1293,9 @@ function AppWorkspace({ onImport, prepareSource, pptxToast, onDismissPptxToast, 
         onContinueEphemeral={continueInEphemeralMode}
         onResetLocalCache={resetLocalLibraryCache}
       />}
-      {!libraryReady && !idbFailure && <div className="ink-launch-overlay">
+      {!libraryReady && !idbFailure && <div className="ink-launch-overlay folven-window-drag-host">
+        <WindowDragRegion />
+        <WindowControls className="ink-launch-window-controls" />
         <LiquidSurface tier="lens" bucket="lg-refract-orb" className="ink-launch-crest">
           <InkMark size={38} />
         </LiquidSurface>
@@ -1523,7 +1528,9 @@ function AccountSessionBoundary({ children }: { children: ReactNode }) {
       <CloudAuthModal serverUrl={revokedServerUrl || undefined} onClose={() => setLogin(false)} onSuccess={() => { setLogin(false); finishAccountLogin(); }} />
     </Suspense>}
   </>;
-  if (!started || guard === 'signing-out') return <main className="ink-launch-overlay" role="status">
+  if (!started || guard === 'signing-out') return <main className="ink-launch-overlay folven-window-drag-host" role="status">
+    <WindowDragRegion />
+    <WindowControls className="ink-launch-window-controls" />
     {guard === 'signing-out' ? '正在退出账号…' : '正在载入本机工作区…'}
   </main>;
   return children;
@@ -1646,7 +1653,9 @@ function PersonalApp({ initialPathname, switchLoginServer, setSwitchLoginServer 
   </div>;
   return <CanvasInteractionProvider onOpenPdf={importFile}>
     {navigation.activeShare || navigation.switching ? <div className="ink-collab-shell">
-      <LiquidSurface tier="control" className="ink-collab-shell-bar">
+      <LiquidSurface tier="control" className="ink-collab-shell-bar folven-window-drag-host">
+        <WindowDragRegion />
+        <WindowControls className="ink-collab-window-controls" />
         <LiquidPillButton size="sm" onClick={() => navigation.navigateLibrary({ kind: 'all' })}>书架</LiquidPillButton>
         {navigation.localTabs.map((tab) => <LiquidPillButton size="sm" key={tab.id}
           onClick={() => { void navigation.navigate({ kind: 'workspace', workspaceId: tab.id }); }}>{tab.title}</LiquidPillButton>)}

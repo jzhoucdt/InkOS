@@ -641,21 +641,23 @@ export async function flushLibrary(): Promise<void> {
   await writes;
 }
 
-function saveDocumentCover(id: string, coverDataUrl: string | null): Promise<void> {
+function saveDocumentCover(id: string, coverDataUrl: string | null, sync: boolean): Promise<void> {
   return enqueue(async () => {
     const db = inkDb;
-    const original = await db.documents.get(id);
-    if (!original || (original.coverDataUrl === coverDataUrl && Boolean(coverDataUrl) === Boolean(original.coverBlobSha256))) return;
     const guest = useCollabStore.getState().mode === 'guest';
-    const thumbnail = coverDataUrl && !guest ? await encodeCoverThumbnail(coverDataUrl) : undefined;
+    const thumbnail = sync && coverDataUrl && !guest ? await encodeCoverThumbnail(coverDataUrl) : undefined;
     if (inkDb !== db) return;
-    const saved = await db.transaction('rw', [db.documents, db.blobs, db.syncOps], async () => {
+    const tables = sync ? [db.documents, db.blobs, db.syncOps] : [db.documents];
+    const saved = await db.transaction('rw', tables, async () => {
       const current = await db.documents.get(id);
       if (!current || current.trashedAt != null) return;
-      const coverBlobSha256 = guest ? current.coverBlobSha256 : thumbnail?.sha256 ?? null;
-      const fields = { coverDataUrl, coverBlobSha256 };
+      // Local captures can replace the preview while its cloud thumbnail stays the same.
+      const coverBlobSha256 = sync && !guest ? thumbnail?.sha256 ?? null : current.coverBlobSha256;
+      const sameHash = (coverBlobSha256 ?? null) === (current.coverBlobSha256 ?? null);
       if (thumbnail && !(await db.blobs.get(thumbnail.sha256))) await db.blobs.add(thumbnail);
-      if (coverBlobSha256 === (current.coverBlobSha256 ?? null) || guest || hasLocalCoverSources(current) ||
+      if (sameHash && current.coverDataUrl === coverDataUrl) return;
+      const fields = { coverDataUrl, ...(sync && !guest && { coverBlobSha256 }) };
+      if (!sync || sameHash || guest || hasLocalCoverSources(current) ||
           current.syncState === 'local-only' || !canEditWorkspaceContent()) {
         await db.documents.update(id, fields);
         return fields;
@@ -673,7 +675,7 @@ export function updateDocument(id: string, patch: Partial<Omit<InkDocument, 'id'
   stage?: { current: InkDocument; update: (next: InkDocument) => void }): Promise<void> {
   if (sync && !canEditWorkspaceContent()) return Promise.resolve();
   if (!stage && patch.coverDataUrl !== undefined && Object.keys(patch).length === 1) {
-    return saveDocumentCover(id, patch.coverDataUrl);
+    return saveDocumentCover(id, patch.coverDataUrl, sync);
   }
   const initial = stage?.current ?? store.getState().documents.find((doc) => doc.id === id);
   if (!initial || Object.entries(patch).every(([key, value]) => Object.is(value, initial[key as keyof InkDocument]))) return Promise.resolve();
