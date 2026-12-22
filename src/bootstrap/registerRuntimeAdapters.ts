@@ -29,7 +29,7 @@ import {
   useInkStore,
 } from '../store/useInkStore';
 import { clearActiveSuiteProfile } from '../sync/ssoClient';
-import { abortAuthenticatedSyncRequests, isObservedSyncRequest, isSameTrustedOrigin } from '../sync/syncClient';
+import { abortAuthenticatedSyncRequests, isObservedSyncRequest, isSameTrustedOrigin, markTransientAuthResponse } from '../sync/syncClient';
 import { registerSyncStoreAdapter } from '../sync/syncStoreAdapter';
 import { allDocumentBlobHashes, documentBlobHashes, localDocumentBlobHashes } from '../sync/workspaceBlobReferences';
 import type { InkDocument } from '../types/ink';
@@ -48,11 +48,13 @@ export function registerRuntimeAdapters(): void {
     abortAuthenticatedSyncRequests,
     isObservedSyncRequest,
     isSameTrustedOrigin,
+    markTransientAuthResponse,
     allDocumentBlobHashes,
     clearActiveSuiteProfile,
     getWorkspaceSettings: () => useInkStore.getState().workspaceSettings,
     getDocuments: () => useInkStore.getState().documents,
     setWorkspaceSettings: (patch) => useInkStore.getState().setWorkspaceSettings(patch),
+    replaceRefreshedTokens: (tokens) => useInkStore.getState().replaceRefreshedTokens(tokens),
     clearAccountWorkspaceMemory: () => useInkStore.getState().clearAccountWorkspaceMemory(),
     discardPrivatePendingEdits: (localIds) => useInkStore.getState().discardPrivatePendingEdits(localIds),
     flushPersistence: () => useInkStore.getState().flushPersistence(),

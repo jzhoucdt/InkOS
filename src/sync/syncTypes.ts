@@ -25,5 +25,6 @@ export interface SyncOperation {
   via?: 'gui' | 'mcp' | 'api';
   batchId?: string;
   baseVersion?: number;
+  ownerAccountId?: string | null;
   lastConflict?: { code: string; opId?: string; collection?: string; clientRequestId?: string; attempts?: number; at: number };
 }

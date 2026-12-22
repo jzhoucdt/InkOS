@@ -5,7 +5,7 @@ import type { SuiteExtensionConfig } from '../config/suiteConfig';
 import { isTauriLocalOrigin, remoteHttpServerUrl } from '../config/tauriOrigin';
 import { registerAccountSessionGuardDeps, revokeAccountSession } from '../db/accountSessionGuard';
 import { deferDuringWritingFreeze, isWritingFrozen } from '../runtime/writingFreeze';
-import { isMissingSyncEndpoint, normalizeSyncUrl, SyncHttpError, type AuthSession } from './syncClient';
+import { isMissingSyncEndpoint, isTransientAuthResponse, normalizeSyncUrl, SyncHttpError, type AuthSession } from './syncClient';
 import { getSyncStoreAdapter } from './syncStoreAdapter';
 
 export interface SuiteProfile {
@@ -37,6 +37,20 @@ function fields(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
 }
 
+export function isInternalAccountId(value: string | undefined): boolean {
+  if (!value) return false;
+  const trimmed = value.trim();
+  return /^dailyos:/i.test(trimmed)
+    || /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(trimmed);
+}
+
+function visibleProfileLabel(value: string | undefined): string | undefined {
+  if (!value) return undefined;
+  const trimmed = value.trim();
+  if (!trimmed || isInternalAccountId(trimmed)) return undefined;
+  return trimmed;
+}
+
 export function parseSuiteProfile(value: unknown, base?: string): SuiteProfile | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return;
   const outer = fields(value);
@@ -51,8 +65,12 @@ export function parseSuiteProfile(value: unknown, base?: string): SuiteProfile |
   const removeAvatar = avatar === null || (typeof avatar === 'string' && !avatar.trim());
   return {
     accountId: string(record.accountId) ?? string(record.account_id),
-    name: string(record.nickname) ?? string(record.display_name) ?? string(record.displayName) ?? string(record.name),
-    username: string(record.username), phone: string(record.phone),
+    name: visibleProfileLabel(string(record.nickname))
+      ?? visibleProfileLabel(string(record.display_name))
+      ?? visibleProfileLabel(string(record.displayName))
+      ?? visibleProfileLabel(string(record.name)),
+    username: visibleProfileLabel(string(record.username)),
+    phone: string(record.phone),
     ...(avatarUrl || removeAvatar ? { avatarUrl } : {}), accentColor: color(record.accentColor),
     lightAccentColor: color(record.lightAccentColor), darkAccentColor: color(record.darkAccentColor),
     themeMode: themeMode === 'light' || themeMode === 'dark' || themeMode === 'system' ? themeMode : undefined,
@@ -108,6 +126,7 @@ interface ProfileSession { token?: string; serverUrl: string; accountId?: string
 let activeSession: ProfileSession | undefined;
 let appliedTheme: string | undefined;
 const profileCooldownMs = 60_000;
+const transientLifeosErrors = new WeakSet<Error>();
 let lastAttempt: { source: string; startedAt: number } | undefined;
 let currentRequest: { controller: AbortController; promise: Promise<void> } | undefined;
 const listeners = new Set<() => void>();
@@ -209,17 +228,21 @@ export function clearActiveSuiteProfile(): void {
 registerAccountSessionGuardDeps({ clearActiveSuiteProfile });
 
 export function refreshActiveSuiteProfile(config: SuiteExtensionConfig, token?: string): Promise<void> {
-  const { serverUrl, accountId, accountProfile, authToken } = getSyncStoreAdapter().getWorkspaceSettings();
+  const { serverUrl, accountId, accountProfile, authToken, refreshToken, syncMode } = getSyncStoreAdapter().getWorkspaceSettings();
   if ((authToken || undefined) !== token) return Promise.resolve();
   if (!sameSession(token, serverUrl, accountId)) {
     const cached = token && accountId && accountProfile ? { ...parseSuiteProfile(accountProfile, serverUrl), accountId } : undefined;
     setActiveSuiteProfile(cached, { token, serverUrl, accountId });
   }
-  if (!config.enabled || !config.sso?.endpoint.trim() || !config.sso.profilePath.trim() || !token) {
+  const hasSsoEndpoint = Boolean(config.enabled && config.sso?.endpoint.trim() && config.sso.profilePath.trim());
+  const canFetchLifeosMe = Boolean(serverUrl.trim() && (accountId?.startsWith('dailyos:') || refreshToken?.trim() || syncMode === 'cloud'));
+  if ((!hasSsoEndpoint && !canFetchLifeosMe) || !token) {
     resetRefresh();
     return Promise.resolve();
   }
-  const source = JSON.stringify([config.sso.endpoint, config.sso.profilePath, config.cloud?.defaultServerUrl]);
+  const source = hasSsoEndpoint
+    ? JSON.stringify([config.sso!.endpoint, config.sso!.profilePath, config.cloud?.defaultServerUrl])
+    : JSON.stringify(['lifeos-me', serverUrl, accountId]);
   if (lastAttempt && lastAttempt.source !== source) resetRefresh();
   if (activeProfile) applyProfileTheme(config, activeProfile);
   if (currentRequest) return currentRequest.promise;
@@ -227,7 +250,10 @@ export function refreshActiveSuiteProfile(config: SuiteExtensionConfig, token?: 
   if (lastAttempt && startedAt - lastAttempt.startedAt < profileCooldownMs) return Promise.resolve();
   lastAttempt = { source, startedAt };
   const controller = new AbortController();
-  const promise = fetchSuiteProfile(config, { token, serverUrl, signal: controller.signal }).then((profile) => {
+  const loadProfile = hasSsoEndpoint
+    ? fetchSuiteProfile(config, { token, serverUrl, signal: controller.signal })
+    : fetchLifeosMe(serverUrl, token, controller.signal).then((me) => parseSuiteProfile(me, serverUrl));
+  const promise = loadProfile.then((profile) => {
     if (controller.signal.aborted || !profile) return;
     const current = getSyncStoreAdapter().getWorkspaceSettings();
     if ((current.authToken || undefined) !== token || current.serverUrl !== serverUrl || current.accountId !== accountId) return;
@@ -238,7 +264,7 @@ export function refreshActiveSuiteProfile(config: SuiteExtensionConfig, token?: 
     publish(mergeProfiles(activeProfile, profile, { accountId: verifiedId }));
     if (activeProfile) applyProfileTheme(config, activeProfile);
   }).catch((error: unknown) => {
-    if (!controller.signal.aborted) revokeAccountSession(error, { authToken: token, accountId });
+    if (!controller.signal.aborted && !(error instanceof Error && transientLifeosErrors.has(error))) revokeAccountSession(error, { authToken: token, accountId });
   }).finally(() => {
     if (currentRequest?.controller !== controller) return;
     currentRequest = undefined;
@@ -287,6 +313,7 @@ export interface LifeosIdConfig extends AliyunCaptchaConfig {
   privacy_version: string;
   reset_password_url?: string;
   account_url?: string;
+  apply_url?: string;
   sms_enabled?: boolean;
   [key: string]: unknown;
 }
@@ -402,7 +429,8 @@ async function lifeosIdRequest<T>(
     const code = configString(record.code, nested.code);
     const detail = configString(record.detail, record.message, nested.detail, nested.message, record.error);
     const error = new SyncHttpError(response.status, [code, detail].filter(Boolean).join(' · ') || undefined);
-    if (options.token && !options.signal?.aborted) revokeAccountSession(error, { authToken: options.token });
+    if (isTransientAuthResponse(response)) transientLifeosErrors.add(error);
+    else if (options.token && !options.signal?.aborted) revokeAccountSession(error, { authToken: options.token });
     throw error;
   }
   return value as T;
@@ -475,4 +503,12 @@ export function loginLifeosId(serverUrl: string, payload: LifeosIdLogin, signal?
 
 export function fetchLifeosMe(serverUrl: string, token?: string, signal?: AbortSignal): Promise<LifeosIdMe> {
   return lifeosIdRequest(serverUrl, 'api/id/me', { token, signal });
+}
+
+export function refreshLifeosSession(serverUrl: string, refreshToken?: string, signal?: AbortSignal): Promise<AuthSession> {
+  return lifeosIdRequest(serverUrl, 'api/id/refresh', {
+    method: 'POST',
+    body: refreshToken?.trim() ? { refresh_token: refreshToken.trim() } : {},
+    signal,
+  });
 }

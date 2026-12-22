@@ -114,4 +114,24 @@
   line-height: 1.25;
 }
 
-.ink-session-revoked-card .lg-pill-button { margin-top: 6px; }
+.ink-session-revoked-topbar {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  height: 44px;
+  padding: 0 12px;
+}
+
+.ink-session-revoked-actions {
+  display: grid;
+  width: 100%;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.ink-session-revoked-card .lg-pill-button { margin-top: 0; }
