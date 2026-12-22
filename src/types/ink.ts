@@ -707,6 +707,7 @@ export interface WorkspaceSettings {
   minimizeToTray?: boolean;
   serverUrl: string;
   authToken: string;
+  refreshToken?: string;
   accountId?: string;
   accountProfile?: { name?: string; username?: string; avatarUrl?: string };
   snapshotInterval: number;
