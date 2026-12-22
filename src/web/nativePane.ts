@@ -1,4 +1,6 @@
 import type { RuntimeAdapter, WebPaneAction, WebPaneAnchor, WebPaneBounds, WebPaneNavigation } from '../runtime/adapter';
+import { useInkStore } from '../store/useInkStore';
+import { accountOwnerScope } from '../sync/accountOwnerScope';
 import { randomUuid } from '../utils/randomUuid';
 
 const hidden = { x: 0, y: 0, width: 0, height: 0 };
@@ -35,9 +37,11 @@ export function mountNativePane(bridge: NonNullable<RuntimeAdapter['webPane']>, 
       tryOpen = undefined;
       cancelPendingOpen = undefined;
       bounds = next;
+      const { serverUrl, accountId } = useInkStore.getState().workspaceSettings;
+      const profileScope = accountId?.trim() ? accountOwnerScope(serverUrl, accountId) : undefined;
       bridge.open(id, url, bounds, (state) => {
         if (!closed) onNavigation(state);
-      }).then(() => {
+      }, profileScope).then(() => {
         opened = true;
         resolve();
       }, reject);

@@ -78,12 +78,9 @@
 
 `.ink-material-l0 / l1 / l2 / l3`：把上述变量组合成可直接挂到元素上的层级。L2 / L3 携带 `backdrop-filter`，L0 / L1 不携带。
 
-### 2.3 TS 镜像（`src/config/designTokens.ts`）
+### 2.3 材质令牌校验
 
-- `MATERIAL_TIERS = ['l0','l1','l2','l3']`；
-- `MATERIAL_TIER_META`：层级 id / 中文名 / 用途 / 是否玻璃 / 工具类名；
-- `SPRING_PRESETS`、`SPRING_DURATIONS`、`materialClass(tier)`。
-- 供测试与组件按数据驱动挂载，避免类名硬编码与 CSS 脱节。
+测试直接读取 `src/styles/tokens.css` 和 `src/ui/glass/glassOptics.css`，校验各层级的填充与模糊效果。
 
 ---
 
@@ -124,11 +121,10 @@
 
 ### 4.1 新增用例
 
-- `src/styles/__tests__/designTokens.test.ts`
+- `src/styles/__tests__/` 中的设计令牌测试
   - `:root` 定义全部 L0–L3、字号、圆角、间距、spring 变量；
   - `.dark` 覆盖纸面/高光/浮层填充，且明暗 L2 填充取值不同；
-  - 四个工具类齐全，仅 L2/L3 含 `backdrop-filter`；
-  - TS 元数据与 CSS 类一一对应，spring 时长档一致。
+  - 四个工具类使用对应层级的填充变量，光学层仅为 L2/L3 定义 `backdrop-filter`。
 - `src/components/__tests__/uiRebuildV027.test.tsx`
   - TopBar：L1 class、工具栏 aria、命令面板触发按钮为原生 `<button>` 且点击回调触发；
   - Dialog：L3 class、标题文案、关闭按钮 aria；

@@ -19,7 +19,7 @@ import {
   createSyncClient, createSyncOperation, normalizeSyncUrl, SyncHttpError,
   type DiskSnapshot, type RemoteOperation, type SyncOperation,
 } from '../syncClient';
-import { assertWorkspaceSyncAccount, downloadDocumentBlob, prepareOwnerRoomOperation, syncWorkspace,
+import { assertWorkspaceSyncAccount, downloadDocumentBlob, ownerRoomVersionScope, prepareOwnerRoomOperation, syncWorkspace,
   BlobUploadError, waitForBlobRetry, type WorkspaceSnapshot } from '../workspaceSync';
 
 const config = { serverUrl: 'https://sync.example.test', authToken: 'test-session', accountId: 'test-account' };
@@ -350,7 +350,9 @@ describe('cloud sync', () => {
     expect(await syncWorkspace(config)).toEqual({ cursor: 7, changed: true });
     expect(await inkDb.documents.get(book.id)).toMatchObject({ sourceSha256: hash, folderId: 'folder' });
     expect(await inkDb.documents.get(docx.id)).toMatchObject({ kind: 'docx', sourceSha256: hash });
-    expect(await inkDb.folders.get(folder.id)).toEqual({ ...folder, ownerAccountId: config.accountId });
+    expect(await inkDb.folders.get(folder.id)).toEqual({
+      ...folder, ownerAccountId: JSON.stringify([config.serverUrl, config.accountId]),
+    });
     expect(await inkDb.strokes.get(sampleStroke.id)).toMatchObject(sampleStroke);
     expect((await inkDb.strokes.get(sampleStroke.id))?.points).toEqual([]);
     expect(await inkDb.notes.get('notes')).toMatchObject({ targetId: sampleStroke.targetId });
@@ -873,6 +875,8 @@ describe('cloud sync', () => {
     const cloud = api();
     const book = newDocument('board', 'Legacy board', 'book');
     cloud.remote(createSyncOperation('documents', book.id, book.id, book, book.updatedAt));
+    const legacyScope = await ownerRoomVersionScope({ ...config, accountId: undefined });
+    await inkDb.kv.put({ key: `workspace-sync-owner:${legacyScope}`, value: config.accountId });
     await syncWorkspace({ ...config, accountId: undefined });
     await syncWorkspace(config);
     await syncWorkspace({ ...config, authToken: 'refreshed-session' });

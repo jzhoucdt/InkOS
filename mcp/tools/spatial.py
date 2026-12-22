@@ -5,7 +5,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, PositiveFloat
 
 from ..ink_store import as_bbox, cached_clusters
-from .common import Box, BoxObject, Canvas, Id, ai_layer, box_value, session
+from .common import Box, Canvas, Id, ai_layer, box_value, session
 
 
 class Size(BaseModel):

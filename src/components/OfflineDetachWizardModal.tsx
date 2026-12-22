@@ -159,7 +159,7 @@ export function OfflineDetachWizardModal({ onClose, onComplete, beforeDetach }: 
     </> : <p className="fv-offline-detach-note" role="status"><LoaderCircle size={14} className="fv-offline-detach-spinner" aria-hidden="true" />正在检查本机工作区与附件…</p>}
     <label className="fv-offline-detach-wipe">
       <input type="checkbox" checked={wipe} disabled={working} aria-describedby={wipeHint} onChange={(event) => setWipe(event.target.checked)} />
-      <span>同时清空这台设备上的本地数据<small id={wipeHint}>适合网吧或公用电脑退出；不会删除云端原件</small></span>
+      <span>同时清空这台设备上的本地数据<small id={wipeHint}>适合公用电脑。此操作会一并清除本机安全快照（inkDb.kv），云端原件仍保存在服务器上。</small></span>
     </label>
     {working && <div className="fv-offline-detach-download" role="status">
       <span><CloudDownload size={15} strokeWidth={1.5} aria-hidden="true" />{progress
