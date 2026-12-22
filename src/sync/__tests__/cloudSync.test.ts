@@ -17,7 +17,7 @@ import { AUTO_CLOUD_MEDIA_MAX_BYTES, MAX_CLOUD_BLOB_BYTES } from '../transferCon
 import { SESSION_STATE_TIMEOUT_MS } from '../syncClient';
 import {
   createSyncClient, createSyncOperation, normalizeSyncUrl, SyncHttpError,
-  type DiskSnapshot, type RemoteOperation, type SyncOperation,
+  type DiskSnapshot, type RemoteOperation, type SyncOperation, type SyncProgress,
 } from '../syncClient';
 import { assertWorkspaceSyncAccount, downloadDocumentBlob, ownerRoomVersionScope, prepareOwnerRoomOperation, syncWorkspace,
   BlobUploadError, waitForBlobRetry, type WorkspaceSnapshot } from '../workspaceSync';
@@ -144,6 +144,67 @@ describe('cloud sync', () => {
     vi.unstubAllGlobals();
     await flushLibrary();
     await inkDb.delete();
+  });
+
+  it('skips the ownership write transaction when all documents are owned or ineligible', async () => {
+    const owner = JSON.stringify([config.serverUrl, config.accountId]);
+    const owned = { ...newDocument('board', 'Owned', 'owned'), ownerAccountId: owner };
+    const foreign = { ...newDocument('board', 'Foreign', 'foreign'), ownerAccountId: 'another-account' };
+    const device = { ...newDocument('board', 'Device', 'device'), syncState: 'local-only' as const };
+    const foreignChild = { ...newDocument('board', 'Foreign child', 'foreign-child'), parentWorkspaceId: foreign.id };
+    const deviceChild = { ...newDocument('board', 'Device child', 'device-child'), parentWorkspaceId: device.id };
+    const starter = { ...newDocument('board', 'Starter', 'default'), updatedAt: 0 };
+    await inkDb.documents.bulkPut([owned, foreign, device, foreignChild, deviceChild, starter]);
+    api();
+    const transaction = vi.spyOn(inkDb, 'transaction');
+    const documentWrites = vi.spyOn(inkDb.documents, 'bulkPut');
+    const folderWrites = vi.spyOn(inkDb.folders, 'bulkPut');
+    try {
+      await syncWorkspace(config);
+      expect(transaction).not.toHaveBeenCalledWith('rw', [inkDb.documents, inkDb.folders], expect.any(Function));
+      expect(documentWrites).not.toHaveBeenCalled();
+      expect(folderWrites).not.toHaveBeenCalled();
+      expect(await inkDb.documents.bulkGet([device.id, foreignChild.id, deviceChild.id, starter.id]))
+        .toEqual([device, foreignChild, deviceChild, starter]);
+    } finally {
+      transaction.mockRestore();
+      documentWrites.mockRestore();
+      folderWrites.mockRestore();
+    }
+  });
+
+  it('sizes each operation group once and respects UTF-8 bytes, oversized operations and the batch count limit', async () => {
+    const cloud = api();
+    const doc = newDocument('board', 'Study', 'batching');
+    await inkDb.documents.put(doc);
+    await syncWorkspace(config);
+    cloud.fetchMock.mockClear();
+
+    const text = ['界'.repeat(270_000), '界'.repeat(270_000), 'a'.repeat(1_600_000),
+      ...Array.from({ length: 76 }, () => 'small')];
+    const queued = text.map((content, index) => {
+      const id = `note-${index}`;
+      return createSyncOperation('notes', doc.id, id, { id, targetId: `board:${doc.id}`, text: content });
+    });
+    await inkDb.syncOps.bulkPut(queued);
+    const progress: SyncProgress[] = [];
+    const encode = vi.spyOn(TextEncoder.prototype, 'encode');
+    try {
+      await syncWorkspace(config, undefined, { onProgress: (event) => progress.push(event) });
+      const sized = encode.mock.calls.flatMap(([value]) => value?.startsWith('{"opId":')
+        ? [JSON.parse(value).opId as string] : []);
+      expect(sized).toEqual(queued.map(({ opId }) => opId));
+    } finally {
+      encode.mockRestore();
+    }
+    const requests = cloud.fetchMock.mock.calls.flatMap(([input, init]) =>
+      new URL(input).pathname === '/api/sync/ops' && init?.method === 'POST'
+        ? [(JSON.parse(String(init.body)) as { operations: SyncOperation[] }).operations] : []);
+    expect(requests.map((batch) => batch.length)).toEqual([1, 1, 1, 75, 1]);
+    expect(requests.flat().map(({ opId }) => opId)).toEqual(queued.map(({ opId }) => opId));
+    expect(progress.filter(({ stage }) => stage === 'push').map(({ batchIndex, batchCount }) => [batchIndex, batchCount]))
+      .toEqual([1, 1, 2, 2, 3, 3, 4, 4, 5, 5].map((index) => [index, 5]));
+    expect(await inkDb.syncOps.count()).toBe(0);
   });
 
   it('syncs selection colors from one device to another and keeps an incremental clear over stale replays', async () => {

@@ -209,22 +209,29 @@ export function TopBar({ zoom, onZoomChange, onFit, onOpen, onSettings, onCloudA
   const changeZoom = (next: number) => { pauseFollow(); onZoomChange(next); };
 
   if (zen) {
-    return <><CollabFollowStatus workspaceId={doc.id} /><LiquidSurface tier="control" bucket="lg-refract-pill-sm" className="zen-exit-pill"
-      onPointerEnter={(event) => {
-        if (event.pointerType === 'touch') return;
-        // If the pill appeared under the pointer, require it to leave first.
-        if (performance.now() < zenHoverReadyAt.current) zenHoverNeedsLeave.current = true;
-        else if (!zenHoverNeedsLeave.current) setZen(false);
-      }}
-      onPointerLeave={(event) => {
-        if (event.pointerType !== 'touch') zenHoverNeedsLeave.current = false;
-      }}>
-      <button type="button" onClick={() => setZen(false)}
-        className="flex h-8 items-center gap-1.5 rounded-full px-3 text-[12px] font-medium transition-colors">
-        <Minimize2 className="h-3.5 w-3.5" strokeWidth={1.5} /><span>{t('topbar.exitZen')}</span>
-        <kbd className="font-mono-tabular text-[10px] text-[var(--ink-text-muted)]">Tab</kbd>
-      </button>
-    </LiquidSurface></>;
+    return <>
+      <CollabFollowStatus workspaceId={doc.id} />
+      <div className="zen-window-shell folven-window-drag-host">
+        <WindowDragRegion />
+        <LiquidSurface tier="control" bucket="lg-refract-pill-sm" className="zen-exit-pill"
+          onPointerEnter={(event) => {
+            if (event.pointerType === 'touch') return;
+            // If the pill appeared under the pointer, require it to leave first.
+            if (performance.now() < zenHoverReadyAt.current) zenHoverNeedsLeave.current = true;
+            else if (!zenHoverNeedsLeave.current) setZen(false);
+          }}
+          onPointerLeave={(event) => {
+            if (event.pointerType !== 'touch') zenHoverNeedsLeave.current = false;
+          }}>
+          <button type="button" onClick={() => setZen(false)}
+            className="flex h-8 items-center gap-1.5 rounded-full px-3 text-[12px] font-medium transition-colors">
+            <Minimize2 className="h-3.5 w-3.5" strokeWidth={1.5} /><span>{t('topbar.exitZen')}</span>
+            <kbd className="font-mono-tabular text-[10px] text-[var(--ink-text-muted)]">Tab</kbd>
+          </button>
+        </LiquidSurface>
+        <WindowControls className="zen-window-controls workspace-glass" />
+      </div>
+    </>;
   }
 
   const zoomPill = <div className="ws-view-well flex shrink-0 items-center gap-0.5 rounded-full px-0.5 py-0.5" role="group" aria-label={t('topbar.zoomAria')}>

@@ -1,24 +1,76 @@
 .folven-window-drag-region {
-  position: absolute;
+  position: fixed;
   z-index: 0;
-  inset: 0;
+  top: 0;
+  right: var(--folven-native-controls-space, 0px);
+  left: 0;
+  height: 14px;
   pointer-events: auto;
   touch-action: none;
   user-select: none;
 }
 
-header.lib-floating-topbar > .folven-window-drag-region {
-  top: -14px;
-  right: -28px;
+.folven-window-drag-region[data-window-drag-mode="native-region"] {
+  -webkit-app-region: drag;
+  app-region: drag;
 }
 
-/* Cover the gaps between header controls with a direct Tauri drag target. */
+/* Keep hit areas around controls and overlays while leaving layout-only boxes transparent to dragging. */
+.folven-window-controls,
+.folven-window-controls > button,
+header:has(> .folven-window-drag-region) > :not(.folven-window-drag-region, .lib-topbar-actions),
+.folven-window-drag-host:has(> .folven-window-drag-region) > :not(.folven-window-drag-region, .lg-refract-backdrop, .ink-popout-workspace, .ink-popout-loading),
+.shared-standalone-shell:has(> .folven-window-drag-region) > :not(.folven-window-drag-region, .shared-landing, .shared-app),
+.lib-primary-actions > button,
+.lib-utility-capsule,
+.ink-popout-header,
+.shared-toolbar,
+.shared-card,
+.zen-exit-pill,
+dialog,
+.ink-popover-panel,
+.ink-spotlight-backdrop,
+.ink-spotlight-scrim,
+#aliyunCaptcha-mask,
+#aliyunCaptcha-window-popup,
+[data-no-drag] {
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}
+
+/* The modal backdrop receives clicks across the entire WebView. */
+:root:has(dialog:modal, dialog[data-cloud-captcha]) .folven-window-drag-region[data-window-drag-mode="native-region"] {
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}
+
+.folven-window-drag-host:has(> .folven-window-drag-region) {
+  isolation: isolate;
+}
+
+.folven-window-drag-host:has(> .folven-window-drag-region) > .folven-window-drag-region {
+  z-index: 0;
+}
+
+.folven-window-drag-host:has(> .folven-window-drag-region) > :not(.folven-window-drag-region, .folven-window-controls) {
+  z-index: 1;
+}
+
+/* Keep native controls and view content above the drag target. */
 header:has(> .folven-window-drag-region) {
   isolation: isolate;
 }
 
-header:has(> .folven-window-drag-region) > :not(.folven-window-drag-region) {
+header:has(> .folven-window-drag-region) > :not(.folven-window-drag-region, .folven-window-controls) {
   z-index: 1;
+}
+
+:where(.ink-launch-window-controls, .ink-collab-window-controls, .ink-popout-window-controls,
+  .shared-window-controls, .zen-window-controls) {
+  position: fixed;
+  top: 14px;
+  right: 0;
+  z-index: 61;
 }
 
 .folven-window-controls {
@@ -83,6 +135,35 @@ header.lib-floating-topbar:has(> .folven-window-controls) > .folven-window-contr
   right: -28px;
   z-index: 1;
   transform: translateY(-50%);
+}
+
+/* The 14px edge band also owns empty space inside the desktop top bars. */
+header.ink-top-bar[data-workspace-stage="true"] > .folven-window-drag-region {
+  position: absolute;
+  top: -14px;
+  right: calc(-12px + var(--folven-native-controls-space, 0px));
+  bottom: 0;
+  left: -12px;
+  height: auto;
+}
+
+header.lib-floating-topbar > .folven-window-drag-region {
+  position: absolute;
+  top: -14px;
+  right: calc(-28px + var(--folven-native-controls-space, 0px));
+  bottom: 0;
+  left: -284px;
+  height: auto;
+}
+
+header.lib-mobile-topbar > .folven-window-drag-region,
+header.ink-session-revoked-topbar > .folven-window-drag-region {
+  position: absolute;
+  top: 0;
+  right: var(--folven-native-controls-space, 0px);
+  bottom: 0;
+  left: 0;
+  height: auto;
 }
 
 @media (min-width: 480px) {
