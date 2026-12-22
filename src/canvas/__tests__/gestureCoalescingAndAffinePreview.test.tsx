@@ -555,4 +555,34 @@ describe('gesture RAF coalescing and affine selection preview', () => {
     // Re-rendering during pan must not re-register commands for the same targetId.
     expect(commandRegistrations()).toBe(0);
   });
+
+  it('flushes pending wheel zoom callbacks on unmount so page/tab switches do not drop camera updates', async () => {
+    const onCameraChange = vi.fn();
+    const onZoomChange = vi.fn();
+
+    await act(() => root.render(
+      <CanvasInteractionProvider onOpenPdf={noop}>
+        <InkCanvas
+          targetId={targetId}
+          zoom={1}
+          initialOrigin={{ x: 0, y: 0 }}
+          onCameraChange={onCameraChange}
+          onZoomChange={onZoomChange}
+        />
+      </CanvasInteractionProvider>,
+    ));
+
+    const canvas = mount.querySelector<HTMLElement>('.ink-canvas')!;
+    act(() => {
+      canvas.dispatchEvent(new WheelEvent('wheel', { deltaY: -200, clientX: 0, clientY: 0, bubbles: true, cancelable: true }));
+    });
+    expect(onCameraChange).toHaveBeenCalledTimes(0);
+    expect(onZoomChange).toHaveBeenCalledTimes(0);
+
+    // Unmounting before RAF fires flushes external camera callbacks synchronously.
+    await act(() => root.render(null));
+    expect(onCameraChange).toHaveBeenCalledTimes(1);
+    expect(onZoomChange).toHaveBeenCalledTimes(1);
+    expect(onZoomChange.mock.calls[0][0]).toBeCloseTo(Math.exp(200 * 0.0007), 6);
+  });
 });

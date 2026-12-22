@@ -724,7 +724,7 @@ function InkCanvasTarget({ targetId, paper: configuredPaper, artboard, initialOr
       y: bottom > top ? (top + bottom) / 2 - rect.top : rect.height / 2 }, liveCamera.current);
   }
 
-  const commitPendingCamera = useCallback(() => {
+  const commitPendingCamera = useCallback((includeLocalState = true) => {
     const pending = pendingCamera.current;
     if (!pending) return;
     pendingCamera.current = null;
@@ -732,10 +732,10 @@ function InkCanvasTarget({ targetId, paper: configuredPaper, artboard, initialOr
     if (!finite) {
       if (originChanged) {
         const nextOrigin = { x: next.x, y: next.y };
-        setOrigin(nextOrigin);
+        if (includeLocalState) setOrigin(nextOrigin);
         onOriginChange?.(nextOrigin);
       }
-      if (zoomChanged) setLocalZoom(next.zoom);
+      if (zoomChanged && includeLocalState) setLocalZoom(next.zoom);
       if (userInitiated) onCameraChange?.(next);
     }
     if (zoomChanged) onZoomChange?.(next.zoom);
@@ -743,12 +743,12 @@ function InkCanvasTarget({ targetId, paper: configuredPaper, artboard, initialOr
   const commitPendingCameraRef = useRef(commitPendingCamera);
   commitPendingCameraRef.current = commitPendingCamera;
 
-  const flushCameraFrame = useCallback(() => {
+  const flushCameraFrame = useCallback((includeLocalState = true) => {
     if (cameraFrame.current) {
       cancelAnimationFrame(cameraFrame.current);
       cameraFrame.current = 0;
     }
-    commitPendingCameraRef.current();
+    commitPendingCameraRef.current(includeLocalState);
   }, []);
 
   const updateCamera = useCallback((next: Camera, userInitiated: boolean, minimumZoom = .1, immediate = false): void => {
@@ -804,11 +804,11 @@ function InkCanvasTarget({ targetId, paper: configuredPaper, artboard, initialOr
     }
   }, [finite, focus, updateCamera, viewport.height, viewport.width]);
 
-  const zoomAt = useCallback((p: Point, value: number, dx = 0, dy = 0): void => {
+  const zoomAt = useCallback((p: Point, value: number, dx = 0, dy = 0, immediate = false): void => {
     const old = liveCamera.current;
     const next = clampZoom(value);
     const anchor = world(p, old);
-    updateCamera({ zoom: next, x: p.x + dx - anchor.x * next, y: p.y + dy - anchor.y * next }, true);
+    updateCamera({ zoom: next, x: p.x + dx - anchor.x * next, y: p.y + dy - anchor.y * next }, true, .1, immediate);
   }, [updateCamera]);
 
   function pan(dx: number, dy: number): void {
@@ -1276,14 +1276,14 @@ function InkCanvasTarget({ targetId, paper: configuredPaper, artboard, initialOr
     releasePen.current?.();
     releasePen.current = undefined;
     cancelAnimationFrame(activeFrame.current);
-    cancelCameraFrame();
+    flushCameraFrame(false);
     cancelTransformFrame();
     exitWritingLock();
     if (gesture.current?.kind === 'draw' || gesture.current?.kind === 'shape') setWriting(false);
     if (gesture.current?.kind === 'draw' || gesture.current?.kind === 'shape') sendLiveInk(gesture.current.stroke, 'cancel');
     if (gesture.current?.kind === 'erase') useInkStore.getState().cancelEraseSession(targetId);
     stopSelectionTracking();
-  }, [cancelCameraFrame, cancelTransformFrame, exitWritingLock, sendLiveInk, setWriting, stopSelectionTracking, targetId]);
+  }, [cancelTransformFrame, exitWritingLock, flushCameraFrame, sendLiveInk, setWriting, stopSelectionTracking, targetId]);
   useLayoutEffect(() => {
     if (editsBlocked || offscreen) exitWritingLock();
   }, [editsBlocked, exitWritingLock, offscreen]);
@@ -1544,7 +1544,7 @@ function InkCanvasTarget({ targetId, paper: configuredPaper, artboard, initialOr
     center: getCenter,
     camera: () => liveCamera.current,
     readOnly: editsBlocked,
-    zoomBy: finite ? undefined : (factor) => zoomAt({ x: viewport.width / 2, y: viewport.height / 2 }, liveCamera.current.zoom * factor),
+    zoomBy: finite ? undefined : (factor) => zoomAt({ x: viewport.width / 2, y: viewport.height / 2 }, liveCamera.current.zoom * factor, 0, 0, true),
     fit: () => {
       const bounds = getArtboardBounds(artboard) ?? getSelectionBounds({ ...objects,
         strokes: Array.from(canvasStrokes.visibleStrokes()).filter((stroke) => visibleLayers.has(resolveLayer(stroke))) });
