@@ -17,6 +17,7 @@ import { multiWindowSync, type MainDockGroup } from '../sync/multiWindowSync';
 import { LiquidSurface } from '../ui/glass/LiquidSurface';
 import { CompanionNotesHeader } from './CompanionScratchpad';
 import { FloatingPenBox } from './FloatingPenBox';
+import { WindowControls, WindowDragRegion } from './WindowControls';
 import { StudyWorkspaceView } from './StudyWorkspaceView';
 import './popoutWindow.css';
 
@@ -191,7 +192,9 @@ function PopoutContent({ params }: { params: PopoutParams }) {
     setEditedTab(next);
     window.history.replaceState(window.history.state, '', buildPopoutUrl({ ...params, tab: next, sourceGroupId }));
   };
-  return <main className="ink-app ink-popout">
+  return <main className="ink-app ink-popout folven-window-drag-host">
+    <WindowDragRegion />
+    <WindowControls className="ink-popout-window-controls" />
     {doc && tab && config ? <>
       <StudyWorkspaceView doc={doc} documents={documents} popout={{ winId, tab, renderHeader: (page, toolbar) => {
         const reader = documents.find(({ id }) => id === tab.docId);
