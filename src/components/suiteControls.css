@@ -14,7 +14,7 @@
 }
 .fv-suite-trigger:hover, .fv-suite-trigger[aria-expanded='true'] { background: var(--ink-subtle); }
 .fv-suite-trigger > svg { color: var(--ink-text-muted); }
-.fv-suite-trigger img, .fv-suite-item img { display: block; flex: none; }
+.fv-suite-trigger img, .fv-suite-item img, .fv-suite-trigger .fv-brand-mark, .fv-suite-item .fv-brand-mark { flex: none; }
 .fv-suite-menu {
   position: fixed;
   z-index: 1000;
@@ -46,7 +46,20 @@ html.dark .fv-suite-menu { background: #161719; }
 }
 .fv-suite-item:hover, .fv-suite-item:focus-visible, .fv-suite-item.is-active { background: var(--ink-subtle); }
 .fv-suite-item:focus-visible, .fv-suite-trigger:focus-visible { outline: 2px solid var(--ink-text-muted); outline-offset: 2px; }
-.fv-suite-app-icon { display: grid; flex: none; place-items: center; width: 34px; height: 34px; }
+.fv-suite-app-icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border: 1px solid var(--fv-border-hair, #e4e4e7);
+  border-radius: 9px;
+  background: var(--fv-bg-canvas, #fff);
+}
+:is(html.dark, [data-theme='dark']) .fv-suite-app-icon {
+  border-color: #2a2c30;
+  background: #141518;
+}
 .fv-suite-copy { display: grid; flex: 1; min-width: 0; gap: 4px; }
 .fv-suite-label { overflow-wrap: anywhere; font-size: 11.5px; font-weight: 550; line-height: 1.35; }
 .fv-suite-subtitle { color: var(--ink-text-muted); font-size: 9.5px; line-height: 1.4; }
@@ -73,8 +86,10 @@ html.dark .fv-suite-menu { background: #161719; }
 @media (width < 768px) { .fv-mobile-suite { display: block; } }
 @media (width < 480px) {
   .fv-mobile-suite .fv-suite-trigger { gap: 4px; font-size: 12px; }
-  .fv-mobile-suite .fv-suite-trigger img { width: 23px; height: 23px; }
+  .fv-mobile-suite .fv-suite-trigger img,
+  .fv-mobile-suite .fv-suite-trigger .fv-brand-mark { width: 23px !important; height: 23px !important; }
   .ink-top-bar .ws-capsule-left .ws-primary-app-switcher { display: block; }
   .ws-primary-app-switcher .fv-suite-trigger { gap: 3px; font-size: 11px; padding-inline: 2px; }
-  .ws-primary-app-switcher .fv-suite-trigger img { width: 21px; height: 21px; }
+  .ws-primary-app-switcher .fv-suite-trigger img,
+  .ws-primary-app-switcher .fv-suite-trigger .fv-brand-mark { width: 21px !important; height: 21px !important; }
 }

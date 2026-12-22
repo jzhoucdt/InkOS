@@ -304,12 +304,44 @@ export interface RadialPenWheelProps {
   clipAvailable?: boolean;
 }
 
-const GlassRibbon = memo(function GlassRibbon({ radius, width, start = 5, end = 85, orientation }: {
-  radius: number; width: number; start?: number; end?: number; orientation: OrbitalOrientation;
+type Ribbon = { radius: number; width: number; start: number; end: number };
+
+const ribbons = {
+  tools: { radius: orbit.tools, width: 58, start: 5, end: 85 },
+  quick: { radius: orbit.quick, width: 64, start: 12, end: 78 },
+  prism: { radius: orbit.prism, width: 10.5, start: 5, end: 85 },
+  selection: { radius: orbit.selectionKind, width: 44, start: 11, end: 83 },
+  detail: { radius: orbit.subArc, width: 54, start: 5, end: 85 },
+  categories: { radius: orbit.outerArc, width: 46, start: 63.5, end: 80.5 },
+};
+
+function ribbonPadding({ radius, width }: Ribbon) {
+  return Math.max(0, Math.ceil(radius + width / 2 - (orbit.expandedStage - orbit.originOffset) + 24));
+}
+
+const RibbonBackdrop = memo(function RibbonBackdrop({ orientation, base, inner, outer }: {
+  orientation: OrbitalOrientation; base: Ribbon; inner?: Ribbon; outer?: Ribbon;
 }) {
+  const spec = ORBITAL_ORIENTATIONS[orientation];
+  const visible = [base, inner, outer].filter((shape): shape is Ribbon => !!shape);
+  const pad = Math.max(...visible.map(ribbonPadding));
+  const paths = visible.map(({ radius, width, start, end }) => orbitalRibbon(radius, width, start, end, orientation, pad));
+  return <div className="orb-layer orb-ribbon-backdrop" aria-hidden="true" style={{
+    inset: -pad, width: spec.planeW + pad * 2, height: spec.planeH + pad * 2,
+    '--orb-ribbons-clip': `path("${paths.join(' ')}")`, '--orb-base-clip': `path("${paths[0]}")`,
+  } as React.CSSProperties} />;
+});
+
+function trackRibbonMotion(event: React.TransitionEvent<HTMLDivElement>) {
+  if (event.target !== event.currentTarget || event.nativeEvent.propertyName !== 'transform') return;
+  event.currentTarget.toggleAttribute('data-moving', event.type === 'transitionrun');
+}
+
+const GlassRibbon = memo(function GlassRibbon({ shape, orientation }: { shape: Ribbon; orientation: OrbitalOrientation }) {
+  const { radius, width, start, end } = shape;
   const shine = useId();
   const spec = ORBITAL_ORIENTATIONS[orientation];
-  const pad = Math.max(0, Math.ceil(radius + width / 2 - (orbit.expandedStage - orbit.originOffset) + 24));
+  const pad = ribbonPadding(shape);
   const boxW = spec.planeW + pad * 2;
   const boxH = spec.planeH + pad * 2;
   const path = orbitalRibbon(radius, width, start, end, orientation, pad);
@@ -346,7 +378,7 @@ function Prism({ orientation, angle }: { orientation: OrbitalOrientation; angle:
   const focus = position(orbit.prism, angle, orientation);
   const center = `${focus.left}px ${focus.top}px`;
   return <>
-    <GlassRibbon radius={orbit.prism} width={10.5} orientation={orientation} />
+    <GlassRibbon shape={ribbons.prism} orientation={orientation} />
     <div className="orb-layer orb-filament" style={filament} />
     <div className="orb-layer" style={{ clipPath: `circle(6.1px at ${center})` }}>
       <div className="orb-layer" style={{ ...filament, transformOrigin: center, transform: 'scale(2.8)' }} />
@@ -532,7 +564,7 @@ function ExpandedOrbits({ orientation, controller, scale, onPick, open }: {
     </div>
     {open && isEditingSelection && controller.hasHandwritingSelection && <div
       role="group" aria-label="选区笔型" data-orbital-selection-kinds="true">
-      <GlassRibbon radius={orbit.selectionKind} width={44} start={11} end={83} orientation={orientation} />
+      <GlassRibbon shape={ribbons.selection} orientation={orientation} />
       {detailBrushKinds.map((kind, index) => <button key={kind} type="button"
         className="orb-at orb-glass orb-outer-bead" data-selection-brush-kind={kind}
         aria-label={brushLabels[kind]} aria-pressed={!display.mixedKind && display.kind === kind}
@@ -742,13 +774,8 @@ const categoryGlyphs: Record<DetailView, React.ReactNode> = {
   shape: <OuterGlyph><rect x="1.25" y="1.25" width="7" height="7" rx="1.4" /><circle cx="9.6" cy="9.6" r="3.15" /></OuterGlyph>,
 };
 
-function OuterParameterArc({ start, end, orientation, label, children }: {
-  start: number; end: number; orientation: OrbitalOrientation; label: string; children: React.ReactNode;
-}) {
-  return <div className="orb-subarc-options" role="group" aria-label={label}>
-    <GlassRibbon radius={orbit.outerArc} width={46} start={start - .5} end={end + .5} orientation={orientation} />
-    {children}
-  </div>;
+function parameterArc(start: number, end: number, label: string) {
+  return { label, shape: { radius: orbit.outerArc, width: 46, start: start - .5, end: end + .5 } };
 }
 
 function OrbitalDetailArc({ item, index, orientation, darkSurface, clipAvailable, shapeColorChannel, onToggleShapeColorChannel, onChoose }: DetailArcProps) {
@@ -760,6 +787,11 @@ function OrbitalDetailArc({ item, index, orientation, darkSurface, clipAvailable
   const hasMask = shape.shapeKind !== 'line' && shape.shapeKind !== 'arrow';
   const hasChannel = shape.fillMode === 'both';
   const channelAngle = hasMask ? 10 : 18;
+  const parameters = useMemo(() => {
+    if (view === 'shape') return parameterArc(hasChannel ? channelAngle : hasMask ? 18 : 26, 42, '图形样式');
+    if (view === 'brushes' && currentKind === 'engineering') return parameterArc(18, 34, '工程笔样式');
+    if (view === 'tools' && currentKind === 'eraser') return parameterArc(22, 30, '橡皮擦模式');
+  }, [view, currentKind, hasChannel, channelAngle, hasMask]);
   const selectBrush = (kind: PenKind) => {
     const preset = (brush?.kind === kind ? brush : useInkStore.getState().brushSlots.find((preset) => preset.kind === kind))
       ?? defaultBrushes.find((brush) => brush.kind === kind)
@@ -777,7 +809,8 @@ function OrbitalDetailArc({ item, index, orientation, darkSurface, clipAvailable
   };
   return <div className="orb-subarc" data-ink-pen-ui="wheel-detail" data-slot-index={String(index)} data-orbital-subarc="true"
     data-mirrored={ORBITAL_ORIENTATIONS[orientation].sideLight === -1} data-glass-tone={darkSurface ? 'dark' : undefined} role="dialog" aria-label={`笔轮槽位 ${index + 1} 设置`}>
-    <GlassRibbon radius={orbit.subArc} width={54} start={5} end={85} orientation={orientation} />
+    <RibbonBackdrop orientation={orientation} base={ribbons.detail} inner={ribbons.categories} outer={parameters?.shape} />
+    <GlassRibbon shape={ribbons.detail} orientation={orientation} />
     {view === 'brushes' && <div className="orb-subarc-options" role="group" aria-label="画笔">
       {detailBrushKinds.map((kind, optionIndex) => <DetailArcOption key={kind} kind={kind} label={brushLabels[kind]}
         angle={80 - optionIndex * 70 / (detailBrushKinds.length - 1)} orientation={orientation} selected={currentKind === kind} onClick={() => selectBrush(kind)} />)}
@@ -797,43 +830,44 @@ function OrbitalDetailArc({ item, index, orientation, darkSurface, clipAvailable
       </button>)}
     </div>}
     <div className="orb-subarc-options" role="group" aria-label="槽位类别">
-      <GlassRibbon radius={orbit.outerArc} width={46} start={63.5} end={80.5} orientation={orientation} />
+      <GlassRibbon shape={ribbons.categories} orientation={orientation} />
       {detailCategories.map(([category, label], categoryIndex) => <OuterBead key={category} category angle={80 - categoryIndex * 8}
         orientation={orientation} aria-label={label} aria-pressed={view === category} onClick={() => setView(category)}>
         {categoryGlyphs[category]}<span>{label}</span>
       </OuterBead>)}
     </div>
-    {view === 'shape' && <OuterParameterArc start={hasChannel ? channelAngle : hasMask ? 18 : 26} end={42} orientation={orientation} label="图形样式">
-      {detailFillModes.map(([mode, label, shortLabel], modeIndex) => <OuterBead key={mode} angle={42 - modeIndex * 8} orientation={orientation}
-        aria-label={label} aria-pressed={shape.fillMode === mode}
-        onClick={() => updateShape({ fillMode: mode, ...(mode === 'stroke' ? { maskReveal: false } : {}) })}>
-        <OuterGlyph><rect x="2" y="2" width="10" height="10" rx="2" fill={mode === 'stroke' ? 'none' : 'currentColor'}
-          fillOpacity={mode === 'both' ? .25 : 1} /></OuterGlyph>
-        <span>{shortLabel}</span>
-      </OuterBead>)}
-      {hasMask && <OuterBead angle={18} orientation={orientation} role="switch" aria-label="刷题遮挡（点击揭晓）"
-        aria-checked={Boolean(shape.maskReveal)} onClick={() => updateShape({ maskReveal: !shape.maskReveal })}>
-        <OuterGlyph><path d="M1 7s2-4 6-4 6 4 6 4-2 4-6 4-6-4-6-4Z" /><circle cx="7" cy="7" r="1.5" /><path d="m2 12 10-10" /></OuterGlyph>
-        <span>遮挡</span>
-      </OuterBead>}
-      {hasChannel && <OuterBead angle={channelAngle} orientation={orientation} data-orbital-shape-channel={shapeColorChannel}
-        aria-label={`切换调色目标：当前${shapeColorChannel === 'fill' ? '填充色' : '描边色'}`}
-        aria-pressed={shapeColorChannel === 'fill'} onClick={() => {
-          if (item.type !== 'shape') updateShape({});
-          onToggleShapeColorChannel();
-        }}>
-        <OuterGlyph>
-          <circle cx="7" cy="7" r="5.9" stroke="var(--orb-glass-ring)" strokeWidth=".65" />
-          <circle cx="7" cy="7" r="4.9" stroke={shape.color} strokeWidth="2" />
-          <circle cx="7" cy="7" r="3.15" fill={shape.fillColor ?? shape.color} stroke="none" />
-          <circle cx="7" cy="7" r={shapeColorChannel === 'fill' ? 3.15 : 6.4} stroke="var(--orb-accent)" strokeWidth=".85" strokeOpacity=".8" />
-        </OuterGlyph>
-        <span className="orb-channel-label"><em data-active={shapeColorChannel === 'stroke' ? 'true' : undefined}>描</em>/<em
-          data-active={shapeColorChannel === 'fill' ? 'true' : undefined}>填</em></span>
-      </OuterBead>}
-    </OuterParameterArc>}
-    {view === 'brushes' && brush?.kind === 'engineering' && <OuterParameterArc start={18} end={34} orientation={orientation} label="工程笔样式">
-      {engineeringModes.map(([mode, label], modeIndex) => <OuterBead key={mode} angle={34 - modeIndex * 8} orientation={orientation}
+    {parameters && <div className="orb-subarc-options" role="group" aria-label={parameters.label}>
+      <GlassRibbon shape={parameters.shape} orientation={orientation} />
+      {view === 'shape' && <>
+        {detailFillModes.map(([mode, label, shortLabel], modeIndex) => <OuterBead key={mode} angle={42 - modeIndex * 8} orientation={orientation}
+          aria-label={label} aria-pressed={shape.fillMode === mode}
+          onClick={() => updateShape({ fillMode: mode, ...(mode === 'stroke' ? { maskReveal: false } : {}) })}>
+          <OuterGlyph><rect x="2" y="2" width="10" height="10" rx="2" fill={mode === 'stroke' ? 'none' : 'currentColor'}
+            fillOpacity={mode === 'both' ? .25 : 1} /></OuterGlyph>
+          <span>{shortLabel}</span>
+        </OuterBead>)}
+        {hasMask && <OuterBead angle={18} orientation={orientation} role="switch" aria-label="刷题遮挡（点击揭晓）"
+          aria-checked={Boolean(shape.maskReveal)} onClick={() => updateShape({ maskReveal: !shape.maskReveal })}>
+          <OuterGlyph><path d="M1 7s2-4 6-4 6 4 6 4-2 4-6 4-6-4-6-4Z" /><circle cx="7" cy="7" r="1.5" /><path d="m2 12 10-10" /></OuterGlyph>
+          <span>遮挡</span>
+        </OuterBead>}
+        {hasChannel && <OuterBead angle={channelAngle} orientation={orientation} data-orbital-shape-channel={shapeColorChannel}
+          aria-label={`切换调色目标：当前${shapeColorChannel === 'fill' ? '填充色' : '描边色'}`}
+          aria-pressed={shapeColorChannel === 'fill'} onClick={() => {
+            if (item.type !== 'shape') updateShape({});
+            onToggleShapeColorChannel();
+          }}>
+          <OuterGlyph>
+            <circle cx="7" cy="7" r="5.9" stroke="var(--orb-glass-ring)" strokeWidth=".65" />
+            <circle cx="7" cy="7" r="4.9" stroke={shape.color} strokeWidth="2" />
+            <circle cx="7" cy="7" r="3.15" fill={shape.fillColor ?? shape.color} stroke="none" />
+            <circle cx="7" cy="7" r={shapeColorChannel === 'fill' ? 3.15 : 6.4} stroke="var(--orb-accent)" strokeWidth=".85" strokeOpacity=".8" />
+          </OuterGlyph>
+          <span className="orb-channel-label"><em data-active={shapeColorChannel === 'stroke' ? 'true' : undefined}>描</em>/<em
+            data-active={shapeColorChannel === 'fill' ? 'true' : undefined}>填</em></span>
+        </OuterBead>}
+      </>}
+      {view === 'brushes' && brush && engineeringModes.map(([mode, label], modeIndex) => <OuterBead key={mode} angle={34 - modeIndex * 8} orientation={orientation}
         aria-label={label} aria-pressed={(brush.engineeringSubMode ?? 'dashed') === mode}
         onClick={() => useInkStore.getState().updateBrushSlot(brush.id, { engineeringSubMode: mode })}>
         <OuterGlyph>
@@ -842,9 +876,7 @@ function OrbitalDetailArc({ item, index, orientation, darkSurface, clipAvailable
         </OuterGlyph>
         <span>{label}</span>
       </OuterBead>)}
-    </OuterParameterArc>}
-    {view === 'tools' && item.type === 'tool' && item.tool === 'eraser' && <OuterParameterArc start={22} end={30} orientation={orientation} label="橡皮擦模式">
-      {detailEraserModes.map(([mode, label, shortLabel], modeIndex) => <OuterBead key={mode} angle={30 - modeIndex * 8} orientation={orientation}
+      {view === 'tools' && item.type === 'tool' && detailEraserModes.map(([mode, label, shortLabel], modeIndex) => <OuterBead key={mode} angle={30 - modeIndex * 8} orientation={orientation}
         aria-label={label} aria-pressed={(item.eraserMode ?? 'partial') === mode}
         onClick={() => onChoose({ kind: 'tool', tool: 'eraser', eraserMode: mode })}>
         <OuterGlyph>
@@ -853,7 +885,7 @@ function OrbitalDetailArc({ item, index, orientation, darkSurface, clipAvailable
         </OuterGlyph>
         <span>{shortLabel}</span>
       </OuterBead>)}
-    </OuterParameterArc>}
+    </div>}
   </div>;
 }
 
@@ -863,7 +895,7 @@ function QuickIsland({ controller, orientation, onExpand }: {
   const recent = useInkStore((state) => state.recentColors);
   const { display, colorAvailable } = controller;
   return <div className="orb-island-content">
-    <GlassRibbon radius={orbit.quick} width={64} start={12} end={78} orientation={orientation} />
+    <GlassRibbon shape={ribbons.quick} orientation={orientation} />
     {resolveQuickInks(recent).map((hex, index) => {
       const chosen = !display.mixedColor && sameHex(display.color, hex);
       return <button key={hex} type="button" className={`orb-at orb-lens orb-quick${chosen ? ' is-chosen' : ''}`}
@@ -1242,12 +1274,16 @@ export const RadialPenWheel = memo(function RadialPenWheel({ historyTarget, clip
           style={position(0, 0, orientation)} onPointerDown={startOrbDrag} onClick={(event) => clickOrb(event, () => setCompact(false))}>
           <i /><OrbitalToolGlyph kind={tool} />
         </button> : <>
-          <GlassRibbon radius={orbit.tools} width={58} orientation={orientation} />
+          <RibbonBackdrop orientation={orientation} base={ribbons.tools}
+            inner={expanded ? controller.colorAvailable ? ribbons.prism : undefined : ribbons.quick}
+            outer={selectionKindVisible ? ribbons.selection : undefined} />
+          <GlassRibbon shape={ribbons.tools} orientation={orientation} />
           {items.map((item, index) => <ToolSlot key={item.slotId} item={item} index={index} count={items.length}
             orientation={orientation} active={index === activeWheelSlotIndex} onSelect={() => activate(item, index)}
             onConfigure={() => configure(index)} />)}
           <div className="orb-layer orb-transition-plane">
-            <div className="orb-layer orb-island" data-open={!expanded} aria-hidden={expanded} inert={expanded ? true : undefined}>
+            <div className="orb-layer orb-island" data-open={!expanded} aria-hidden={expanded} inert={expanded ? true : undefined}
+              onTransitionRun={trackRibbonMotion} onTransitionEnd={trackRibbonMotion} onTransitionCancel={trackRibbonMotion}>
               <QuickIsland controller={controller} orientation={orientation} onExpand={() => { closeAllPopovers(); setExpanded(true); }} />
             </div>
             <ExpandedOrbits controller={controller} orientation={orientation} scale={scale} open={expanded} onPick={() => setPicking(true)} />

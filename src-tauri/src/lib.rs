@@ -230,14 +230,14 @@ fn reveal_main_window(app: &AppHandle) {
 
 #[cfg(desktop)]
 fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
-    let show = MenuItem::with_id(app, "show", "打开 InkOS", true, None::<&str>)?;
+    let show = MenuItem::with_id(app, "show", "打开 素幅 · Folven Canvas", true, None::<&str>)?;
     let sync = MenuItem::with_id(app, "sync", "立即同步", true, None::<&str>)?;
     let separator = PredefinedMenuItem::separator(app)?;
     let quit = MenuItem::with_id(app, "quit", "完全退出", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&show, &sync, &separator, &quit])?;
 
     let mut tray = TrayIconBuilder::with_id("inkos-tray")
-        .tooltip("InkOS · 后台同步与 P2P 加速")
+        .tooltip("素幅 · Folven Canvas · 后台同步与 P2P 加速")
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id().as_ref() {
@@ -423,6 +423,10 @@ pub fn run() {
             web_pane::web_pane_set_bounds,
             #[cfg(desktop)]
             web_pane::web_pane_close,
+            #[cfg(desktop)]
+            web_pane::web_pane_close_all,
+            #[cfg(desktop)]
+            web_pane::web_pane_clear_profile,
             #[cfg(desktop)]
             web_pane::web_pane_get_anchor,
             #[cfg(desktop)]

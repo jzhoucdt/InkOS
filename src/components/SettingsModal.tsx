@@ -6,7 +6,8 @@ import { PAPER_TONE_PRESETS, paperColors, paperLineColors, resolvePaperBackgroun
 import { clearTileCaches, getTileCacheStats } from '../canvas/tileCache';
 import { useSyncDisplay } from '../sync/syncDisplay';
 import { DEFAULT_ACCENT, effectiveAccent, suiteConfig } from '../config/suiteConfig';
-import { signOutAccount } from '../db/accountSessionGuard';
+import { remoteHttpServerUrl } from '../config/tauriOrigin';
+import { invalidateAccountWork, signOutAccount } from '../db/accountSessionGuard';
 import { inkDb } from '../db/inkDb';
 import { clearPdfTextFtsCache } from '../db/pdfTextIndex';
 import type { MathResultFormat } from '../engine/mathNotes';
@@ -22,8 +23,8 @@ import { resolveMathAutoMode } from '../store/libraryState';
 import { resolveBoardPaper, useInkStore } from '../store/useInkStore';
 import { createSyncClient, normalizeSyncUrl, type SyncConfig } from '../sync/syncClient';
 import { clearActiveSuiteProfile } from '../sync/ssoClient';
-import { listWorkspaceSnapshots, restoreWorkspaceSnapshot, saveWorkspaceSnapshot, type WorkspaceSnapshot } from '../sync/workspaceSync';
-import type { MathAutoMode, PaperPattern, PaperTone, PenBoxStyle, StylusButtonAction, StylusSettings } from '../types/ink';
+import { abortAccountWorkspaceSync, countPendingAccountSyncOps, listWorkspaceSnapshots, restoreWorkspaceSnapshot, saveWorkspaceSnapshot, type WorkspaceSnapshot } from '../sync/workspaceSync';
+import type { MathAutoMode, PaperPattern, PaperTone, PenBoxStyle, StylusButtonAction, StylusSettings, WorkspaceSettings } from '../types/ink';
 import { getOpticalTier, mountSpringLens, setOpticalTier, subscribeGlassTelemetry } from '../ui/glass/glassEngine';
 import { LiquidPillButton } from '../ui/glass/LiquidPillButton';
 import { LiquidSegmented } from '../ui/glass/LiquidSegmented';
@@ -483,8 +484,110 @@ function SnapshotSettings({ config }: { config: SyncConfig }) {
   </Section>;
 }
 
-function SyncAccountSettings({ onSync, syncStatus, onCloudAuth }: Pick<
-  SettingsModalProps, 'onSync' | 'syncStatus' | 'onCloudAuth'>) {
+type SyncMode = NonNullable<WorkspaceSettings['syncMode']>;
+type ServerSwitch = { session: WorkspaceSettings; mode: Exclude<SyncMode, 'local'>; serverUrl: string };
+const missingCloudUrl = '尚未配置官方云端地址';
+
+function officialCloudUrl(settings: WorkspaceSettings): string {
+  const configured = suiteConfig.cloud?.defaultServerUrl?.trim() || import.meta.env.VITE_SYNC_SERVER_URL?.trim();
+  const saved = settings.syncMode === 'cloud' && remoteHttpServerUrl(settings.serverUrl);
+  return configured || saved || (runtimeAdapter.platform === 'tauri' ? '' : globalThis.location.origin);
+}
+
+function syncEndpoint(url: string): string {
+  const trimmed = url.trim();
+  try { return trimmed ? normalizeSyncUrl(trimmed) : ''; }
+  catch { return trimmed; }
+}
+
+function AccountServerSwitchDialog({ target, onClose, onBackupExport, onCloudAuth }: {
+  target: ServerSwitch;
+  onClose(): void;
+  onBackupExport(): void;
+  onCloudAuth?: SettingsModalProps['onCloudAuth'];
+}) {
+  const { session, mode } = target;
+  const [customUrl, setCustomUrl] = useState('');
+  const serverUrl = target.serverUrl || (mode === 'cloud' ? officialCloudUrl(session) : customUrl);
+  const [pending, setPending] = useState<number | 'unavailable'>();
+  const [working, setWorking] = useState(false);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    let active = true;
+    void countPendingAccountSyncOps(session).then(
+      (count) => { if (active) setPending(count); },
+      () => { if (active) setPending('unavailable'); },
+    );
+    return () => { active = false; };
+  }, [session]);
+
+  function isOriginalSession() {
+    const active = useInkStore.getState().workspaceSettings;
+    return active.authToken === session.authToken && active.accountId === session.accountId &&
+      active.syncMode === session.syncMode && syncEndpoint(active.serverUrl) === syncEndpoint(session.serverUrl);
+  }
+
+  async function confirmSwitch() {
+    if (working || !serverUrl.trim()) return;
+    let nextUrl: string;
+    try { nextUrl = normalizeSyncUrl(serverUrl); }
+    catch (reason) {
+      setError(reason instanceof Error ? reason.message : '同步服务器地址无效。');
+      return;
+    }
+
+    setWorking(true);
+    setError('');
+    try {
+      await flushLibrary();
+      await useInkStore.getState().flushPersistence();
+      if (!isOriginalSession()) throw new Error('账号会话已变更，请重新打开设置后再切换。');
+      const stoppingSync = abortAccountWorkspaceSync();
+      invalidateAccountWork();
+      await stoppingSync;
+      if (!isOriginalSession()) throw new Error('账号会话已变更，请重新打开设置后再切换。');
+      await signOutAccount('keep-locked');
+      clearActiveSuiteProfile();
+      useInkStore.getState().setWorkspaceSettings({
+        authToken: '', accountId: undefined, accountProfile: undefined, syncEnabled: false, syncMode: mode, serverUrl: nextUrl,
+      });
+      onClose();
+      onCloudAuth?.(nextUrl);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : '暂时无法切换服务器，请重试。');
+      setWorking(false);
+    }
+  }
+
+  return <Dialog title="切换同步服务器" className="ink-compact-dialog ink-server-switch-dialog" headless onClose={() => { if (!working) onClose(); }}>
+    <div className="server-switch-title" aria-hidden="true">切换同步服务器</div>
+    <p>两端账号数据互不相通，原服务器上的数据不会被删除，随时切回并重新登录即可查看。如需迁移数据，请先导出备份，切换账号后再导入。</p>
+    {mode === 'cloud' || target.serverUrl ? <p className="server-switch-destination">
+      {mode === 'cloud' ? '官方云端' : '自托管服务器'} <span className="font-mono-tabular">{serverUrl || missingCloudUrl}</span>
+    </p> : <label className="server-switch-field">
+      <span>目标自托管服务器地址</span>
+      <input className="ink-glass-input font-mono-tabular" type="url" inputMode="url" autoComplete="off"
+        placeholder="https://sync.example.com" value={serverUrl} disabled={working}
+        onChange={(event) => { setCustomUrl(event.currentTarget.value); setError(''); }} />
+    </label>}
+    {pending === undefined && <p role="status">正在检查未同步的操作…</p>}
+    {typeof pending === 'number' && pending > 0 && <p className="server-switch-warning" role="status">
+      还有 <strong>{pending}</strong> 项操作未同步。继续切换后，这些操作会保留在本机，重新登录原服务器后可继续同步。
+    </p>}
+    {pending === 'unavailable' && <p className="server-switch-warning" role="status">暂时无法检查未同步的操作。</p>}
+    {error && <p className="server-switch-error" role="alert">{error}</p>}
+    <div className="server-switch-actions">
+      <LiquidPillButton size="lg" variant="prominent" disabled={working} onClick={onBackupExport}>前往备份与导出</LiquidPillButton>
+      <LiquidPillButton disabled={working || pending === undefined || !serverUrl.trim()} onClick={() => void confirmSwitch()}>
+        {working ? '正在切换…' : '已知晓，继续切换'}
+      </LiquidPillButton>
+      <LiquidPillButton variant="ghost" disabled={working} onClick={onClose}>取消</LiquidPillButton>
+    </div>
+  </Dialog>;
+}
+
+function SyncAccountSettings({ onSync, syncStatus, onCloudAuth, onServerSwitch }: Pick<
+  SettingsModalProps, 'onSync' | 'syncStatus' | 'onCloudAuth'> & { onServerSwitch(target: ServerSwitch): void }) {
   const display = useSyncDisplay();
   syncStatus ??= display.status;
   const settings = useInkStore((state) => state.workspaceSettings);
@@ -495,21 +598,17 @@ function SyncAccountSettings({ onSync, syncStatus, onCloudAuth }: Pick<
   const [wipeOnDisconnect, setWipeOnDisconnect] = useState(false);
   const [confirmBusy, setConfirmBusy] = useState(false);
   const [confirmError, setConfirmError] = useState('');
-  const officialUrl = suiteConfig.cloud?.defaultServerUrl?.trim() ?? '';
-  const [mode, setMode] = useState<'local' | 'cloud' | 'self-hosted'>(() => settings.syncMode && !settings.syncEnabled
+  const officialUrl = officialCloudUrl(settings);
+  const mode = settings.syncMode && (settings.syncMode !== 'local' || !settings.syncEnabled)
     ? settings.syncMode : settings.syncEnabled
-      ? settings.syncMode === 'cloud' || officialUrl && settings.serverUrl.trim() === officialUrl ? 'cloud' : 'self-hosted'
-      : 'local');
-  useEffect(() => {
-    if (!settings.syncEnabled && !settings.authToken && settings.syncMode === 'local') setMode('local');
-  }, [settings.syncEnabled, settings.authToken, settings.syncMode]);
+      ? officialUrl && syncEndpoint(settings.serverUrl) === syncEndpoint(officialUrl) ? 'cloud' : 'self-hosted'
+      : 'local';
   const serverUrlLocked = import.meta.env.VITE_LOCK_SERVER_URL === 'true' && Boolean(settings.serverUrl.trim());
   const serverUrl = settings.serverUrl.trim();
   const connection = { serverUrl: serverUrlLocked ? settings.serverUrl : (draft?.serverUrl ?? settings.serverUrl),
     authToken: draft?.authToken ?? settings.authToken };
-  const dirty = connection.serverUrl !== settings.serverUrl || connection.authToken !== settings.authToken;
+  const dirty = mode === 'self-hosted' && (connection.serverUrl !== settings.serverUrl || connection.authToken !== settings.authToken);
   const failed = syncStatus?.startsWith('同步失败') || syncStatus?.startsWith('登录已过期');
-
   function openConfirm(next: 'disconnect' | 'logout') {
     setConfirmAction(next);
     setConfirmError('');
@@ -528,7 +627,6 @@ function SyncAccountSettings({ onSync, syncStatus, onCloudAuth }: Pick<
     setConfirmError('');
     try {
       await executeSafeOfflineDetach({ mode: 'keep-local-only', wipeLocalDevice: wipeOnDisconnect });
-      setMode('local');
       setDraft(undefined);
       setConfirmAction(null);
     } catch (reason) {
@@ -557,16 +655,27 @@ function SyncAccountSettings({ onSync, syncStatus, onCloudAuth }: Pick<
     }
   }
 
+  function requestServerSwitch(nextMode: Exclude<SyncMode, 'local'>, nextUrl: string): boolean {
+    if (!settings.authToken.trim() || (nextMode === mode && syncEndpoint(nextUrl) === syncEndpoint(serverUrl))) return false;
+    onServerSwitch({ session: settings, mode: nextMode, serverUrl: nextUrl });
+    return true;
+  }
+
   function saveConnection(): boolean {
     if (!dirty) return true;
-    if (settings.authToken && (settings.accountId || !connection.authToken.trim() || connection.serverUrl !== settings.serverUrl)) {
-      openConfirm('logout');
-      return false;
-    }
     const nextUrl = connection.serverUrl.trim();
     try { if (!serverUrlLocked && nextUrl) normalizeSyncUrl(nextUrl); }
     catch (reason) {
       setConnectionError(reason instanceof Error ? reason.message : '同步服务器地址无效');
+      return false;
+    }
+    if (requestServerSwitch(mode, nextUrl)) return false;
+    if (settings.authToken && settings.authToken.trim() === connection.authToken.trim()) {
+      setDraft(undefined);
+      return true;
+    }
+    if (settings.authToken && (settings.accountId || !connection.authToken.trim())) {
+      openConfirm('logout');
       return false;
     }
     clearActiveSuiteProfile();
@@ -579,23 +688,33 @@ function SyncAccountSettings({ onSync, syncStatus, onCloudAuth }: Pick<
     setDraft({ serverUrl: connection.serverUrl, authToken: connection.authToken, ...patch });
     setConnectionError('');
   };
-  function chooseMode(next: 'local' | 'cloud' | 'self-hosted') {
+  function chooseMode(next: SyncMode) {
     if (next === 'local' && (settings.syncEnabled || Boolean(settings.authToken))) {
       openConfirm('disconnect');
       return;
     }
     if (next === mode) return;
-    setMode(next);
     setConnectionError('');
     setConfirmAction(null);
     if (next === 'local') {
       change({ syncEnabled: false, syncMode: next, defaultSyncMode: 'local' });
       return;
     }
-    change({ syncEnabled: false, syncMode: next });
-    if (next === 'cloud' && officialUrl && !settings.authToken) setDraft({ serverUrl: officialUrl, authToken: '' });
+    const nextUrl = next === 'cloud' ? officialUrl : serverUrlLocked ? serverUrl : '';
+    if (requestServerSwitch(next, nextUrl)) return;
+    change({ syncEnabled: false, syncMode: next, authToken: '', accountId: undefined,
+      ...(next === 'cloud' && officialUrl && { serverUrl: officialUrl }) });
+    setDraft(undefined);
   }
   function connect() {
+    if (mode === 'cloud') {
+      if (!officialUrl) {
+        setConnectionError(missingCloudUrl);
+        return;
+      }
+      if (!requestServerSwitch(mode, officialUrl)) onCloudAuth?.(officialUrl);
+      return;
+    }
     if (!connection.serverUrl.trim()) {
       setConnectionError('请输入并确认同步服务器地址');
       return;
@@ -637,13 +756,17 @@ function SyncAccountSettings({ onSync, syncStatus, onCloudAuth }: Pick<
       </div>}
     </Section>
     {mode !== 'local' && <Section title={mode === 'cloud' ? '官方云同步' : '自托管服务器'} aside={<span className="apple-row-desc" role="status">{syncStatus || '尚未连接'}</span>}>
-      {(!serverUrlLocked || !connection.serverUrl) && <label className="apple-row settings-field-row">
-        <span className="apple-row-title">{mode === 'cloud' ? '官方云端地址' : '服务器地址'}</span>
+      {mode === 'cloud' ? <div className="apple-row settings-field-row">
+        <span className="apple-row-title">官方云端地址</span>
+        <span className="font-mono-tabular break-all">{officialUrl || missingCloudUrl}</span>
+      </div> : (!serverUrlLocked || !connection.serverUrl) && <label className="apple-row settings-field-row">
+        <span className="apple-row-title">服务器地址</span>
         <input className="ink-glass-input font-mono-tabular" type="url" inputMode="url" autoComplete="off" placeholder="https://sync.example.com" value={connection.serverUrl}
-          onChange={(event) => editConnection({ serverUrl: event.currentTarget.value, authToken: '' })} />
+          onChange={(event) => editConnection({ serverUrl: event.currentTarget.value })} />
       </label>}
-      {mode === 'cloud' && <p className="apple-row apple-row-desc">确认官方云端地址后，使用织野账号 · Folven ID 登录。</p>}
-      {mode === 'self-hosted' && <label className="apple-row settings-field-row">
+      {mode === 'cloud' && <p className="apple-row apple-row-desc">使用织野账号 · Folven ID 登录官方云端。</p>}
+      {mode === 'self-hosted' && settings.accountId && settings.authToken && <p className="apple-row apple-row-desc" role="status">已登录服务器账号。当前登录会话由账号登录管理。</p>}
+      {mode === 'self-hosted' && !settings.accountId && <label className="apple-row settings-field-row">
         <span className="apple-row-title">个人访问令牌 (PAT，可选)</span>
         <input className="ink-glass-input" type="password" autoComplete="off" value={connection.authToken}
           onChange={(event) => editConnection({ authToken: event.currentTarget.value })} />
@@ -873,7 +996,8 @@ function AboutSettings({ onAbout, updater }: Pick<SettingsModalProps, 'onAbout' 
 interface SettingsModalProps {
   initialTab?: SettingsInitialTab;
   onClose(): void;
-  onCloudAuth?(): void;
+  onCloudAuth?(serverUrl?: string): void;
+  onBackupExport?(): void;
   onSync?: () => void;
   syncStatus?: string;
   onAbout?: () => void;
@@ -883,10 +1007,11 @@ interface SettingsModalProps {
   externalDriveWorkspace?: ExternalDriveWorkspace;
 }
 
-export function SettingsModal({ onClose, onCloudAuth, onSync, syncStatus, onAbout, stylusHudOpen, onToggleStylusHud, updater,
+export function SettingsModal({ onClose, onCloudAuth, onBackupExport, onSync, syncStatus, onAbout, stylusHudOpen, onToggleStylusHud, updater,
   initialTab, externalDriveWorkspace }: SettingsModalProps) {
   const isDesktop = runtimeAdapter.platform === 'tauri';
   const visibleSections = useMemo(() => getVisibleSettingsSections({ isDesktop }), [isDesktop]);
+  const [serverSwitch, setServerSwitch] = useState<ServerSwitch>();
   const [selectedId, setSelectedId] = useState<SettingsSectionId>(() => resolveInitialSettingsSection(initialTab, visibleSections));
   useEffect(() => {
     if (initialTab === undefined) return;
@@ -930,7 +1055,7 @@ export function SettingsModal({ onClose, onCloudAuth, onSync, syncStatus, onAbou
   function renderSection(id: SettingsSectionId): ReactNode {
     switch (id) {
       case 'sync':
-        return <SyncAccountSettings onSync={onSync} syncStatus={syncStatus} onCloudAuth={onCloudAuth} />;
+        return <SyncAccountSettings onSync={onSync} syncStatus={syncStatus} onCloudAuth={onCloudAuth} onServerSwitch={setServerSwitch} />;
       case 'storage':
         return <StorageBackupsSettings />;
       case 'integrations':
@@ -950,7 +1075,7 @@ export function SettingsModal({ onClose, onCloudAuth, onSync, syncStatus, onAbou
     }
   }
 
-  return <Dialog title="设置" onClose={onClose} className="ink-settings-dialog" headless twoMaterial>
+  return <><Dialog title="设置" onClose={onClose} className="ink-settings-dialog" headless twoMaterial>
     <div className="settings-window">
       <aside className="settings-rail">
         <span className="lg-refract-backdrop" data-refract-bucket="sidebar" aria-hidden="true" />
@@ -1007,5 +1132,12 @@ export function SettingsModal({ onClose, onCloudAuth, onSync, syncStatus, onAbou
         </div>
       </div>
     </div>
-  </Dialog>;
+  </Dialog>
+  {serverSwitch && <AccountServerSwitchDialog target={serverSwitch} onCloudAuth={onCloudAuth}
+    onClose={() => setServerSwitch(undefined)} onBackupExport={() => {
+      setServerSwitch(undefined);
+      onClose();
+      onBackupExport?.();
+    }} />}
+  </>;
 }
