@@ -1,1 +1,15 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="folven-mark monochrome glyph"><defs><mask id="fv-mark-glyph-cut" maskUnits="userSpaceOnUse" x="0" y="0" width="128" height="128"><rect width="128" height="128" fill="white"/><path d="M 28,54 L 54,70 L 100,44" stroke="black" stroke-width="2.7" stroke-linecap="round" stroke-linejoin="round"/></mask></defs><g mask="url(#fv-mark-glyph-cut)"><polygon points="28,84 74,58 100,74 54,100" fill="currentColor" opacity="0.56"/><polygon points="54,70 100,44 100,74 74,58" fill="currentColor" opacity="0.30"/><polygon points="28,54 74,28 100,44 54,70" fill="currentColor"/></g></svg>
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 256 256">
+  <g>
+    <rect x="90" y="60" width="21" height="51" rx="2" fill="#8F939D" />
+    <rect x="90" y="145" width="21" height="51" rx="2" fill="#8F939D" />
+    <rect x="145" y="60" width="21" height="11" rx="2" fill="#8F939D" />
+    <rect x="145" y="104" width="21" height="48" rx="2" fill="#8F939D" />
+    <rect x="145" y="185" width="21" height="11" rx="2" fill="#8F939D" />
+    <rect x="60" y="77" width="23" height="21" rx="2" fill="#141518" />
+    <rect x="118" y="77" width="78" height="21" rx="2" fill="#141518" />
+    <rect x="60" y="117.5" width="78" height="21" rx="2" fill="#141518" />
+    <rect x="173" y="117.5" width="23" height="21" rx="2" fill="#141518" />
+    <rect x="60" y="158" width="23" height="21" rx="2" fill="#141518" />
+    <rect x="118" y="158" width="78" height="21" rx="2" fill="#141518" />
+  </g>
+</svg>

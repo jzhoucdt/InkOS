@@ -9,6 +9,7 @@ export interface PreviewBitmapMetadata {
   zoom: number;
   sourceSha?: string;
   revision: string | number;
+  backend?: 'pdfjs' | 'pdfium' | 'pending';
   invalidated?: boolean;
 }
 
