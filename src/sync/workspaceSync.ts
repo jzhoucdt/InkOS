@@ -2,6 +2,7 @@ import Dexie, { type Table } from 'dexie';
 import { inkDb, personalInkDb, type AccountOwned, type CachedDocument, type CachedFolder, type InkOSDB } from '../db/inkDb';
 import { accountCacheBlocked, accountSessionGeneration, hasForeignAccountCache, isAccountRecordVisible, readSyncAccountScope,
   registerSyncAccountScope } from '../db/accountSessionGuard';
+import { authenticatedAccountId, matchesAccountOwner } from './accountOwnerScope';
 import { withIdbQuotaRetry } from '../db/idbQuotaGuard';
 import { readWorkspaceDocuments, workspaceContainsTarget, workspaceContentScope } from '../db/workspaceContent';
 import { flushLibrary } from '../store/library';
@@ -33,6 +34,7 @@ import {
 } from './syncClient';
 import { compactPendingSyncOps, putCoalescedSyncOps, readLatestPendingSyncOps } from './pendingSyncOps';
 import { registerLocalDevice, updateDeviceRecord } from './deviceSyncState';
+import { sha256Bytes, sha256Text } from '../utils/sha256';
 import { stripSyncOperationLegacyPayload } from './legacySyncPayload';
 import { WorkspacePullPreview } from './workspaceSyncUiState';
 import { blockedSyncDocumentIds, cleanDocumentForSync, cloudDocumentSources, hasLocalCoverSources, isBlobUploadBlocked,
@@ -65,6 +67,7 @@ const syncTables = [inkDb.syncOps, inkDb.syncVersions, inkDb.kv];
 const seedBatchSize = 200;
 const PUSH_BATCH_BYTE_BUDGET = 1.5 * 1024 * 1024;
 export const LAGGING_BOOTSTRAP_CURSOR_GAP = 2000;
+export const METADATA_RECONCILE_VERSION = 1;
 const blobKeyPattern = /^[a-f0-9]{64}$/;
 const activeScopes = new Map<string, { generation: number; accountId?: string }>();
 
@@ -79,6 +82,7 @@ interface SyncState {
   seeded?: false;
   metadataBootstrapped?: boolean;
   metadataBootstrapGeneration?: number;
+  metadataReconcileVersion?: number;
   remoteHydratedWorkspaces?: Record<string, number>;
   /** An earlier complete copy stays usable offline during a cursor reset. */
   cachedWorkspaces?: Record<string, number>;
@@ -150,14 +154,9 @@ function sourceHash(value: unknown): string | undefined {
   return typeof hash === 'string' && blobKeyPattern.test(hash) ? hash : undefined;
 }
 
-async function sha256(bytes: ArrayBuffer): Promise<string> {
-  const hash = await crypto.subtle.digest('SHA-256', bytes);
-  return Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, '0')).join('');
-}
-
 function scopeFor(config: SyncConfig): Promise<string> {
   const input = JSON.stringify([normalizeSyncUrl(config.serverUrl), config.accountId?.trim() || config.authToken?.trim() || '']);
-  return sha256(new TextEncoder().encode(input).buffer);
+  return sha256Text(input);
 }
 
 function assertAccountBinding(scope?: string, db = inkDb): void {
@@ -178,13 +177,13 @@ export async function assertWorkspaceSyncAccount(config: SyncConfig): Promise<vo
 async function beginAccountScope(config: SyncConfig, scope: string, generation: number) {
   if (generation !== accountSessionGeneration()) throw new DOMException('账号会话已切换', 'AbortError');
   assertAccountBinding();
-  const accountId = config.authToken?.trim() ? config.accountId?.trim() : undefined;
+  const accountId = authenticatedAccountId(config);
   activeScopes.set(scope, { generation, accountId });
   await registerSyncAccountScope(scope, accountId, inkDb);
 }
 
 function belongsToSyncAccount(row: AccountOwned | undefined, accountId: string | undefined) {
-  return !row?.ownerAccountId || row.ownerAccountId === accountId;
+  return !row?.ownerAccountId || matchesAccountOwner(row.ownerAccountId, accountId);
 }
 
 async function accountQueue(queuedRows: SyncOperation[], accountId: string | undefined) {
@@ -204,7 +203,7 @@ async function accountQueue(queuedRows: SyncOperation[], accountId: string | und
 }
 
 export async function readAccountSyncOperations(config: SyncConfig): Promise<SyncOperation[]> {
-  const ops = await accountQueue(await readPendingSyncOps(), config.authToken ? config.accountId : undefined);
+  const ops = await accountQueue(await readPendingSyncOps(), authenticatedAccountId(config));
   const local = localOnlyDocumentIds(await inkDb.documents.toArray());
   return ops.filter((op) => !local.has(op.documentId) && op.collection !== 'workspaceSnapshots');
 }
@@ -275,7 +274,11 @@ async function seedEndpoint(scope: string, accountScope?: string, legacyScope?: 
     assertAccountBinding(accountScope);
     const state = await readState(scope);
     if (state && state.seeded !== false) return false;
-    if (legacyScope && legacyScope !== scope) {
+    const legacyOwner = legacyScope ? await readSyncAccountScope(legacyScope, inkDb) : undefined;
+    // A token-only scope has no durable account identity. Its cursor and entity
+    // versions can belong to another account that used the same server, so only
+    // migrate it when the old scope was explicitly bound to this account.
+    if (legacyScope && legacyScope !== scope && accountId && matchesAccountOwner(legacyOwner, accountId)) {
       const legacy = await readState(legacyScope);
       if (legacy) {
         const versions = (await inkDb.syncVersions.where('key').startsWith(`${legacyScope}:`).toArray())
@@ -629,7 +632,7 @@ export async function downloadDocumentBlob(config: SyncConfig, hash: string, onP
   const document = documentId ? await inkDb.documents.get(documentId) : undefined;
   const rootId = document?.parentWorkspaceId ?? document?.id;
   const root = rootId ? await inkDb.documents.get(rootId) : undefined;
-  const session = { authToken: config.authToken, accountId: config.accountId };
+  const session = { authToken: config.authToken, accountId: config.accountId, serverUrl: config.serverUrl };
   if (accountCacheBlocked() || [document, root].some((row) => row && !isAccountRecordVisible(row, session))) {
     throw new DOMException('工作区不可用', 'AbortError');
   }
@@ -677,7 +680,7 @@ export async function downloadDocumentBlob(config: SyncConfig, hash: string, onP
             controller.signal, report);
         } else {
           blob = await client.downloadBlob(hash, report, { signal: controller.signal, priority: backgroundCache ? 'low' : undefined });
-          if (await sha256(await blob.arrayBuffer()) !== hash) throw new Error('文件校验失败，请重新下载');
+          if (await sha256Bytes(await blob.arrayBuffer()) !== hash) throw new Error('文件校验失败，请重新下载');
         }
         controller.signal.throwIfAborted();
         const db = inkDb;
@@ -831,7 +834,7 @@ async function pushLocalChanges(config: SyncConfig, client: Client, scope: strin
   const signal = share?.signal ?? syncSignal;
   if (share && !hasForeignAccountCache() && !isWorkspaceSyncActive(inkDb)) await compactPendingSyncOps();
   const accountScope = config.accountId?.trim() ? scope : undefined;
-  const accountId = config.authToken?.trim() ? config.accountId?.trim() : undefined;
+  const accountId = authenticatedAccountId(config);
   const pendingTables = share ? [inkDb.documents, inkDb.folders, ...syncTables] : [...dataTables, ...syncTables];
   const pending = await inkDb.transaction('rw', pendingTables, async () => {
     signal?.throwIfAborted();
@@ -1246,6 +1249,7 @@ async function persistSelectionColors(selectionColors: string[]): Promise<void> 
 export async function applyRemoteOperations(
   scope: string, operations: SyncOperation[], beforeApply?: TrackRemoteChange,
   skip?: (operation: SyncOperation) => boolean,
+  options?: { restoreMissingMetadata?: boolean },
 ): Promise<boolean> {
   if (!operations.length) return false;
   assertAccountBinding(scope);
@@ -1264,6 +1268,20 @@ export async function applyRemoteOperations(
   const [pendingRows, current] = await Promise.all([
     readPendingSyncOps(), inkDb.syncVersions.bulkGet(versions.map(({ key }) => key)),
   ]);
+  const missingMetadataIndexes = new Set<number>();
+  if (options?.restoreMissingMetadata) {
+    const check = async (collection: typeof metadataCollections[number]) => {
+      const table: Table<RemoteRow, string> = inkDb[collection === 'toolPresets' ? 'toolSets' : collection];
+      const candidates = operations.flatMap((operation, index) =>
+        operation.collection === collection && operation.action === 'put' ? [[index, operation.entityId] as const] : []);
+      if (!candidates.length) return;
+      const rows = await table.bulkGet(candidates.map(([, entityId]) => entityId));
+      candidates.forEach(([index], position) => {
+        if (!rows[position]) missingMetadataIndexes.add(index);
+      });
+    };
+    await Promise.all(metadataCollections.map(check));
+  }
   const pending = groupOperations(pendingRows.filter((operation: SyncOperation & AccountOwned) =>
     belongsToSyncAccount(operation, accountId) && belongsToSyncAccount(operation.value as AccountOwned | undefined, accountId)));
   const batches = new Map<RemoteTable, { operation: SyncOperation; track: boolean }[]>();
@@ -1280,10 +1298,14 @@ export async function applyRemoteOperations(
       batches.set(collection, batch);
     }
   }
+  let appliedAny = false;
   for (const [index, operation] of operations.entries()) {
-    if (!isNewer(operation, current[index]) || skip?.(operation)) continue;
+    const newer = isNewer(operation, current[index]);
+    const restoreMissing = !newer && missingMetadataIndexes.has(index);
+    if ((!newer && !restoreMissing) || skip?.(operation)) continue;
     const matching = pending.get(entityKey(operation));
     const local = matching?.newest.documentId === operation.documentId ? matching : undefined;
+    if (restoreMissing && local) continue;
     if (local && !isNewer(operation, local.newest)) {
       if (operation.collection === 'documents' && operation.action === 'put' && local.newest.action === 'put') {
         const queued = local.newest.value as InkDocument;
@@ -1291,6 +1313,7 @@ export async function applyRemoteOperations(
         if (merged !== queued) {
           collect({ ...local.newest, value: merged }, false);
           versionsToPut.push(versions[index]);
+          appliedAny = true;
         }
       }
       continue;
@@ -1303,10 +1326,11 @@ export async function applyRemoteOperations(
       if (!colors) continue;
       selectionColors = colors;
     } else collect(operation, true);
-    versionsToPut.push(versions[index]);
+    appliedAny = true;
+    if (newer) versionsToPut.push(versions[index]);
     for (const id of local?.ids ?? []) clearedPendingIds.add(id);
   }
-  if (!versionsToPut.length) return false;
+  if (!appliedAny) return false;
 
   await Promise.all([...batches].map(async ([collection, batch]) => {
     const table: Table<RemoteRow, string> = inkDb[collection === 'toolPresets' ? 'toolSets' : collection];
@@ -1385,7 +1409,7 @@ export async function applyRemoteOperations(
   for (const operation of sessions) await applyOperation(operation);
   if (selectionColors) await persistSelectionColors(selectionColors);
   await Promise.all([
-    inkDb.syncVersions.bulkPut(versionsToPut),
+    versionsToPut.length ? inkDb.syncVersions.bulkPut(versionsToPut) : undefined,
     clearedPendingIds.size ? inkDb.syncOps.bulkDelete([...clearedPendingIds]) : undefined,
   ]);
   return true;
@@ -1419,13 +1443,14 @@ async function bootstrapRemoteMetadata(
   return inkDb.transaction('rw', [...dataTables, ...syncTables], async () => {
     assertAccountBinding(accountScope);
     const state = (await readState(scope))!;
-    const metadataChanged = await applyRemoteOperations(scope, operations);
+    const metadataChanged = await applyRemoteOperations(scope, operations, undefined, undefined, { restoreMissingMetadata: true });
     // An account may contain a default board with remote ink absent from this device.
     const starterRemoved = response.documents.length > 0 && response.documents.every(({ id }) => id !== 'default')
       && await removeUntouchedStarter();
     const sessionChanged = await persistRemoteSessionState(response.sessionState);
     state.cursor = resetHydration ? response.cursor : Math.max(state.cursor, response.cursor);
     state.metadataBootstrapped = true;
+    state.metadataReconcileVersion = METADATA_RECONCILE_VERSION;
     if (resetHydration) {
       state.cachedWorkspaces = { ...state.cachedWorkspaces, ...state.localWorkspaces, ...state.remoteHydratedWorkspaces };
       state.remoteHydratedWorkspaces = {};
@@ -1671,7 +1696,7 @@ export async function ensureWorkspaceSynced(
   const generation = accountSessionGeneration();
   if (await isLocalOnlyDocument(workspaceId)) return false;
   const scope = await scopeFor(config);
-  if ((await blockedAccountIds(inkDb, [workspaceId], config.authToken ? config.accountId : undefined)).size) return false;
+  if ((await blockedAccountIds(inkDb, [workspaceId], authenticatedAccountId(config))).size) return false;
   const key = `${scope}:${workspaceId}`;
   const signal = options?.signal;
   const previous = workspacePulls.get(key);
@@ -2033,7 +2058,7 @@ export async function syncWorkspace(
     signal?.throwIfAborted();
     await ensurePreCloudMergeSafetySnapshot(config);
     await beginAccountScope(config, scope, generation);
-    const accountId = token ? config.accountId?.trim() : undefined;
+    const accountId = authenticatedAccountId(config);
     await claimCloudRecords(accountId);
     await recordLocalSyncStart();
     onProgress?.({ stage: 'flush' });
@@ -2057,9 +2082,11 @@ export async function syncWorkspace(
       } catch (error) {
         if (!isMissingSyncEndpoint(error)) throw error;
       }
-      if (!state.metadataBootstrapped || (window && (window.headCursor - state.cursor > LAGGING_BOOTSTRAP_CURSOR_GAP
-        || state.cursor < window.oldestRetainedCursor || state.cursor > window.headCursor))) {
-        bootstrapped = await bootstrapRemoteMetadata(client, scope, accountScope, signal, true);
+      const needsCursorReset = Boolean(window && (window.headCursor - state.cursor > LAGGING_BOOTSTRAP_CURSOR_GAP
+        || state.cursor < window.oldestRetainedCursor || state.cursor > window.headCursor));
+      const needsMetadataHeal = (state.metadataReconcileVersion ?? 0) < METADATA_RECONCILE_VERSION;
+      if (!state.metadataBootstrapped || needsCursorReset || needsMetadataHeal) {
+        bootstrapped = await bootstrapRemoteMetadata(client, scope, accountScope, signal, !state.metadataBootstrapped || needsCursorReset);
       }
     }
     const result = bootstrapped ?? await pullRemoteChanges(client, scope, preview, accountScope, true, signal, onProgress);
