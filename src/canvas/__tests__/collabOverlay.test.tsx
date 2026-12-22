@@ -251,9 +251,9 @@ describe('multiplayer overlays', () => {
     vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
     useInkStore.setState({ ...useInkStore.getInitialState(), documents: [doc], activeTabId: doc.id, activeTool: 'gel' });
     act(() => root.render(<CanvasInteractionProvider onOpenPdf={() => undefined}>
-      <SpatialLinkContext.Provider value={{ workspaceId, resources: [], allDocs: [doc], jumpToLink: vi.fn(), linkRegion: vi.fn() }}>
+      <SpatialLinkContext value={{ workspaceId, resources: [], allDocs: [doc], jumpToLink: vi.fn(), linkRegion: vi.fn() }}>
         <InkCanvas targetId={board} zoom={1} onOriginChange={onOriginChange} collabFocused paneId="left" />
-      </SpatialLinkContext.Provider>
+      </SpatialLinkContext>
     </CanvasInteractionProvider>));
     const canvas = mount.querySelector<HTMLElement>('.ink-canvas')!;
     const pointer = { bubbles: true, cancelable: true, pointerType: 'pen', pointerId: 1,
@@ -291,9 +291,9 @@ describe('multiplayer overlays', () => {
     useInkStore.setState({ ...useInkStore.getInitialState(), documents: [doc], activeTabId: doc.id, activeTool: 'note' });
     try {
       act(() => root.render(<CanvasInteractionProvider onOpenPdf={() => undefined}>
-        <SpatialLinkContext.Provider value={{ workspaceId, resources: [], allDocs: [doc], jumpToLink: vi.fn(), linkRegion: vi.fn() }}>
+        <SpatialLinkContext value={{ workspaceId, resources: [], allDocs: [doc], jumpToLink: vi.fn(), linkRegion: vi.fn() }}>
           <InkCanvas targetId={board} readOnly zoom={1} onCameraChange={onCameraChange} collabFocused paneId="left" />
-        </SpatialLinkContext.Provider>
+        </SpatialLinkContext>
       </CanvasInteractionProvider>));
       const canvas = mount.querySelector<HTMLElement>('.ink-canvas')!;
       expect(canvas.classList.contains('ink-pan')).toBe(true);

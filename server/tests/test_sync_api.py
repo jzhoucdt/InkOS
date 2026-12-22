@@ -711,6 +711,19 @@ def test_me_and_logout_revoke_only_the_current_session():
         assert client.get("/api/auth/me", headers=two).json() == profile
 
 
+@pytest.mark.parametrize("account", [
+    "dailyos:member",
+    "12345678-1234-4321-8765-123456789abc",
+    "12345678123443218765123456789abc",
+])
+def test_auth_me_hides_internal_account_ids(database, account):
+    app = create_app(database, require_auth=True, resolve_bearer={"session": account}.get)
+    with TestClient(app) as client:
+        response = client.get("/api/auth/me", headers={"Authorization": "Bearer session"})
+        assert response.status_code == 200
+        assert response.json() == {"accountId": account, "username": None}
+
+
 def test_resolve_bearer_supports_long_tokens_and_isolated_accounts():
     first_token = "a" * 4096
     second_token = "b" * 256

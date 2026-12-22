@@ -10,6 +10,7 @@ import { useInkStore } from '../../store/useInkStore';
 import type { CanvasImage, InkSelection, InkTool, MarkdownNote, PdfClipCard, Stroke } from '../../types/ink';
 import { CanvasInteractionProvider, useCanvasInteraction } from '../canvasInteraction';
 import { InkCanvas } from '../InkCanvas';
+import { InkTileCache } from '../tileCache';
 
 const targetId = 'board:layer-selection';
 const board = {
@@ -95,6 +96,25 @@ describe('locked layers in the mounted ink canvas', () => {
     Object.assign(canvas, { setPointerCapture: noop, hasPointerCapture: () => true, releasePointerCapture: noop });
     return canvas;
   }
+
+  it('keeps tile caches for equivalent layer sets and rebuilds when the last object-layer stroke disappears', async () => {
+    const { stroke, note, image, clip } = fixtures(false);
+    const objectInk = { ...stroke, layerId: 'tool:images' };
+    useInkStore.setState({ strokesByTarget: { [targetId]: [objectInk] } });
+    await render('gel');
+    const clear = vi.spyOn(InkTileCache.prototype, 'clear');
+    const locked = fixtures(true);
+    await act(() => useInkStore.setState({
+      notesByTarget: { [targetId]: [{ ...note, content: 'edited' }, locked.note, { ...note, id: 'duplicate-layer' }] },
+      imagesByTarget: { [targetId]: [{ ...image, x: 45 }, locked.image] },
+      clipsByTarget: { [targetId]: [{ ...clip, y: 90 }, locked.clip] },
+      strokesByTarget: { [targetId]: [objectInk, { ...objectInk, id: 'second' }] },
+    }));
+    await act(() => useInkStore.setState({ strokesByTarget: { [targetId]: [objectInk] } }));
+    expect(clear).not.toHaveBeenCalled();
+    await act(() => useInkStore.setState({ strokesByTarget: { [targetId]: [] } }));
+    expect(clear).toHaveBeenCalled();
+  });
 
   it.each(['select-lasso', 'select-rect'] as const)('%s includes only editable strokes, notes, images, and clips', async (tool) => {
     const canvas = await render(tool);

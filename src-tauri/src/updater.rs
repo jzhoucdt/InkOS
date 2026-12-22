@@ -205,7 +205,7 @@ fn trusted_release_url(raw: &str) -> Result<Url, String> {
         _ => false,
     };
     if !trusted {
-        return Err("更新源必须来自 InkOS 官方发布源".to_owned());
+        return Err("更新源必须来自 素幅 · Folven Canvas 官方发布源".to_owned());
     }
     if let Ok(address) = host.parse::<std::net::IpAddr>() {
         if address.is_loopback() || address.is_unspecified() || address.is_multicast() {
@@ -439,14 +439,6 @@ pub(crate) async fn apply_downloaded_update(
     version: Option<String>,
     state: tauri::State<'_, StagedUpdateState>,
 ) -> Result<&'static str, String> {
-    if let Some(staged) = state.take_matching(version.as_deref()) {
-        trusted_release_url(&staged.url)?;
-        staged
-            .update
-            .install(&staged.bytes)
-            .map_err(|error| format!("Could not install signed update: {error}"))?;
-        app.restart();
-    }
     install_update(app, endpoint, version, state).await
 }
 #[cfg(desktop)]
