@@ -1,1 +1,7 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="folven-canvas monochrome glyph"><defs><mask id="fv-canvas-glyph-cut" maskUnits="userSpaceOnUse" x="0" y="0" width="128" height="128"><rect width="128" height="128" fill="white"/><path d="M 64,20 L 64,62" stroke="black" stroke-width="5.5"/><polygon points="64,57 71,65 64,73 57,65" fill="black"/></mask></defs><g mask="url(#fv-canvas-glyph-cut)"><polygon points="64,23 34,67 45,93 64,93" fill="currentColor"/><polygon points="64,23 94,67 83,93 64,93" fill="currentColor" opacity="0.56"/><polygon points="45,97 64,97 64,105 48,105" fill="currentColor"/><polygon points="64,97 83,97 80,105 64,105" fill="currentColor" opacity="0.56"/></g></svg>
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 256 256">
+  <g>
+    <path d="M58 56 H124 Q126 56 126 58 V75 Q126 77 124 77 H77 V124 Q77 126 75 126 H58 Q56 126 56 124 V58 Q56 56 58 56 Z" fill="#141518" />
+    <path d="M198 200 H132 Q130 200 130 198 V181 Q130 179 132 179 H179 V132 Q179 130 181 130 H198 Q200 130 200 132 V198 Q200 200 198 200 Z" fill="#141518" />
+    <line x1="106" y1="150" x2="150" y2="106" stroke="#8F5C36" stroke-width="22" stroke-linecap="square" />
+  </g>
+</svg>

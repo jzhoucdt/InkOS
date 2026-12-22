@@ -233,8 +233,16 @@ describe('safe offline return', () => {
 });
 
 describe('offline checkpoint and account unlock integration', () => {
-  beforeEach(async () => { await inkDb.open(); });
-  afterEach(async () => { await inkDb.delete(); });
+  const request = vi.fn<typeof fetch>();
+  beforeEach(async () => {
+    request.mockReset().mockImplementation(async () => new Response(null, { status: 204 }));
+    vi.stubGlobal('fetch', request);
+    await inkDb.open();
+  });
+  afterEach(async () => {
+    vi.unstubAllGlobals();
+    await inkDb.delete();
+  });
 
   it('creates a fresh SHA-256 verified checkpoint for every offline return', async () => {
     await inkDb.documents.put(newDocument('board', 'First title', 'workspace'));
@@ -271,7 +279,7 @@ describe('offline checkpoint and account unlock integration', () => {
     expect((await inkDb.folders.get('owned-folder'))?.ownerAccountId).toBeUndefined();
   });
 
-  it('runs the existing verified blob downloader and local detach without any server mutation', async () => {
+  it('downloads a verified blob and detaches without server mutations beyond cookie logout', async () => {
     const blob = new Blob(['PDF source']);
     const hash = await sha256Bytes(await blob.arrayBuffer());
     const anonymousConfig = { serverUrl: 'https://sync.example.test' };
@@ -279,23 +287,21 @@ describe('offline checkpoint and account unlock integration', () => {
     await inkDb.documents.put(doc);
     useInkStore.setState((state) => ({ workspaceSettings: { ...state.workspaceSettings, ...anonymousConfig,
       authToken: '', accountId: undefined, syncEnabled: true, syncMode: 'self-hosted' }, documents: [doc] }));
-    const request = vi.fn(async (url: string) => url.includes('/url?')
-      ? new Response('{}', { status: 404 }) : new Response(blob));
-    vi.stubGlobal('fetch', request);
-    try {
-      await executeSafeOfflineDetach({ config: anonymousConfig, mode: 'download-all', deps: {
-        flush: async () => undefined, stopSync: async () => undefined, workspaceState: async () => 'ready',
-      } });
-      expect((await inkDb.blobs.get(hash))?.blob.size).toBe(blob.size);
-      expect(useInkStore.getState().documents[0]).toMatchObject({ id: 'downloaded', syncState: 'local-only' });
-      expect(useInkStore.getState().libraryReady).toBe(true);
-      expect(await listLocalSafetySnapshots()).toHaveLength(1);
-      expect(request).toHaveBeenCalled();
-      for (const call of request.mock.calls as unknown as Parameters<typeof fetch>[]) {
-        expect(['GET', 'HEAD']).toContain(call[1]?.method ?? 'GET');
-        expect(String(call[0])).not.toMatch(/purge|evict|tombstone|delete/);
-      }
-    } finally { vi.unstubAllGlobals(); }
+    const logoutUrl = `${anonymousConfig.serverUrl}/api/id/logout`;
+    request.mockImplementation(async (url) => {
+      if (url === logoutUrl) return new Response(null, { status: 204 });
+      return String(url).includes('/url?') ? new Response('{}', { status: 404 }) : new Response(blob);
+    });
+    await executeSafeOfflineDetach({ config: anonymousConfig, mode: 'download-all', deps: {
+      flush: async () => undefined, stopSync: async () => undefined, workspaceState: async () => 'ready',
+    } });
+    expect((await inkDb.blobs.get(hash))?.blob.size).toBe(blob.size);
+    expect(useInkStore.getState().documents[0]).toMatchObject({ id: 'downloaded', syncState: 'local-only' });
+    expect(useInkStore.getState().libraryReady).toBe(true);
+    expect(await listLocalSafetySnapshots()).toHaveLength(1);
+    const mutations = request.mock.calls.filter(([, init]) => !['GET', 'HEAD'].includes(init?.method ?? 'GET'));
+    expect(mutations).toEqual([[logoutUrl, expect.objectContaining({ method: 'POST', credentials: 'include' })]]);
+    for (const [url] of request.mock.calls) expect(String(url)).not.toMatch(/purge|evict|tombstone|delete/);
   });
 
   it('broadcasts a device wipe and clears authenticated and local-only data through the real guard', async () => {
@@ -304,17 +310,18 @@ describe('offline checkpoint and account unlock integration', () => {
     await inkDb.documents.bulkPut([owned, local]);
     useInkStore.setState((state) => ({ workspaceSettings: { ...state.workspaceSettings, ...config,
       syncEnabled: true, syncMode: 'cloud' }, documents: [owned, local] }));
-    const request = vi.fn();
-    vi.stubGlobal('fetch', request);
-    try {
-      await executeSafeOfflineDetach({ config, mode: 'keep-local-only', wipeLocalDevice: true, deps: {
-        flush: async () => undefined, stopSync: async () => undefined, workspaceState: async () => 'ready',
-      } });
-      expect(await inkDb.documents.count()).toBe(0);
-      expect(useInkStore.getState().documents).toEqual([]);
-      expect(useInkStore.getState().libraryReady).toBe(true);
-      expect(useInkStore.getState().workspaceSettings).toMatchObject({ syncMode: 'local', authToken: '', syncEnabled: false });
-      expect(request).not.toHaveBeenCalled();
-    } finally { vi.unstubAllGlobals(); }
+    await executeSafeOfflineDetach({ config, mode: 'keep-local-only', wipeLocalDevice: true, deps: {
+      flush: async () => undefined, stopSync: async () => undefined, workspaceState: async () => 'ready',
+    } });
+    expect(await inkDb.documents.count()).toBe(0);
+    expect(useInkStore.getState().documents).toEqual([]);
+    expect(useInkStore.getState().libraryReady).toBe(true);
+    expect(useInkStore.getState().workspaceSettings).toMatchObject({ syncMode: 'local', authToken: '', syncEnabled: false });
+    const logout = expect.objectContaining({ method: 'POST', credentials: 'include',
+      headers: { Authorization: `Bearer ${config.authToken}` } });
+    expect(request.mock.calls).toEqual([
+      [`${config.serverUrl}/api/auth/logout`, logout],
+      [`${config.serverUrl}/api/id/logout`, logout],
+    ]);
   });
 });
