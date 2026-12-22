@@ -1,6 +1,6 @@
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { Copy, Minus, Square, X } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type MouseEvent, type PointerEvent } from 'react';
 import { isTauriDesktopRuntime } from '../runtime/windowManager';
 import './windowControls.css';
 
@@ -8,10 +8,27 @@ function reportWindowError(error: unknown) {
   console.warn('Window controls:', error);
 }
 
+const noDragSelector = 'button, a, input, select, textarea, [role="button"], [data-no-drag], .folven-window-controls';
+
+function isDragTarget(target: EventTarget | null): boolean {
+  return !(target instanceof Element) || !target.closest(noDragSelector);
+}
+
 export function WindowDragRegion() {
-  return isTauriDesktopRuntime()
-    ? <div className="folven-window-drag-region" data-tauri-drag-region aria-hidden="true" />
-    : null;
+  if (!isTauriDesktopRuntime()) return null;
+  const onPointerDown = (event: PointerEvent<HTMLDivElement>) => {
+    // Tauri's data-tauri-drag-region already handles mouse mousedown. On Windows
+    // WebView2, Windows Ink pen/touch emits pointerdown before (or without) mousedown.
+    if (!event.isPrimary || event.button !== 0 || event.pointerType === 'mouse' || !isDragTarget(event.target)) return;
+    event.preventDefault();
+    void getCurrentWindow().startDragging().catch(reportWindowError);
+  };
+  const onDoubleClick = (event: MouseEvent<HTMLDivElement>) => {
+    if (!isDragTarget(event.target)) return;
+    void getCurrentWindow().toggleMaximize().catch(reportWindowError);
+  };
+  return <div className="folven-window-drag-region" data-tauri-drag-region aria-hidden="true"
+    onPointerDown={onPointerDown} onDoubleClick={onDoubleClick} />;
 }
 
 export function WindowControls({ className = '' }: { className?: string }) {

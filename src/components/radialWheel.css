@@ -85,9 +85,17 @@
 .rpw-root button:not(:disabled):hover { color: var(--orb-accent); }
 .rpw-root .orb-ribbon {
   background: var(--workspace-glass-bg);
+  pointer-events: auto;
+}
+.orb-ribbon-backdrop { clip-path: var(--orb-ribbons-clip); }
+.orb-plane:has(> .orb-transition-plane > .orb-island[data-moving]) > .orb-ribbon-backdrop {
+  clip-path: var(--orb-base-clip);
+}
+.orb-ribbon-backdrop,
+.orb-transition-plane:has(> .orb-island[data-moving]) > [data-open="true"] .orb-ribbon,
+.orb-expanded[data-open="true"] .is-disabled .orb-ribbon {
   -webkit-backdrop-filter: blur(var(--orb-blur)) saturate(var(--orb-sat));
   backdrop-filter: blur(var(--orb-blur)) saturate(var(--orb-sat));
-  pointer-events: auto;
 }
 .rpw-root .orb-glass,
 .rpw-root .orb-primary,
@@ -176,7 +184,11 @@
 .orb-island { transform: scale(.92); }
 .orb-expanded { transform: scale(.94); }
 :is(.orb-island, .orb-expanded)[data-open="true"] { opacity: 1; transform: scale(1); }
-.rpw-root :is(.orb-island, .orb-expanded)[data-open="false"] * { pointer-events: none; }
+.rpw-root :is(.orb-island, .orb-expanded)[data-open="false"] * {
+  pointer-events: none;
+  -webkit-backdrop-filter: initial;
+  backdrop-filter: initial;
+}
 .rpw-root .orb-expanded :is(.orb-lens, .orb-monochrome, .orb-eyedropper) {
   --orb-lens-scale: 1;
   opacity: 0;
