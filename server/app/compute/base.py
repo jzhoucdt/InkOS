@@ -1,18 +1,18 @@
 """Request, result and provider contracts shared by the compute backends."""
 
-from enum import Enum
+from enum import StrEnum
 from typing import Annotated, Any, Literal, Protocol
 
 from pydantic import AnyHttpUrl, BaseModel, ConfigDict, Field, TypeAdapter, field_validator, model_validator
 from pydantic.alias_generators import to_camel
 
 
-class ComputeTaskType(str, Enum):
+class ComputeTaskType(StrEnum):
     OCR = "ocr"
     ASR = "asr"
 
 
-class ComputeJobStatus(str, Enum):
+class ComputeJobStatus(StrEnum):
     QUEUED = "queued"
     RUNNING = "running"
     SUCCEEDED = "succeeded"
@@ -83,7 +83,7 @@ class ComputeJob(JobReceipt):
     finished_at: int | None = None
 
 
-class ProviderHealth(str, Enum):
+class ProviderHealth(StrEnum):
     AVAILABLE = "available"
     BUSY = "busy"
     UNAVAILABLE = "unavailable"

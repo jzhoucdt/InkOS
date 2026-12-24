@@ -166,6 +166,28 @@ afterEach(async () => {
 });
 
 describe('orbital wheel geometry', () => {
+  it('shares one clipped backdrop across the active ribbons and excludes the closed plane', () => {
+    mount();
+    const backdrop = element('.orb-plane > .orb-ribbon-backdrop');
+    const clip = () => backdrop.style.getPropertyValue('--orb-ribbons-clip');
+    const tools = orbitalRibbon(orbit.tools, 58, 5, 85);
+    const quick = orbitalRibbon(orbit.quick, 64, 12, 78);
+    expect(clip()).toBe(`path("${tools} ${quick}")`);
+    fireEvent.click(primary());
+    expect(all('.orb-ribbon-backdrop')).toEqual([backdrop]);
+    const paddedTools = orbitalRibbon(orbit.tools, 58, 5, 85, false, 6);
+    expect(clip()).toBe(`path("${paddedTools} ${orbitalRibbon(orbit.prism, 10.5, 5, 85, false, 6)}")`);
+    const island = element('.orb-island');
+    const transition = (type: string) => fireEvent(island, Object.assign(new Event(type, { bubbles: true }), { propertyName: 'transform' }));
+    transition('transitionrun');
+    expect(island.hasAttribute('data-moving')).toBe(true);
+    expect(backdrop.style.getPropertyValue('--orb-base-clip')).toBe(`path("${paddedTools}")`);
+    transition('transitioncancel');
+    expect(island.hasAttribute('data-moving')).toBe(false);
+    expect(wheelStyles).toMatch(/\[data-open="false"\] \*\s*\{[^}]*backdrop-filter:\s*initial/);
+    expect(wheelStyles).not.toMatch(/\.rpw-root \.orb-ribbon\s*\{[^}]*backdrop-filter/);
+  });
+
   it('retains optical surfaces during writing and lets ink through every gap', () => {
     for (const styles of [wheelStyles, popoverStyles]) {
       expect(styles).not.toMatch(/backdrop-filter\s*:\s*none|\.lg-refract-backdrop[^{}]*\{[^}]*(?:display:\s*none|visibility:\s*hidden|opacity:\s*0\b)/i);
@@ -782,6 +804,10 @@ describe('orbital detail subarc', () => {
 
     const ribbons = all(`${detail} .orb-ribbon-bounds`);
     const arcs = paramAngles.length ? [[63.5, 80.5], [Math.min(...paramAngles) - .5, Math.max(...paramAngles) + .5]] : [[63.5, 80.5]];
+    const backdrop = element(`${detail} > .orb-ribbon-backdrop`);
+    const paths = [orbitalRibbon(308, 54, 5, 85, mirrored, 47),
+      ...arcs.map(([start, end]) => orbitalRibbon(368, 46, start, end, mirrored, 47))];
+    expect(backdrop.style.getPropertyValue('--orb-ribbons-clip')).toBe(`path("${paths.join(' ')}")`);
     expect(ribbons).toHaveLength(arcs.length);
     ribbons.forEach((bounds, index) => {
       const [start, end] = arcs[index];

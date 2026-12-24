@@ -2,6 +2,7 @@
 
 from base64 import b64decode, b64encode
 from binascii import Error as Base64Error
+from collections.abc import Callable, Iterable, Sequence
 from contextlib import contextmanager
 from functools import lru_cache
 from io import BytesIO
@@ -9,7 +10,7 @@ from math import atan2, ceil, cos, floor, hypot, isfinite, log2, pi, sin, sqrt, 
 from pathlib import Path
 from re import fullmatch, sub
 from threading import RLock
-from typing import Any, Callable, Iterable, Sequence
+from typing import Any
 from xml.etree.ElementTree import Element, SubElement, tostring
 
 from PIL import Image, ImageChops, ImageColor, ImageDraw, ImageFilter, ImageFont, ImageOps

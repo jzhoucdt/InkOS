@@ -2,6 +2,7 @@ import Dexie, { type Table } from 'dexie';
 import { inkDb, personalInkDb, type AccountOwned, type CachedDocument, type CachedFolder, type InkOSDB } from '../db/inkDb';
 import { accountCacheBlocked, accountSessionGeneration, hasForeignAccountCache, isAccountRecordVisible, readSyncAccountScope,
   registerSyncAccountScope } from '../db/accountSessionGuard';
+import { authenticatedAccountId, matchesAccountOwner } from './accountOwnerScope';
 import { withIdbQuotaRetry } from '../db/idbQuotaGuard';
 import { readWorkspaceDocuments, workspaceContainsTarget, workspaceContentScope } from '../db/workspaceContent';
 import { flushLibrary } from '../store/library';
@@ -18,7 +19,7 @@ import { stripLegacyTranscriptionStrokeIds } from '../engine/transcriptionFinger
 import { multiWindowSync } from './multiWindowSync';
 import { assemblePdf, cachedPdfLength } from './pdfChunkCache';
 import { cancelBlobUploadsForDocuments, uploadBlobSmart } from './smartBlobUpload';
-import { ensurePreCloudMergeSafetySnapshot } from './localSafetySnapshot';
+import { verifyPreCloudMergeSafetySnapshot } from './localSafetySnapshot';
 import {
   isRemoteSessionState, isSessionStateOperation, persistRemoteSessionState, processRemoteSessionHandoff, REMOTE_SESSION_KV_KEY,
 } from './sessionHandoff';
@@ -33,6 +34,7 @@ import {
 } from './syncClient';
 import { compactPendingSyncOps, putCoalescedSyncOps, readLatestPendingSyncOps } from './pendingSyncOps';
 import { registerLocalDevice, updateDeviceRecord } from './deviceSyncState';
+import { sha256Bytes, sha256Text } from '../utils/sha256';
 import { stripSyncOperationLegacyPayload } from './legacySyncPayload';
 import { WorkspacePullPreview } from './workspaceSyncUiState';
 import { blockedSyncDocumentIds, cleanDocumentForSync, cloudDocumentSources, hasLocalCoverSources, isBlobUploadBlocked,
@@ -64,7 +66,9 @@ const dataTables = [inkDb.documents, inkDb.folders, ...inkCollections.map((name)
 const syncTables = [inkDb.syncOps, inkDb.syncVersions, inkDb.kv];
 const seedBatchSize = 200;
 const PUSH_BATCH_BYTE_BUDGET = 1.5 * 1024 * 1024;
+const utf8Encoder = new TextEncoder();
 export const LAGGING_BOOTSTRAP_CURSOR_GAP = 2000;
+export const METADATA_RECONCILE_VERSION = 1;
 const blobKeyPattern = /^[a-f0-9]{64}$/;
 const activeScopes = new Map<string, { generation: number; accountId?: string }>();
 
@@ -79,6 +83,7 @@ interface SyncState {
   seeded?: false;
   metadataBootstrapped?: boolean;
   metadataBootstrapGeneration?: number;
+  metadataReconcileVersion?: number;
   remoteHydratedWorkspaces?: Record<string, number>;
   /** An earlier complete copy stays usable offline during a cursor reset. */
   cachedWorkspaces?: Record<string, number>;
@@ -150,14 +155,9 @@ function sourceHash(value: unknown): string | undefined {
   return typeof hash === 'string' && blobKeyPattern.test(hash) ? hash : undefined;
 }
 
-async function sha256(bytes: ArrayBuffer): Promise<string> {
-  const hash = await crypto.subtle.digest('SHA-256', bytes);
-  return Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, '0')).join('');
-}
-
 function scopeFor(config: SyncConfig): Promise<string> {
   const input = JSON.stringify([normalizeSyncUrl(config.serverUrl), config.accountId?.trim() || config.authToken?.trim() || '']);
-  return sha256(new TextEncoder().encode(input).buffer);
+  return sha256Text(input);
 }
 
 function assertAccountBinding(scope?: string, db = inkDb): void {
@@ -178,13 +178,13 @@ export async function assertWorkspaceSyncAccount(config: SyncConfig): Promise<vo
 async function beginAccountScope(config: SyncConfig, scope: string, generation: number) {
   if (generation !== accountSessionGeneration()) throw new DOMException('账号会话已切换', 'AbortError');
   assertAccountBinding();
-  const accountId = config.authToken?.trim() ? config.accountId?.trim() : undefined;
+  const accountId = authenticatedAccountId(config);
   activeScopes.set(scope, { generation, accountId });
   await registerSyncAccountScope(scope, accountId, inkDb);
 }
 
 function belongsToSyncAccount(row: AccountOwned | undefined, accountId: string | undefined) {
-  return !row?.ownerAccountId || row.ownerAccountId === accountId;
+  return !row?.ownerAccountId || matchesAccountOwner(row.ownerAccountId, accountId);
 }
 
 async function accountQueue(queuedRows: SyncOperation[], accountId: string | undefined) {
@@ -204,7 +204,7 @@ async function accountQueue(queuedRows: SyncOperation[], accountId: string | und
 }
 
 export async function readAccountSyncOperations(config: SyncConfig): Promise<SyncOperation[]> {
-  const ops = await accountQueue(await readPendingSyncOps(), config.authToken ? config.accountId : undefined);
+  const ops = await accountQueue(await readPendingSyncOps(), authenticatedAccountId(config));
   const local = localOnlyDocumentIds(await inkDb.documents.toArray());
   return ops.filter((op) => !local.has(op.documentId) && op.collection !== 'workspaceSnapshots');
 }
@@ -226,16 +226,25 @@ async function blockedAccountIds(db: InkOSDB, ids: string[], accountId: string |
 
 async function claimCloudRecords(accountId: string | undefined) {
   if (!accountId) return;
-  await inkDb.transaction('rw', [inkDb.documents, inkDb.folders], async () => {
+
+  async function eligibleDocuments() {
     const docs = await inkDb.documents.toArray();
+    if (docs.every((doc) => doc.ownerAccountId)) return [];
     const blocked = localOnlyDocumentIds(docs);
     const locked = new Set(docs.filter((doc) => !belongsToSyncAccount(doc, accountId)).map(({ id }) => id));
-    const eligible = docs.filter((doc) => !doc.ownerAccountId && !blocked.has(doc.id) &&
+    return docs.filter((doc) => !doc.ownerAccountId && !blocked.has(doc.id) &&
       !locked.has(doc.parentWorkspaceId ?? '') && !isStarterBoard(doc));
+  }
+
+  if (!(await eligibleDocuments()).length) return;
+  await inkDb.transaction('rw', [inkDb.documents, inkDb.folders], async () => {
+    const eligible = await eligibleDocuments();
+    if (!eligible.length) return;
     await inkDb.documents.bulkPut(eligible.map((doc) => ({ ...doc, ownerAccountId: accountId })));
     const ownedFolderIds = new Set(eligible.flatMap(({ folderId }) => folderId ? [folderId] : []));
+    if (!ownedFolderIds.size) return;
     const folders = await inkDb.folders.filter((folder) => !folder.ownerAccountId && ownedFolderIds.has(folder.id)).toArray();
-    await inkDb.folders.bulkPut(folders.map((folder) => ({ ...folder, ownerAccountId: accountId })));
+    if (folders.length) await inkDb.folders.bulkPut(folders.map((folder) => ({ ...folder, ownerAccountId: accountId })));
   });
 }
 
@@ -275,7 +284,11 @@ async function seedEndpoint(scope: string, accountScope?: string, legacyScope?: 
     assertAccountBinding(accountScope);
     const state = await readState(scope);
     if (state && state.seeded !== false) return false;
-    if (legacyScope && legacyScope !== scope) {
+    const legacyOwner = legacyScope ? await readSyncAccountScope(legacyScope, inkDb) : undefined;
+    // A token-only scope has no durable account identity. Its cursor and entity
+    // versions can belong to another account that used the same server, so only
+    // migrate it when the old scope was explicitly bound to this account.
+    if (legacyScope && legacyScope !== scope && accountId && matchesAccountOwner(legacyOwner, accountId)) {
       const legacy = await readState(legacyScope);
       if (legacy) {
         const versions = (await inkDb.syncVersions.where('key').startsWith(`${legacyScope}:`).toArray())
@@ -629,7 +642,7 @@ export async function downloadDocumentBlob(config: SyncConfig, hash: string, onP
   const document = documentId ? await inkDb.documents.get(documentId) : undefined;
   const rootId = document?.parentWorkspaceId ?? document?.id;
   const root = rootId ? await inkDb.documents.get(rootId) : undefined;
-  const session = { authToken: config.authToken, accountId: config.accountId };
+  const session = { authToken: config.authToken, accountId: config.accountId, serverUrl: config.serverUrl };
   if (accountCacheBlocked() || [document, root].some((row) => row && !isAccountRecordVisible(row, session))) {
     throw new DOMException('工作区不可用', 'AbortError');
   }
@@ -677,7 +690,7 @@ export async function downloadDocumentBlob(config: SyncConfig, hash: string, onP
             controller.signal, report);
         } else {
           blob = await client.downloadBlob(hash, report, { signal: controller.signal, priority: backgroundCache ? 'low' : undefined });
-          if (await sha256(await blob.arrayBuffer()) !== hash) throw new Error('文件校验失败，请重新下载');
+          if (await sha256Bytes(await blob.arrayBuffer()) !== hash) throw new Error('文件校验失败，请重新下载');
         }
         controller.signal.throwIfAborted();
         const db = inkDb;
@@ -831,7 +844,7 @@ async function pushLocalChanges(config: SyncConfig, client: Client, scope: strin
   const signal = share?.signal ?? syncSignal;
   if (share && !hasForeignAccountCache() && !isWorkspaceSyncActive(inkDb)) await compactPendingSyncOps();
   const accountScope = config.accountId?.trim() ? scope : undefined;
-  const accountId = config.authToken?.trim() ? config.accountId?.trim() : undefined;
+  const accountId = authenticatedAccountId(config);
   const pendingTables = share ? [inkDb.documents, inkDb.folders, ...syncTables] : [...dataTables, ...syncTables];
   const pending = await inkDb.transaction('rw', pendingTables, async () => {
     signal?.throwIfAborted();
@@ -839,9 +852,20 @@ async function pushLocalChanges(config: SyncConfig, client: Client, scope: strin
     const queued = await accountQueue(await readLatestPendingSyncOps(), accountId);
     const legacySnapshots = queued.filter(({ collection }) => collection === 'workspaceSnapshots');
     if (legacySnapshots.length) await inkDb.syncOps.bulkDelete(legacySnapshots.map(({ opId }) => opId));
+    const groupLookupIds = [...new Set(queued.filter(needsQueuedWorkspaceGroups).map(({ entityId }) => entityId))];
+    const storedForGroups = groupLookupIds.length
+      ? new Map((await inkDb.documents.bulkGet(groupLookupIds)).flatMap((doc) => doc ? [[doc.id, doc]] : []))
+      : undefined;
     const operations: SyncOperation[] = [];
     for (const operation of queued) {
-      if (operation.collection !== 'workspaceSnapshots') operations.push(await retainQueuedWorkspaceGroups(operation, inkDb));
+      if (operation.collection === 'workspaceSnapshots') continue;
+      if (storedForGroups && needsQueuedWorkspaceGroups(operation)) {
+        const document = operation.value as InkDocument;
+        const merged = retainMissingWorkspaceGroups(document, storedForGroups.get(operation.entityId));
+        operations.push(merged === document ? operation : { ...operation, value: merged });
+      } else {
+        operations.push(operation);
+      }
     }
     if (share && !operations.some((op) => op.collection === 'documents' && op.entityId === share.workspaceId && !isStarterDocumentPut(op)) &&
         !(await inkDb.syncVersions.get(`${scope}:documents:${share.workspaceId}`))) {
@@ -880,31 +904,30 @@ async function pushLocalChanges(config: SyncConfig, client: Client, scope: strin
   const sessionGroup = groups.find(({ newest }) => isSessionStateOperation(newest) && isRemoteSessionState(newest.value));
   const session = sessionGroup?.newest.value;
   const operationGroups = groups.filter((group) => group !== sessionGroup && !group.newest.lastConflict);
-  let batchCount = 0;
-  let countedGroups = 0;
-  let countedBytes = 0;
-  for (const group of operationGroups) {
-    const size = new TextEncoder().encode(JSON.stringify(outgoingOperation(group.newest))).length;
-    if (countedGroups && (countedGroups >= 75 || countedBytes + size > PUSH_BATCH_BYTE_BUDGET)) {
-      batchCount++;
-      countedGroups = 0;
-      countedBytes = 0;
-    }
-    countedGroups++;
-    countedBytes += size;
-    if (size > PUSH_BATCH_BYTE_BUDGET) {
-      batchCount++;
-      countedGroups = 0;
-      countedBytes = 0;
-    }
-  }
-  if (countedGroups) batchCount++;
-  let batchIndex = 0;
-  let opsProcessed = 0;
   const targetIndex = share ? operationGroups.findIndex(({ newest }) => newest.collection === 'documents' &&
     newest.entityId === share.workspaceId && newest.action === 'put') : -1;
   if (targetIndex > 0) operationGroups.unshift(...operationGroups.splice(targetIndex, 1));
+  const prepared = operationGroups.map((group) => {
+    const operation = outgoingOperation(group.newest);
+    return { ...group, operation, bytes: utf8Encoder.encode(JSON.stringify(operation)).length };
+  });
   const operationHash = (operation: SyncOperation) => operation.collection === 'documents' ? sourceHash(operation.value) : undefined;
+  const batches: (typeof prepared)[] = [];
+  for (let start = 0; start < prepared.length;) {
+    let end = start + 1;
+    let bytes = prepared[start].bytes;
+    while (end < prepared.length && end - start < 75 && bytes + prepared[end].bytes <= PUSH_BATCH_BYTE_BUDGET) {
+      bytes += prepared[end].bytes;
+      end++;
+    }
+    // Publish the workspace before preparing any unrelated source blobs.
+    if (start === 0 && targetIndex >= 0 && prepared.slice(1, end).some(({ newest }) => operationHash(newest))) end = 1;
+    batches.push(prepared.slice(start, end));
+    start = end;
+  }
+  const batchCount = batches.length;
+  let batchIndex = 0;
+  let opsProcessed = 0;
   const legacyGroup = ({ newest }: (typeof groups)[number]) => !extendedCollections.has(newest.collection);
   let sessionAcknowledged = false;
   let triedSessionWithOperations = false;
@@ -923,32 +946,19 @@ async function pushLocalChanges(config: SyncConfig, client: Client, scope: strin
     triedSessionWithOperations = true;
   }
 
-  for (let start = 0; start < operationGroups.length;) {
+  for (let batch of batches) {
     signal?.throwIfAborted();
-    let batch: typeof operationGroups = [];
-    let batchBytes = 0;
-    while (start + batch.length < operationGroups.length && batch.length < 75) {
-      const candidate = operationGroups[start + batch.length];
-      const candidateBytes = new TextEncoder().encode(JSON.stringify(outgoingOperation(candidate.newest))).length;
-      if (batch.length && batchBytes + candidateBytes > PUSH_BATCH_BYTE_BUDGET) break;
-      batch.push(candidate);
-      batchBytes += candidateBytes;
-      if (candidateBytes > PUSH_BATCH_BYTE_BUDGET) break;
-    }
-    // Publish the workspace before preparing any unrelated source blobs.
-    if (start === 0 && targetIndex >= 0 && batch.slice(1).some(({ newest }) => operationHash(newest))) batch = batch.slice(0, 1);
-    start += batch.length;
     const blocked = await blockedSyncDocumentIds(batch.map(({ newest }) => newest.documentId));
     batch = batch.filter(({ newest }) => !blocked.has(newest.documentId));
     if (!supportsExtendedCollections) batch = batch.filter(legacyGroup);
     if (!batch.length) continue;
     batchIndex++;
-    let operations = batch.map(({ newest }) => outgoingOperation(newest));
+    let operations = batch.map(({ operation }) => operation);
     onProgress?.({ stage: 'push', batchIndex, batchCount,
       opsProcessed, opsTotal: operationGroups.length, cursor: (await readState(scope))?.cursor });
     const documents = batch.filter(({ newest }) => newest.collection === 'documents').map(({ newest }) => newest.value);
     await uploadDocumentBlobs(config, client, documents, signal);
-    await uploadEntityImageBlobs(config, client, batch.map(({ newest }) => outgoingOperation(newest)), signal);
+    await uploadEntityImageBlobs(config, client, operations, signal);
     // An upload can yield long enough for Trash to supersede the queued operation.
     const allowed = await stillPushable(operations, scope);
     batch = batch.filter(({ newest }) => allowed.has(newest.opId));
@@ -965,20 +975,27 @@ async function pushLocalChanges(config: SyncConfig, client: Client, scope: strin
         const conflict = error.conflict ?? { code: 'conflict', opId: batch[0]?.newest.opId,
           collection: batch[0]?.newest.collection };
         await inkDb.transaction('rw', inkDb.syncOps, async () => {
-          for (const group of batch) {
-            for (const opId of group.ids) {
-              const queued = await inkDb.syncOps.get(opId);
-              if (queued) await inkDb.syncOps.put({ ...queued, lastConflict: { ...conflict,
-                clientRequestId: error.clientRequestId, attempts: (queued.lastConflict?.attempts ?? 0) + 1, at: Date.now() } });
-            }
-          }
+          const opIds = batch.flatMap(({ ids }) => ids);
+          if (!opIds.length) return;
+          const queuedRows = await inkDb.syncOps.bulkGet(opIds);
+          const now = Date.now();
+          const updated = queuedRows.flatMap((queued) => queued ? [{
+            ...queued,
+            lastConflict: {
+              ...conflict,
+              clientRequestId: error.clientRequestId,
+              attempts: (queued.lastConflict?.attempts ?? 0) + 1,
+              at: now,
+            },
+          }] : []);
+          if (updated.length) await inkDb.syncOps.bulkPut(updated);
         });
       }
       if (!isUnsupportedCollectionResponse(error, operations)) throw error;
       supportsExtendedCollections = false;
       batch = batch.filter(legacyGroup);
       if (!batch.length) continue;
-      operations = batch.map(({ newest }) => outgoingOperation(newest));
+      operations = batch.map(({ operation }) => operation);
       await pushBatch(operations);
     }
     pushed = true;
@@ -1082,10 +1099,15 @@ export function retainRoomNavigation(document: InkDocument, current?: InkDocumen
   return { ...document, readingState, workspace };
 }
 
+function needsQueuedWorkspaceGroups(operation: SyncOperation): boolean {
+  if (operation.collection !== 'documents' || operation.action !== 'put') return false;
+  const document = operation.value as InkDocument | undefined;
+  return Boolean(document?.workspace) && document!.workspace!.groups === undefined;
+}
+
 async function retainQueuedWorkspaceGroups(operation: SyncOperation, db: InkOSDB): Promise<SyncOperation> {
-  if (operation.collection !== 'documents' || operation.action !== 'put') return operation;
+  if (!needsQueuedWorkspaceGroups(operation)) return operation;
   const document = operation.value as InkDocument;
-  if (!document.workspace || document.workspace.groups !== undefined) return operation;
   const merged = retainMissingWorkspaceGroups(document, await db.documents.get(operation.entityId));
   return merged === document ? operation : { ...operation, value: merged };
 }
@@ -1246,6 +1268,7 @@ async function persistSelectionColors(selectionColors: string[]): Promise<void> 
 export async function applyRemoteOperations(
   scope: string, operations: SyncOperation[], beforeApply?: TrackRemoteChange,
   skip?: (operation: SyncOperation) => boolean,
+  options?: { restoreMissingMetadata?: boolean },
 ): Promise<boolean> {
   if (!operations.length) return false;
   assertAccountBinding(scope);
@@ -1264,6 +1287,20 @@ export async function applyRemoteOperations(
   const [pendingRows, current] = await Promise.all([
     readPendingSyncOps(), inkDb.syncVersions.bulkGet(versions.map(({ key }) => key)),
   ]);
+  const missingMetadataIndexes = new Set<number>();
+  if (options?.restoreMissingMetadata) {
+    const check = async (collection: typeof metadataCollections[number]) => {
+      const table: Table<RemoteRow, string> = inkDb[collection === 'toolPresets' ? 'toolSets' : collection];
+      const candidates = operations.flatMap((operation, index) =>
+        operation.collection === collection && operation.action === 'put' ? [[index, operation.entityId] as const] : []);
+      if (!candidates.length) return;
+      const rows = await table.bulkGet(candidates.map(([, entityId]) => entityId));
+      candidates.forEach(([index], position) => {
+        if (!rows[position]) missingMetadataIndexes.add(index);
+      });
+    };
+    await Promise.all(metadataCollections.map(check));
+  }
   const pending = groupOperations(pendingRows.filter((operation: SyncOperation & AccountOwned) =>
     belongsToSyncAccount(operation, accountId) && belongsToSyncAccount(operation.value as AccountOwned | undefined, accountId)));
   const batches = new Map<RemoteTable, { operation: SyncOperation; track: boolean }[]>();
@@ -1280,10 +1317,14 @@ export async function applyRemoteOperations(
       batches.set(collection, batch);
     }
   }
+  let appliedAny = false;
   for (const [index, operation] of operations.entries()) {
-    if (!isNewer(operation, current[index]) || skip?.(operation)) continue;
+    const newer = isNewer(operation, current[index]);
+    const restoreMissing = !newer && missingMetadataIndexes.has(index);
+    if ((!newer && !restoreMissing) || skip?.(operation)) continue;
     const matching = pending.get(entityKey(operation));
     const local = matching?.newest.documentId === operation.documentId ? matching : undefined;
+    if (restoreMissing && local) continue;
     if (local && !isNewer(operation, local.newest)) {
       if (operation.collection === 'documents' && operation.action === 'put' && local.newest.action === 'put') {
         const queued = local.newest.value as InkDocument;
@@ -1291,6 +1332,7 @@ export async function applyRemoteOperations(
         if (merged !== queued) {
           collect({ ...local.newest, value: merged }, false);
           versionsToPut.push(versions[index]);
+          appliedAny = true;
         }
       }
       continue;
@@ -1303,10 +1345,11 @@ export async function applyRemoteOperations(
       if (!colors) continue;
       selectionColors = colors;
     } else collect(operation, true);
-    versionsToPut.push(versions[index]);
+    appliedAny = true;
+    if (newer) versionsToPut.push(versions[index]);
     for (const id of local?.ids ?? []) clearedPendingIds.add(id);
   }
-  if (!versionsToPut.length) return false;
+  if (!appliedAny) return false;
 
   await Promise.all([...batches].map(async ([collection, batch]) => {
     const table: Table<RemoteRow, string> = inkDb[collection === 'toolPresets' ? 'toolSets' : collection];
@@ -1385,7 +1428,7 @@ export async function applyRemoteOperations(
   for (const operation of sessions) await applyOperation(operation);
   if (selectionColors) await persistSelectionColors(selectionColors);
   await Promise.all([
-    inkDb.syncVersions.bulkPut(versionsToPut),
+    versionsToPut.length ? inkDb.syncVersions.bulkPut(versionsToPut) : undefined,
     clearedPendingIds.size ? inkDb.syncOps.bulkDelete([...clearedPendingIds]) : undefined,
   ]);
   return true;
@@ -1419,13 +1462,14 @@ async function bootstrapRemoteMetadata(
   return inkDb.transaction('rw', [...dataTables, ...syncTables], async () => {
     assertAccountBinding(accountScope);
     const state = (await readState(scope))!;
-    const metadataChanged = await applyRemoteOperations(scope, operations);
+    const metadataChanged = await applyRemoteOperations(scope, operations, undefined, undefined, { restoreMissingMetadata: true });
     // An account may contain a default board with remote ink absent from this device.
     const starterRemoved = response.documents.length > 0 && response.documents.every(({ id }) => id !== 'default')
       && await removeUntouchedStarter();
     const sessionChanged = await persistRemoteSessionState(response.sessionState);
     state.cursor = resetHydration ? response.cursor : Math.max(state.cursor, response.cursor);
     state.metadataBootstrapped = true;
+    state.metadataReconcileVersion = METADATA_RECONCILE_VERSION;
     if (resetHydration) {
       state.cachedWorkspaces = { ...state.cachedWorkspaces, ...state.localWorkspaces, ...state.remoteHydratedWorkspaces };
       state.remoteHydratedWorkspaces = {};
@@ -1671,7 +1715,7 @@ export async function ensureWorkspaceSynced(
   const generation = accountSessionGeneration();
   if (await isLocalOnlyDocument(workspaceId)) return false;
   const scope = await scopeFor(config);
-  if ((await blockedAccountIds(inkDb, [workspaceId], config.authToken ? config.accountId : undefined)).size) return false;
+  if ((await blockedAccountIds(inkDb, [workspaceId], authenticatedAccountId(config))).size) return false;
   const key = `${scope}:${workspaceId}`;
   const signal = options?.signal;
   const previous = workspacePulls.get(key);
@@ -2031,9 +2075,9 @@ export async function syncWorkspace(
       lockTimer = undefined;
     }
     signal?.throwIfAborted();
-    await ensurePreCloudMergeSafetySnapshot(config);
+    await verifyPreCloudMergeSafetySnapshot(config);
     await beginAccountScope(config, scope, generation);
-    const accountId = token ? config.accountId?.trim() : undefined;
+    const accountId = authenticatedAccountId(config);
     await claimCloudRecords(accountId);
     await recordLocalSyncStart();
     onProgress?.({ stage: 'flush' });
@@ -2057,9 +2101,11 @@ export async function syncWorkspace(
       } catch (error) {
         if (!isMissingSyncEndpoint(error)) throw error;
       }
-      if (!state.metadataBootstrapped || (window && (window.headCursor - state.cursor > LAGGING_BOOTSTRAP_CURSOR_GAP
-        || state.cursor < window.oldestRetainedCursor || state.cursor > window.headCursor))) {
-        bootstrapped = await bootstrapRemoteMetadata(client, scope, accountScope, signal, true);
+      const needsCursorReset = Boolean(window && (window.headCursor - state.cursor > LAGGING_BOOTSTRAP_CURSOR_GAP
+        || state.cursor < window.oldestRetainedCursor || state.cursor > window.headCursor));
+      const needsMetadataHeal = (state.metadataReconcileVersion ?? 0) < METADATA_RECONCILE_VERSION;
+      if (!state.metadataBootstrapped || needsCursorReset || needsMetadataHeal) {
+        bootstrapped = await bootstrapRemoteMetadata(client, scope, accountScope, signal, !state.metadataBootstrapped || needsCursorReset);
       }
     }
     const result = bootstrapped ?? await pullRemoteChanges(client, scope, preview, accountScope, true, signal, onProgress);
