@@ -15,7 +15,7 @@ import { pointInShapeFill, rotateShapePoint, shapeDragPreview, shapeMaskBadge, s
 import { computePointsBBox } from '../engine/spatialIndex';
 import { adjustSnappedShape, recognizeShapeWithGuide, snapRecognizedShape } from '../engine/shapeSnap';
 import { AI_AUTHOR_KEY, authorFilterHelper, getIncrementalStrokeChanges, selectDocumentLayers, strokesWithErasePreview, useInkStore } from '../store/useInkStore';
-import { getCollabRoomClient, useCollabStore } from '../store/collabStore';
+import { getCollabRoomClient, registerLiveViewportCapturer, useCollabStore } from '../store/collabStore';
 import { resolveMathAutoMode } from '../store/libraryState';
 import { autoLayerIdForBrush, autoLayerIdForStroke, isWritableLayer, resolveManualLayer } from '../store/layers';
 import { documentIdForTarget } from '../sync/syncClient';
@@ -44,7 +44,7 @@ import { CanvasStrokeIndex } from './canvasStrokeIndex';
 import { createCanvasImage, copySelection, readClipboard } from './clipboard';
 import { isEditing, useCanvasTargetInteraction, type CanvasCommands } from './canvasInteraction';
 import { CollabOverlay } from './CollabOverlay';
-import { canvasViewport, fitCanvasViewport, pauseFollowingViewport, publishRoomViewport, useFollowCamera } from './collabViewport';
+import { canvasViewport, fitCanvasViewport, isPresentationLocked, pauseFollowingViewport, publishRoomViewport, useFollowCamera } from './collabViewport';
 import { applyMatrix, applyStrokeBrushPatch, boxCorners, center, emptySelection, flipMatrix, getSelectionBounds, invertMatrix, multiplyMatrix, objectCorners,
   pointInPolygon, rotateAround, scaleAround, screen, snapRotationRadians, strokeBounds, transformSelection, translate, world } from './geometry';
 import type { Camera, Matrix, Point } from './geometry';
@@ -863,7 +863,10 @@ function InkCanvasTarget({ targetId, paper: configuredPaper, artboard, initialOr
   }, []);
 
   const updateCamera = useCallback((next: Camera, userInitiated: boolean, minimumZoom = .1, immediate = false): void => {
-    if (userInitiated) pauseFollowingViewport();
+    if (userInitiated) {
+      if (isPresentationLocked()) return;
+      pauseFollowingViewport();
+    }
     next = sanitizeCamera(next, minimumZoom);
     const previous = liveCamera.current;
     const originChanged = previous.x !== next.x || previous.y !== next.y;
@@ -889,17 +892,28 @@ function InkCanvasTarget({ targetId, paper: configuredPaper, artboard, initialOr
   }, [flushCameraFrame]);
 
   const roomConnected = useCollabStore((state) => state.workspaceId === workspaceId && state.connectionStatus === 'connected');
-  const followCamera = useCollabStore((state) => !finite && collabFocused && state.workspaceId === workspaceId &&
+  const followCamera = useCollabStore((state) => !finite && state.workspaceId === workspaceId &&
     state.followedViewport?.activeTargetId === targetId ? state.followedViewport : null);
-  const followTarget = followCamera && !offscreen ? fitCanvasViewport(followCamera.viewport, viewport) : null;
+  const measuredViewport = viewport.width > 0 && viewport.height > 0;
+  const needsMeasurement = Boolean(followCamera?.viewport.visibleWidth && followCamera?.viewport.visibleHeight && !measuredViewport);
+  const followTarget = followCamera && !offscreen && !needsMeasurement ? fitCanvasViewport(followCamera.viewport, viewport) : null;
   useFollowCamera(followTarget ? followCamera?.clientId : undefined, followTarget, () => liveCamera.current,
-    (next) => updateCamera(next, false, Math.min(.1, followTarget?.zoom ?? .1), true), () => Boolean(gesture.current));
+    (next) => updateCamera(next, false, Math.min(.1, followTarget?.zoom ?? .1), true), () => Boolean(gesture.current), false, targetId);
 
   useEffect(() => {
-    if (!finite && collabFocused && roomConnected) {
+    if (!finite && collabFocused && roomConnected && viewport.width > 0 && viewport.height > 0) {
       publishRoomViewport(workspaceId, targetId, { ...canvasViewport(liveCamera.current, viewport), paneId });
     }
   }, [camera.x, camera.y, zoom, viewport.width, viewport.height, finite, collabFocused, roomConnected, workspaceId, targetId, paneId]);
+
+  useEffect(() => {
+    if (finite || !workspaceId) return;
+    return registerLiveViewportCapturer(() => {
+      const room = useCollabStore.getState();
+      if (room.workspaceId !== workspaceId || viewport.width <= 0 || viewport.height <= 0) return null;
+      return { activeTargetId: targetId, viewport: { ...canvasViewport(liveCamera.current, viewport), paneId } };
+    });
+  }, [finite, paneId, targetId, viewport, workspaceId]);
 
   const focus = searchFocus?.bbox ? searchFocus : undefined;
   const appliedFocus = useRef<number | undefined>(undefined);
@@ -923,6 +937,7 @@ function InkCanvasTarget({ targetId, paper: configuredPaper, artboard, initialOr
   }, [updateCamera]);
 
   function pan(dx: number, dy: number): void {
+    if (isPresentationLocked()) return;
     pauseFollowingViewport();
     if (finite) onPan?.(dx, dy);
     else {
