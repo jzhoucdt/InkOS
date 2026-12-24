@@ -17,7 +17,7 @@ describe('InkOS desktop links', () => {
   ])('parses %s', (input, expected) => expect(parseInkOsLink(input)).toEqual(expected));
 
   it('round-trips a desktop wrapper without losing encoded identifiers or origin', () => {
-    const target = 'https://example.org/w/%E6%B8%85%E7%B2%A5?x=a%26b';
+    const target = 'https://example.org/w/%E6%B5%8B%E8%AF%95?x=a%26b';
     expect(buildDesktopDeepLinkUrl(target)).toBe(`inkos://open?url=${encodeURIComponent(target)}`);
     expect(parseInkOsLink(buildDesktopDeepLinkUrl(target))).toEqual({
       kind: 'workspace', workspaceId: '测试', serverUrl: 'https://example.org',

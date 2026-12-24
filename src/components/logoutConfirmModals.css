@@ -114,4 +114,32 @@
   line-height: 1.25;
 }
 
-.ink-session-revoked-card .lg-pill-button { margin-top: 6px; }
+.ink-session-revoked-topbar:has(> .folven-window-controls) {
+  --folven-native-controls-space: 110px;
+  height: 58px;
+  box-sizing: border-box;
+  padding: 14px 12px 0;
+}
+.ink-session-revoked-topbar > .folven-window-controls { position: fixed; top: 14px; right: 0; z-index: 61; }
+
+.ink-session-revoked-topbar {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  height: 44px;
+  padding: 0 12px;
+}
+
+.ink-session-revoked-actions {
+  display: grid;
+  width: 100%;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.ink-session-revoked-card .lg-pill-button { margin-top: 0; }

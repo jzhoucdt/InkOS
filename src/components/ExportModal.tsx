@@ -36,6 +36,7 @@ export function parsePageRange(value: string, total: number): { pages: number[];
 
 interface ExportModalProps {
   documents: InkDocument[];
+  allWorkspaces?: boolean;
   selectedPages?: number[];
   selection?: InkSelection;
   forceZip?: boolean;
@@ -51,7 +52,7 @@ function yieldToBrowser() {
   return new Promise<void>((resolve) => window.setTimeout(resolve, 0));
 }
 
-export function ExportModal({ documents, selectedPages, selection, forceZip, folderName, focused, workspace, onClose }: ExportModalProps) {
+export function ExportModal({ documents, allWorkspaces, selectedPages, selection, forceZip, folderName, focused, workspace, onClose }: ExportModalProps) {
   const isSharedWorkspace = useInkStore((state) => state.isSharedWorkspace);
   const allowForkExport = useInkStore((state) => state.allowForkExport);
   const exportAllowed = !isSharedWorkspace || allowForkExport;
@@ -86,9 +87,10 @@ export function ExportModal({ documents, selectedPages, selection, forceZip, fol
   const range = showPages && options.pageScope === 'range' ? parsePageRange(options.range, totalPages) : null;
   const invalid = !workspaceScope && Boolean(range && (range.error || !range.pages.length));
   const currentTitle = focused?.resource?.label ?? documents[0]?.title ?? '素幅';
-  const title = folderName ? `导出文件夹「${folderName}」` : workspaceScope && workspace ? `导出工作区「${workspace.title}」`
+  const title = allWorkspaces ? '备份与导出' : folderName ? `导出文件夹「${folderName}」` : workspaceScope && workspace ? `导出工作区「${workspace.title}」`
     : focused ? `导出「${currentTitle}」` : documents.length === 1 ? `导出「${documents[0].title}」` : `批量导出 ${documents.length} 个文档`;
-  const subtitle = workspaceScope && workspace ? `工作区包含 ${workspace.documents.length} 份资料和 ${workspace.canvases.length} 张画布`
+  const subtitle = allWorkspaces && documents.length === 0 ? '暂无可导出的工作区'
+    : workspaceScope && workspace ? `工作区包含 ${workspace.documents.length} 份资料和 ${workspace.canvases.length} 张画布`
     : workspaceScope ? `共 ${documents.length} 个工作区`
     : documents.length > 1 || forceZip ? '将打包为一个 ZIP 文件' : hasPages ? '保留原文、墨迹、页边扩展与草稿纸' : '无限画布快照';
   const zip = forceZip || documents.length > 1;
@@ -153,7 +155,7 @@ export function ExportModal({ documents, selectedPages, selection, forceZip, fol
                   ]} />
               </div>
             </section>}
-            {workspaceScope ? <section>
+            {allWorkspaces ? <p className="apple-row-desc">每个工作区将保存为一个 .inkos 文件并打包为 ZIP。导入前请先解压。</p> : workspaceScope ? <section>
               <h3 className="apple-group-caption">完整工作区导出</h3>
               <div className="export-mode-grid">
                 <button type="button" className="export-mode-card" aria-pressed={workspaceFormat === 'inkos'} onClick={() => setWorkspaceFormat('inkos')}>
@@ -306,7 +308,7 @@ export function ExportModal({ documents, selectedPages, selection, forceZip, fol
               <LiquidPillButton variant="prominent" className="export-submit" type="submit"
                 disabled={busy || invalid || documents.length === 0}>
                 <Download size={14} strokeWidth={1.5} aria-hidden="true" />
-                {busy ? '正在导出…' : zip || (workspaceScope && workspaceFormat !== 'inkos') ? '下载 ZIP' : '导出'}
+                {busy ? '正在导出…' : allWorkspaces ? '批量导出全部工作区' : zip || (workspaceScope && workspaceFormat !== 'inkos') ? '下载 ZIP' : '导出'}
               </LiquidPillButton>
             </div>
           </footer>
