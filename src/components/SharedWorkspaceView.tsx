@@ -26,6 +26,7 @@ import { InkMark } from './LibraryView';
 import { StudyWorkspaceView } from './StudyWorkspaceView';
 import { ShareHydrationPill } from './ShareHydrationPill';
 import { RoomTransferStatusPill } from './TransferStatusPill';
+import { WindowControls, WindowDragRegion } from './WindowControls';
 import './sharedWorkspaceView.css';
 
 const nicknameStorageKey = 'inkos-share-nickname';
@@ -517,7 +518,8 @@ function GuestShare({ token, serverUrl, onOpenWorkspace }: { token: string; serv
 }
 
 export function SharedWorkspaceView({ token, serverUrl = window.location.origin, embedded = false, onOpenWorkspace }: SharedWorkspaceViewProps) {
-  return <div className={embedded ? 'shared-embedded' : undefined}>
+  return <div className={embedded ? 'shared-embedded' : 'shared-standalone-shell'}>
+    {!embedded && <><WindowDragRegion /><WindowControls className="shared-window-controls" /></>}
     <meta name="referrer" content="no-referrer" />
     <meta name="robots" content="noindex, nofollow" />
     <GuestShare key={`${serverUrl}/${token}`} serverUrl={serverUrl} token={token} onOpenWorkspace={onOpenWorkspace} />

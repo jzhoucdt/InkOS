@@ -1,6 +1,7 @@
-import type { PDFPageProxy } from 'pdfjs-dist';
+import type { PDFDocumentProxy, PDFPageProxy } from 'pdfjs-dist';
 import type { BBox } from '../types/ink';
-import { renderPdfPage, retainPdfPage } from './pdfPageLifetime';
+import { retainPdfPage } from './pdfPageLifetime';
+import { drawWithFallback } from './pdfRasterBackend';
 import { pdfRasterPool, PdfRasterPriority } from './pdfRasterPool';
 
 export function computeClipCaptureScale(width: number, height: number, dpr: number): number {
@@ -13,7 +14,7 @@ export function releaseCanvas(canvas: HTMLCanvasElement) {
   canvas.height = 0;
 }
 
-export async function capturePdfRegionToDataUrl(page: PDFPageProxy, rect: BBox, dpr: number,
+export async function capturePdfRegionToDataUrl(pdf: PDFDocumentProxy, page: PDFPageProxy, rect: BBox, dpr: number,
   signal: AbortSignal, getRaster?: () => { canvas: HTMLCanvasElement; scale: number } | null): Promise<string> {
   const width = Math.max(1, rect.maxX - rect.minX);
   const height = Math.max(1, rect.maxY - rect.minY);
@@ -39,10 +40,10 @@ export async function capturePdfRegionToDataUrl(page: PDFPageProxy, rect: BBox, 
               rect.minX * rasterScale, rect.minY * rasterScale, width * rasterScale, height * rasterScale,
               0, 0, width * scale, height * scale);
           } else {
-            await renderPdfPage(page, {
+            await drawWithFallback(page, {
               canvas: output,
               viewport: page.getViewport({ scale, offsetX: -rect.minX * scale, offsetY: -rect.minY * scale }),
-            }, renderSignal);
+            }, renderSignal, pdf);
           }
           renderSignal.throwIfAborted();
           return output.toDataURL('image/png');
