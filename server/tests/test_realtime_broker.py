@@ -17,7 +17,7 @@ from starlette.websockets import WebSocketDisconnect
 
 from server.app import config, share_rooms
 from server.app.db import Database
-from server.app.main import Operation, create_app
+from server.app.main import create_app
 from server.app.p2p_signaling import P2PSignalingHub, PresenceMessage, SignalMessage
 from server.app.realtime_broker import (
     InMemoryRealtimeBroker,
@@ -536,3 +536,68 @@ def test_cross_worker_p2p_signaling_hub_relay_and_deduplication():
             await broker_b.close()
 
     asyncio.run(check())
+
+
+def test_cross_worker_avatar_and_presentation_state_lifecycle():
+    async def check():
+        server = FakeRedisServer()
+        broker_a = RedisRealtimeBroker(worker_id="worker-a", redis_client=server.client())
+        broker_b = RedisRealtimeBroker(worker_id="worker-b", redis_client=server.client())
+        hub_a = share_rooms.ShareRoomHub(broker=broker_a)
+        hub_b = share_rooms.ShareRoomHub(broker=broker_b)
+        await broker_a.start()
+        await broker_b.start()
+        try:
+            share = _sample_share()
+            scope = _sample_scope()
+            room_a, presenter = hub_a.join(
+                _fake_ws(client_id="host", nickname="Host"),
+                share, scope, "owner", None, latest_cursor=1,
+                avatar_url="https://cdn.example/host.png",
+            )
+            await _settle((broker_a, broker_b))
+
+            # Presenter starts presentation on Worker A before Worker B has any local peers.
+            room_a.presentation_mode = True
+            room_a.presenter_client_id = presenter.client_id
+            room_a.broadcast({
+                "type": "presentation_state",
+                "active": True,
+                "presenterClientId": presenter.client_id,
+                "presenterName": presenter.nickname,
+                "presenterColor": presenter.color,
+                "presenterAvatarUrl": presenter.avatar_url,
+            })
+            await _settle((broker_a, broker_b))
+
+            # Late joiner on Worker B receives active presentation state and presenter's avatarUrl.
+            room_b, listener = hub_b.join(
+                _fake_ws(client_id="guest", nickname="Guest"),
+                share, scope, "guest", None, latest_cursor=1,
+            )
+            welcome_b = _drain_queue(listener)[0][0]
+            assert welcome_b["type"] == "welcome"
+            assert welcome_b["presentationMode"] is True
+            assert welcome_b["presenterClientId"] == "host"
+            host_entry = next(p for p in welcome_b["participants"] if p["clientId"] == "host")
+            assert host_entry["avatarUrl"] == "https://cdn.example/host.png"
+            await _settle((broker_a, broker_b))
+            _drain_queue(listener)
+
+            # Presenter disconnects as the only peer on Worker A; Worker B ends presentation.
+            hub_a.leave(room_a, presenter)
+            await _settle((broker_a, broker_b))
+
+            events_b = [msg for msg, _ in _drain_queue(listener)]
+            assert any(
+                msg == {"type": "presentation_state", "active": False, "presenterClientId": None}
+                for msg in events_b
+            )
+            assert room_b.presentation_mode is False
+            assert room_b.presenter_client_id is None
+        finally:
+            await broker_a.close()
+            await broker_b.close()
+
+    asyncio.run(check())
+

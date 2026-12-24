@@ -17,11 +17,12 @@ import secrets
 from threading import Lock
 import time
 from typing import Annotated, Any, Literal
+from urllib.parse import urlsplit
 
 from anyio import CancelScope
 from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Query, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field, FiniteFloat, TypeAdapter, ValidationError
+from pydantic import BaseModel, Field, FiniteFloat, TypeAdapter, ValidationError, field_validator
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware.errors import ServerErrorMiddleware
 
@@ -67,6 +68,22 @@ _PRIVACY_HEADERS = {
     "Referrer-Policy": "no-referrer",
     "Cache-Control": "private, no-store",
 }
+
+
+def _sanitize_avatar_url(value: str | None) -> str | None:
+    """Accept only bounded HTTP(S) avatar URLs suitable for an image source."""
+    if not isinstance(value, str) or len(value) > 2048:
+        return None
+    value = value.strip()
+    if not value or len(value) > 2048:
+        return None
+    try:
+        parsed = urlsplit(value)
+    except ValueError:
+        return None
+    if parsed.scheme.lower() not in {"http", "https"} or not parsed.netloc:
+        return None
+    return value
 
 
 def share_signed_url_ttl_seconds() -> int:
@@ -562,6 +579,9 @@ class Viewport(BaseModel):
     visibleHeight: FiniteFloat | None = Field(default=None, gt=0)
     scrollY: FiniteFloat | None = None
     pageOffsetRatio: FiniteFloat | None = Field(default=None, ge=0, le=1)
+    pageCenterXRatio: FiniteFloat | None = None
+    visiblePageWidth: FiniteFloat | None = Field(default=None, gt=0)
+    visiblePageHeight: FiniteFloat | None = Field(default=None, gt=0)
     paneId: Id | None = None
 
 
@@ -572,6 +592,14 @@ class Hello(BaseModel):
     activeTargetId: Id | None = None
     page: int | None = None
     viewport: Viewport | None = None
+    avatarUrl: str | None = Field(default=None, max_length=2048)
+
+    @field_validator("avatarUrl")
+    @classmethod
+    def validate_avatar_url(cls, value: str | None) -> str | None:
+        if value is not None and _sanitize_avatar_url(value) is None:
+            raise ValueError("avatarUrl must use http or https")
+        return value
 
 
 class Position(BaseModel):
@@ -629,8 +657,13 @@ class FollowState(BaseModel):
     followingClientId: Id | None
 
 
+class PresentationState(BaseModel):
+    type: Literal["presentation_state"]
+    active: bool
+
+
 _EPHEMERAL = TypeAdapter(Annotated[
-    Hello | Position | StrokeLive | Laser | ViewportUpdate | ViewportRequest | Spotlight | FollowState,
+    Hello | Position | StrokeLive | Laser | ViewportUpdate | ViewportRequest | Spotlight | FollowState | PresentationState,
     Field(discriminator="type"),
 ])
 
@@ -653,9 +686,13 @@ class _Participant:
     user_id: str | None = None
     author_name: str | None = None
     via_token: bool = True
+    avatar_url: str | None = None
 
     def identity(self) -> dict:
-        return {"clientId": self.client_id, "nickname": self.nickname, "color": self.color}
+        identity = {"clientId": self.client_id, "nickname": self.nickname, "color": self.color}
+        if self.avatar_url:
+            identity["avatarUrl"] = self.avatar_url
+        return identity
 
     def details(self, blob_hashes: set[str]) -> dict:
         return {
@@ -752,10 +789,11 @@ class _RemotePeer:
     available_blobs: set[str] = field(default_factory=set)
     viewport: dict | None = None
     following_client_id: str | None = None
+    avatar_url: str | None = None
 
     def details(self, blob_hashes: set[str] | None) -> dict:
         blobs = sorted(self.available_blobs & blob_hashes) if blob_hashes is not None else sorted(self.available_blobs)
-        return {
+        details = {
             "clientId": self.client_id,
             "nickname": self.nickname,
             "color": self.color,
@@ -764,6 +802,9 @@ class _RemotePeer:
             "page": self.page,
             "availableBlobs": blobs,
         }
+        if self.avatar_url:
+            details["avatarUrl"] = self.avatar_url
+        return details
 
 
 @dataclass(slots=True)
@@ -775,6 +816,8 @@ class _Room:
     checked_cursor: int = 0
     private_layers: dict[str, str] = field(default_factory=dict)
     private_strokes: dict[str, str] = field(default_factory=dict)
+    presentation_mode: bool = False
+    presenter_client_id: str | None = None
     hub: Any = None
 
     def _remote_peers(self) -> dict[str, _RemotePeer]:
@@ -903,6 +946,7 @@ class ShareRoomHub:
         self.broker: RealtimeBroker = broker if broker is not None else InMemoryRealtimeBroker()
         self.rooms: dict[str, _Room] = {}
         self._remote_peers: dict[str, dict[str, _RemotePeer]] = {}
+        self._room_presenters: dict[str, str] = {}
         self.on_commit = None
         self._unsubscribe_broker: Callable[[], None] | None = None
         if self.broker.is_shared:
@@ -1014,6 +1058,7 @@ class ShareRoomHub:
                 viewport=raw.get("viewport") if isinstance(raw.get("viewport"), dict) else None,
                 following_client_id=raw.get("followingClientId")
                 if isinstance(raw.get("followingClientId"), str) else None,
+                avatar_url=_sanitize_avatar_url(raw.get("avatarUrl")),
             )
             self._remote_peers.setdefault(share_id, {})[client_id] = remote
             room = self.rooms.get(share_id)
@@ -1029,6 +1074,8 @@ class ShareRoomHub:
                 peers.pop(client_id, None)
                 if not peers:
                     self._remote_peers.pop(share_id, None)
+            if self._room_presenters.get(share_id) == client_id:
+                self._room_presenters.pop(share_id, None)
             room = self.rooms.get(share_id)
             if room is not None and room.peers:
                 for follower in room.peers.values():
@@ -1047,8 +1094,17 @@ class ShareRoomHub:
                 if not peers:
                     self._remote_peers.pop(share_id, None)
                 if removed:
+                    if self._room_presenters.get(share_id) in removed:
+                        self._room_presenters.pop(share_id, None)
                     room = self.rooms.get(share_id)
                     if room is not None and room.peers:
+                        if room.presenter_client_id in removed:
+                            room.presentation_mode = False
+                            room.presenter_client_id = None
+                            room.broadcast(
+                                {"type": "presentation_state", "active": False, "presenterClientId": None},
+                                relay=False,
+                            )
                         room.presence()
         elif kind == "room_broadcast":
             share_id = event.get("shareId")
@@ -1056,6 +1112,19 @@ class ShareRoomHub:
             if not isinstance(share_id, str) or not isinstance(message, dict):
                 return
             room = self.rooms.get(share_id)
+            if message.get("type") == "presentation_state":
+                active = bool(message.get("active"))
+                presenter_id = message.get("presenterClientId")
+                if active and isinstance(presenter_id, str):
+                    self._room_presenters[share_id] = presenter_id
+                    if room is not None:
+                        room.presentation_mode = True
+                        room.presenter_client_id = presenter_id
+                else:
+                    self._room_presenters.pop(share_id, None)
+                    if room is not None:
+                        room.presentation_mode = False
+                        room.presenter_client_id = None
             if room is not None and room.peers:
                 except_id = event.get("exceptClientId")
                 viewer = event.get("viewer")
@@ -1155,11 +1224,16 @@ class ShareRoomHub:
 
     def join(
         self, websocket: WebSocket, share: dict, scope: WorkspaceScope, role: str, session_expires_at: int | None,
-        *, latest_cursor: int, catch_up_truncated: bool = False, account=None, author_name=None, via_token=True,
+        *, latest_cursor: int, catch_up_truncated: bool = False, account=None, author_name=None,
+        avatar_url: str | None = None, via_token=True,
     ) -> tuple[_Room, _Participant]:
         room = self.rooms.get(share["id"])
         if room is None:
             room = self.rooms[share["id"]] = _Room(share, scope, scope.cursor, hub=self)
+            presenter_id = self._room_presenters.get(share["id"])
+            if presenter_id is not None:
+                room.presentation_mode = True
+                room.presenter_client_id = presenter_id
         if self.total_participants(share["id"]) >= self.max_participants:
             raise HTTPException(429, "Room is full")
         room.share, room.scope = share, scope
@@ -1174,7 +1248,7 @@ class ShareRoomHub:
             total = len(room.peers) + len(remote_map)
             color = next((color for color in _PALETTE if color not in used), _PALETTE[total % len(_PALETTE)])
         peer = room.peers[client_id] = _Participant(client_id, nickname, color, role, session_expires_at)
-        peer.user_id, peer.author_name, peer.via_token = account, author_name, via_token
+        peer.user_id, peer.author_name, peer.avatar_url, peer.via_token = account, author_name, avatar_url, via_token
         peer.compact_strokes = websocket.query_params.get("strokeCodec") == "d1"
         online = [other for other in room.peers.values() if not other.closing]
         viewports = {p.client_id: p.viewport for p in online if p.viewport}
@@ -1190,6 +1264,8 @@ class ShareRoomHub:
             **_viewer_config(share, role), "participants": room.participants(),
             "viewports": viewports,
             "followStates": follow_states,
+            "presentationMode": room.presentation_mode,
+            "presenterClientId": room.presenter_client_id,
         }
         if catch_up_truncated:
             message["catchUpTruncated"] = True
@@ -1220,6 +1296,17 @@ class ShareRoomHub:
         peer.viewport = None
         room.peers.pop(peer.client_id, None)
         if self.rooms.get(room.share["id"]) is room:
+            if room.presenter_client_id == peer.client_id:
+                room.presentation_mode = False
+                room.presenter_client_id = None
+                self._room_presenters.pop(room.share["id"], None)
+                if room.peers:
+                    room.broadcast({"type": "presentation_state", "active": False, "presenterClientId": None})
+                else:
+                    self.publish_room_broadcast(
+                        room.share["id"],
+                        {"type": "presentation_state", "active": False, "presenterClientId": None},
+                    )
             if room.peers:
                 if peer.following_client_id:
                     room.set_following(peer, None)
@@ -1249,6 +1336,7 @@ class ShareRoomHub:
 
     def close(self, share_id: str, reason: str, *, code: int = 4410, relay: bool = True) -> None:
         self._remote_peers.pop(share_id, None)
+        self._room_presenters.pop(share_id, None)
         room = self.rooms.pop(share_id, None)
         if room is not None:
             frame = _encode_frame({"type": "room-closed", "reason": reason}) if code == 4410 and room.peers else None
@@ -1877,6 +1965,30 @@ class ShareService:
         if isinstance(parsed, FollowState):
             room.set_following(peer, parsed.followingClientId)
             return
+        if isinstance(parsed, PresentationState):
+            if parsed.active:
+                room.presentation_mode = True
+                room.presenter_client_id = peer.client_id
+                if peer.following_client_id:
+                    room.set_following(peer, None)
+                event = {
+                    "type": "presentation_state", "active": True,
+                    "presenterClientId": peer.client_id, "presenterName": peer.nickname,
+                    "presenterColor": peer.color,
+                }
+                if peer.avatar_url:
+                    event["presenterAvatarUrl"] = peer.avatar_url
+                if peer.viewport:
+                    event["viewport"] = peer.viewport
+                room.broadcast(event)
+            else:
+                if peer.client_id != room.presenter_client_id and peer.role != "owner":
+                    self._socket_error(peer, "forbidden", "Only the presenter or owner can stop presentation")
+                    return
+                room.presentation_mode = False
+                room.presenter_client_id = None
+                room.broadcast({"type": "presentation_state", "active": False, "presenterClientId": None})
+            return
         if isinstance(parsed, Spotlight):
             event = {
                 "type": "spotlight", "clientId": peer.client_id, "userName": peer.nickname,
@@ -1905,6 +2017,8 @@ class ShareService:
                 peer.nickname = parsed.nickname.strip()
             if parsed.color and _COLOR_RE.fullmatch(parsed.color):
                 peer.color = parsed.color
+            if parsed.avatarUrl and peer.avatar_url is None:
+                peer.avatar_url = _sanitize_avatar_url(parsed.avatarUrl)
             if parsed.viewport and peer.active_target_id:
                 peer.viewport = {
                     "type": "viewport", **peer.identity(), "activeTargetId": peer.active_target_id,
@@ -2123,11 +2237,17 @@ class ShareService:
                 scope.cursor = latest_cursor
                 access = getattr(websocket.state, "account_access", None)
                 author_name = getattr(access, "display_name", None)
+                avatar_url = None
                 if account and not author_name and share.get("link_access") is not None:
                     author_name = await run_in_threadpool(self._member_name, account)
+                if account:
+                    avatar_url = await run_in_threadpool(self._member_avatar, account)
+                if avatar_url is None:
+                    avatar_url = _sanitize_avatar_url(websocket.query_params.get("avatarUrl"))
                 room, peer = self.hub.join(
                     websocket, share, scope, role, session_expires_at, latest_cursor=latest_cursor,
-                    catch_up_truncated=truncated, account=account, author_name=author_name, via_token=token is not None,
+                    catch_up_truncated=truncated, account=account, author_name=author_name, avatar_url=avatar_url,
+                    via_token=token is not None,
                 )
                 self._room_privacy(room, scope.privacy)
                 writer = asyncio.create_task(self._write_socket(websocket, room, peer))
@@ -2168,6 +2288,11 @@ class ShareService:
         with self.db.transaction() as run:
             profile = self.db.collaboration_profile(run, account)
             return profile["display_name"] if profile else None
+
+    def _member_avatar(self, account):
+        with self.db.transaction() as run:
+            profile = self.db.collaboration_profile(run, account)
+            return _sanitize_avatar_url(profile.get("avatar_url")) if profile else None
 
 
 

@@ -143,4 +143,55 @@ describe('PDF raster pool', () => {
     expect(size.width).toBeGreaterThanOrEqual(width * size.density - 1e-9);
     expect(size.height).toBeGreaterThanOrEqual(height * size.density - 1e-9);
   });
+
+  it('transfers pixel ownership between surfaces without double counting or disposing the transferred raster', async () => {
+    const pool = new PdfRasterPool(2, 12, 4);
+    const mounted = { priority: PdfRasterPriority.Visible };
+    const cached = { priority: PdfRasterPriority.CachedPreview };
+    const mountedDispose = vi.fn();
+    const cachedDispose = vi.fn();
+
+    await pool.schedule({ pixels: 6, surface: mounted, priority: mounted.priority, signal: newSignal(),
+      run: (_, retain) => retain(mountedDispose) }).promise;
+    expect(pool.usage.retainedPixels).toBe(6);
+
+    expect(pool.transfer(mounted, cached, cachedDispose)).toBe(true);
+    expect(mountedDispose).not.toHaveBeenCalled();
+    expect(pool.usage.retainedPixels).toBe(6);
+
+    const remounted = { priority: PdfRasterPriority.FocusedPage };
+    const remountedDispose = vi.fn();
+    expect(pool.transfer(cached, remounted, remountedDispose)).toBe(true);
+    expect(cachedDispose).not.toHaveBeenCalled();
+    expect(pool.usage.retainedPixels).toBe(6);
+
+    pool.release(remounted);
+    expect(remountedDispose).toHaveBeenCalledExactlyOnceWith(false);
+    expect(pool.usage.totalPixels).toBe(0);
+  });
+
+  it('evicts unmounted CachedPreview surfaces before Overscan surfaces regardless of insertion order', async () => {
+    const pool = new PdfRasterPool(1, 16, 4);
+    const overscan = { priority: PdfRasterPriority.Overscan };
+    const cachedPreview = { priority: PdfRasterPriority.CachedPreview };
+    const evicted: string[] = [];
+
+    // Retain overscan BEFORE cachedPreview so map insertion order has overscan first.
+    await pool.schedule({ pixels: 6, surface: overscan, priority: overscan.priority, signal: newSignal(),
+      run: (_, retain) => retain((wasEvicted) => { if (wasEvicted) evicted.push('overscan'); }) }).promise;
+    await pool.schedule({ pixels: 6, surface: cachedPreview, priority: PdfRasterPriority.Visible, signal: newSignal(),
+      run: (_, retain) => retain((wasEvicted) => { if (wasEvicted) evicted.push('cachedPreview'); }) }).promise;
+    expect(pool.usage.retainedPixels).toBe(12);
+
+    const visible = { priority: PdfRasterPriority.Visible };
+    await pool.schedule({ pixels: 6, surface: visible, priority: visible.priority, signal: newSignal(),
+      run: (_, retain) => retain(() => undefined) }).promise;
+
+    expect(evicted).toEqual(['cachedPreview']);
+    expect(pool.usage.retainedPixels).toBe(12);
+
+    pool.release(overscan);
+    pool.release(visible);
+    expect(pool.usage.totalPixels).toBe(0);
+  });
 });

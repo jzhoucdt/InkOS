@@ -2,7 +2,7 @@ import { BookOpen, LoaderCircle } from 'lucide-react';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { InkCanvas } from '../canvas/InkCanvas';
 import { useCanvasInteraction } from '../canvas/canvasInteraction';
-import { pageOffsetRatio, pauseFollowingViewport, publishRoomViewport, useDocumentFollow } from '../canvas/collabViewport';
+import { documentViewport, pauseFollowingViewport, publishRoomViewport, useDocumentFollow } from '../canvas/collabViewport';
 import { useScrollPan } from '../canvas/useScrollPan';
 import { computeWheelZoomScale, normalizeWheelDelta } from '../canvas/wheelRouter';
 import { CompanionScratchpad, ScratchpadExpandTab } from '../components/CompanionScratchpad';
@@ -13,7 +13,7 @@ import type { PdfSource } from '../pdf/PdfWorkspace';
 import { effectiveMarginPx } from '../pdf/margin';
 import { createReadingPositionWriter, readingFocusPosition, readingOffsetRatio, restoreReadingScrollTop } from '../pdf/readingPosition';
 import { pageRenderWindow } from '../pdf/pageRenderWindow';
-import { useCollabStore } from '../store/collabStore';
+import { registerLiveViewportCapturer, useCollabStore } from '../store/collabStore';
 import { selectDocumentLayers, useInkStore } from '../store/useInkStore';
 import type { CanvasTargetId, ReadingState } from '../types/ink';
 import { ClipModeBanner } from '../components/DocumentClip';
@@ -126,7 +126,7 @@ function DocxDocumentViewport({ source, document, zoom, setZoom, registerFit, re
   const reboxing = useInkStore((state) => !readOnly && state.reboxingLink?.targetId);
   const targetPrefix = `docx-page:${source.id}:`;
   const roomConnected = useCollabStore((state) => state.workspaceId === workspaceId && state.connectionStatus === 'connected');
-  const follow = useCollabStore((state) => isFocusedPane && state.workspaceId === workspaceId &&
+  const follow = useCollabStore((state) => state.workspaceId === workspaceId &&
     state.followedViewport?.activeTargetId.startsWith(targetPrefix) ? state.followedViewport : null);
   const workspace = useRef<HTMLDivElement>(null);
   const pane = useRef<HTMLDivElement>(null);
@@ -225,7 +225,7 @@ function DocxDocumentViewport({ source, document, zoom, setZoom, registerFit, re
         updateScroll(page);
         return;
       }
-    } else if (old !== view) {
+    } else if (old !== view && !follow) {
       const mouseX = anchor.current?.x ?? element.clientWidth / 2;
       const mouseY = anchor.current?.y ?? Math.min(140, element.clientHeight / 2);
       anchor.current = null;
@@ -242,19 +242,46 @@ function DocxDocumentViewport({ source, document, zoom, setZoom, registerFit, re
   }, [count, updateScroll, view, zoom]);
 
   const followedPage = follow && Math.max(1, Math.min(count, follow.page ?? Number(follow.activeTargetId.slice(targetPrefix.length))));
-  const followedFrame = followedPage ? { top: pageGap + (followedPage - 1) * view.step, height: view.height } : undefined;
-  const checkManualScroll = useDocumentFollow(follow, pane, followedFrame, visible.height, zoom, setZoom, isWriting);
+  const followedFrame = followedPage ? { top: pageGap + (followedPage - 1) * view.step, height: view.height, width: view.width } : undefined;
+  const docxContentWidth = Math.max(pane.current?.clientWidth ?? 0, view.width + sideInset * 2);
+  const checkManualScroll = useDocumentFollow(follow, pane, followedFrame, visible.height, zoom, setZoom, isWriting,
+    pane.current?.clientWidth ?? 0, docxContentWidth);
 
   useEffect(() => {
-    if (!isFocusedPane || !roomConnected) return;
+    const element = pane.current;
+    if (!element || !isFocusedPane || !roomConnected || follow || element.clientWidth <= 0 || visible.height <= 0) return;
     const { top, left, height } = visible;
     const page = Math.max(1, Math.min(count, Math.floor((top + height / 2 - pageGap / 2) / view.step) + 1));
-    const frame = { top: pageGap + (page - 1) * view.step, height: view.height };
+    const frame = { top: pageGap + (page - 1) * view.step, height: view.height, width: view.width };
     publishRoomViewport(workspaceId, `docx-page:${source.id}:${page}`, {
-      x: left, y: top - frame.top, zoom, scrollY: top, paneId,
-      pageOffsetRatio: pageOffsetRatio(top, height, frame),
+      paneId,
+      ...documentViewport(left, top, element.clientWidth, height, zoom,
+        frame, Math.max(element.clientWidth, view.width + sideInset * 2)),
     }, page);
-  }, [count, isFocusedPane, paneId, roomConnected, source.id, view.height, view.step, visible, workspaceId, zoom]);
+  }, [count, follow, isFocusedPane, paneId, roomConnected, source.id, view.height, view.step, view.width, visible, workspaceId, zoom]);
+
+  useEffect(() => {
+    if (!workspaceId) return;
+    return registerLiveViewportCapturer(() => {
+      const element = pane.current;
+      const room = useCollabStore.getState();
+      if (!element || !isFocusedPane || room.workspaceId !== workspaceId || element.clientWidth <= 0 || element.clientHeight <= 0) return null;
+      const top = element.scrollTop;
+      const left = element.scrollLeft;
+      const height = element.clientHeight;
+      const page = Math.max(1, Math.min(count, Math.floor((top + height / 2 - pageGap / 2) / view.step) + 1));
+      const frame = { top: pageGap + (page - 1) * view.step, height: view.height, width: view.width };
+      return {
+        activeTargetId: `docx-page:${source.id}:${page}`,
+        page,
+        viewport: {
+          paneId,
+          ...documentViewport(left, top, element.clientWidth, height, zoom,
+            frame, Math.max(element.clientWidth, view.width + sideInset * 2)),
+        },
+      };
+    });
+  }, [count, isFocusedPane, paneId, source.id, view.height, view.step, view.width, workspaceId, zoom]);
 
   useLayoutEffect(() => {
     const element = pane.current;
