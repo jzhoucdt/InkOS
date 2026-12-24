@@ -191,7 +191,8 @@ export const PdfPageFrame = memo(function PdfPageFrame({ pdf, docId, sourceSha, 
       clipTask.current?.abort();
       const current = activeRaster.current;
       activeRaster.current = null;
-      if (current) {
+      // An invalidated or superseded preview must not be put back by a later unmount.
+      if (current && previewBitmapCache.get(current.docId, current.pageId)?.canvas === current.canvas) {
         const { canvas, docId: cachedDocId, pageId: cachedPageId, metadata, releasePage } = current;
         if (renderedRaster.current?.canvas === canvas) renderedRaster.current = null;
         canvas.remove();

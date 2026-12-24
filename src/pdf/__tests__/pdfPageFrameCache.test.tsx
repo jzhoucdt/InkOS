@@ -118,6 +118,31 @@ describe('PdfPageFrame unified raster pool and preview cache ownership', () => {
     expect(pdfRasterPool.usage.totalPixels).toBe(0);
   });
 
+  it('does not republish an invalidated mounted preview on unmount', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({ drawImage: vi.fn() } as unknown as CanvasRenderingContext2D);
+    const { pdf } = createPdf(1);
+    const mount = document.createElement('div');
+    const root = createRoot(mount);
+    try {
+      await act(() => root.render(<CanvasInteractionProvider onOpenPdf={noop}>
+        {pageFrameElement(pdf, 'doc-invalidated', 1)}
+      </CanvasInteractionProvider>));
+      const canvas = mount.querySelector<HTMLCanvasElement>('.pdf-page-raster')!;
+      expect(previewBitmapCache.get('doc-invalidated', 1)?.canvas).toBe(canvas);
+
+      previewBitmapCache.invalidate('doc-invalidated');
+      expect(canvas.width * canvas.height).toBeGreaterThan(0);
+      await act(() => root.render(null));
+
+      expect(previewBitmapCache.get('doc-invalidated', 1)).toBeUndefined();
+      expect([canvas.width, canvas.height]).toEqual([0, 0]);
+      expect(pdfRasterPool.usage.totalPixels).toBe(0);
+    } finally {
+      await act(() => root.unmount());
+    }
+  });
+
   it('never attaches the same DOM canvas to two concurrently mounted PdfPageFrame instances', async () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     vi.stubGlobal('devicePixelRatio', 1);
