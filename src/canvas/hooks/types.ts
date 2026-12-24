@@ -143,7 +143,7 @@ export interface CanvasPointerState {
 
 export type StackEntry =
   | { id: LayerId; kind: 'pdf' | 'cards' | 'notes' }
-  | { id: string; kind: 'ink'; ids: Set<LayerId>; cache: InkTileCache; highlighter?: boolean };
+  | { id: string; kind: 'ink'; ids: Set<LayerId>; cache: InkTileCache; highlighter?: boolean; singleLayerId?: LayerId };
 
 export interface CanvasObjects {
   strokes: Stroke[];

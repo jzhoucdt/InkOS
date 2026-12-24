@@ -3,7 +3,7 @@ import { useShallow } from 'zustand/react/shallow';
 import { computePointsBBox } from '../engine/spatialIndex';
 import { AI_AUTHOR_KEY, authorFilterHelper, selectDocumentLayers, strokesWithErasePreview, useInkStore } from '../store/useInkStore';
 import { getCollabRoomClient, useCollabStore } from '../store/collabStore';
-import { isWritableLayer, resolveImageLayerId, resolveManualLayer, resolveNoteLayerId, resolveStrokeLayerId } from '../store/layers';
+import { autoLayerIdForStroke, isWritableLayer, resolveManualLayer } from '../store/layers';
 import { documentIdForTarget } from '../sync/syncClient';
 import { WorkspaceSyncContext } from '../sync/workspaceSyncUiState';
 import { MarkdownNoteLayer } from '../components/MarkdownNoteLayer';
@@ -213,18 +213,28 @@ function InkCanvasTarget({
   const [noteId, setNoteId] = useState<string | null>(null);
 
   const layerById = useMemo(() => new Map(layers.map((layer) => [layer.id, layer])), [layers]);
-  const layerOrder = useMemo(() => new Map(layers.map((layer, index) => [layer.id, index])), [layers]);
-  const layerOpacity = useMemo(() => new Map(layers.map((layer) => [layer.id, layer.opacity])), [layers]);
+  const layerOrderKey = JSON.stringify(layers.map((layer) => layer.id));
+  const layerOrder = useMemo(() => new Map((JSON.parse(layerOrderKey) as LayerId[]).map((id, index) => [id, index])), [layerOrderKey]);
+  const layerOpacityKey = JSON.stringify(layers.map((layer) => [layer.id, layer.opacity]));
+  const layerOpacity = useMemo(() => new Map<LayerId, number>(JSON.parse(layerOpacityKey)), [layerOpacityKey]);
   const authorOpacity = useCallback((stroke: Stroke) => {
     if (!highlightedAuthorId) return 1;
     const authorId = stroke.authorUserId ?? (stroke.via === 'mcp' || stroke.layerId.startsWith('ai-') ? AI_AUTHOR_KEY : null);
     return authorId === highlightedAuthorId ? 1 : 0.14;
   }, [highlightedAuthorId]);
-  const resolveLayer = useCallback((stroke: Stroke) => resolveStrokeLayerId(stroke, layers), [layers]);
-  const imageLayer = useCallback((image: { layerId?: LayerId }) => resolveImageLayerId(image, layers), [layers]);
-  const noteLayer = useCallback((note: InkSelection['notes'][number]) => resolveNoteLayerId(note, layers), [layers]);
+  const fallbackStrokeLayerId = layerOrder.has('tool:gel') ? 'tool:gel' : resolveManualLayer(layers)?.id ?? 'tool:gel';
+  const resolveLayer = useCallback((stroke: Stroke): LayerId => {
+    if (layerOrder.has(stroke.layerId)) return stroke.layerId;
+    if (stroke.layerId === 'main' || stroke.layerId === 'annotation') return autoLayerIdForStroke(stroke);
+    return fallbackStrokeLayerId;
+  }, [layerOrder, fallbackStrokeLayerId]);
+  const imageLayer = useCallback((image: { layerId?: LayerId }): LayerId =>
+    image.layerId && layerOrder.has(image.layerId) ? image.layerId : 'tool:images', [layerOrder]);
+  const noteLayer = useCallback((note: InkSelection['notes'][number]): LayerId =>
+    note.layerId && layerOrder.has(note.layerId) ? note.layerId : 'tool:text', [layerOrder]);
   const canEdit = useCallback((id: LayerId) => isWritableLayer(layerById.get(id)), [layerById]);
-  const visibleLayers = useMemo(() => new Set(layers.filter((l) => l.visible).map((l) => l.id)), [layers]);
+  const visibleLayersKey = JSON.stringify(layers.filter((l) => l.visible).map((l) => l.id));
+  const visibleLayers = useMemo(() => new Set<LayerId>(JSON.parse(visibleLayersKey)), [visibleLayersKey]);
 
   const [canvasStrokes] = useState(() => new CanvasStrokeIndex());
   const { index, order } = canvasStrokes;
@@ -439,13 +449,22 @@ function InkCanvasTarget({
     onDragOver={clipboardAndImport.handleDragOver} onDrop={clipboardAndImport.handleDrop}>
     {paper && <canvas ref={rendering.paperCanvas} className="ink-paper-canvas" {...canvasProps} />}
     {stack.flatMap((entry, idx) => {
-      if (entry.kind === 'ink') return [<canvas key={entry.id} ref={(element) => {
-        if (element) rendering.staticCanvases.current.set(entry.id, element);
-        else rendering.staticCanvases.current.delete(entry.id);
-      }} className="ink-static-canvas" data-layer-id={entry.highlighter ? 'tool:highlighter' : undefined}
-      style={entry.highlighter ? { mixBlendMode: darkPaper ? 'screen' : 'multiply' } : undefined} {...canvasProps} />,
-      ...(idx === lastInk ? [<canvas key="live" ref={rendering.liveCanvas} className="ink-live-canvas" {...canvasProps} />,
-        <canvas key="active" ref={rendering.activeCanvas} className="ink-active-canvas" {...canvasProps} />] : [])];
+      if (entry.kind === 'ink') {
+        const singleLayerId = entry.singleLayerId;
+        const singleStyle = singleLayerId !== undefined ? {
+          opacity: layerOpacity.get(singleLayerId) ?? 1,
+          ...(visibleLayers.has(singleLayerId) ? {} : { visibility: 'hidden' as const }),
+        } : undefined;
+        const blendStyle = entry.highlighter ? { mixBlendMode: (darkPaper ? 'screen' : 'multiply') as 'screen' | 'multiply' } : undefined;
+        const canvasStyle = blendStyle || singleStyle ? { ...blendStyle, ...singleStyle } : undefined;
+        return [<canvas key={entry.id} ref={(element) => {
+          if (element) rendering.staticCanvases.current.set(entry.id, element);
+          else rendering.staticCanvases.current.delete(entry.id);
+        }} className="ink-static-canvas" data-layer-id={entry.highlighter ? 'tool:highlighter' : undefined}
+        style={canvasStyle} {...canvasProps} />,
+        ...(idx === lastInk ? [<canvas key="live" ref={rendering.liveCanvas} className="ink-live-canvas" {...canvasProps} />,
+          <canvas key="active" ref={rendering.activeCanvas} className="ink-active-canvas" {...canvasProps} />] : [])];
+      }
       const position = idx < firstInk ? 'under' : idx > lastInk ? 'over' : 'between';
       const writable = canEdit(entry.id), pdf = entry.kind === 'pdf', cards = entry.kind === 'cards';
       return [<div key={`${entry.kind}:${entry.id}`} className={`ink-object-world ink-object-world-${position}`}

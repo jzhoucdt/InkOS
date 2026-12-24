@@ -5,6 +5,7 @@ import { readWorkspaceContent, workspaceContainsTarget, workspaceContentScope } 
 import { enqueueLegacyStrokeIdsForCleanup } from '../../db/legacyStrokeCleanup';
 import { loadPersonalGlyphBank } from '../../engine/personalGlyphBank';
 import { hasLegacyTranscriptionStrokeIds, stripLegacyTranscriptionStrokeIds } from '../../engine/transcriptionFingerprint';
+import { pageFrameBitmapKey, previewBitmapCache } from '../../pdf/previewBitmapCache';
 import { multiWindowSync } from '../../sync/multiWindowSync';
 import { documentIdForTarget, type SyncOperation } from '../../sync/syncClient';
 import { putCoalescedSyncOps } from '../../sync/pendingSyncOps';
@@ -373,6 +374,19 @@ export function createHydrationSlice(set: InkSetState, get: InkGetState, runtime
     await enforceWorkspaceLimit(cache, workspaceId, options?.protectWorkspaceIds);
   }
 
+  function otherWorkspaceReferencesDoc(
+    cache: WorkspaceCache,
+    workspaceId: string,
+    docId: string,
+    documents: readonly InkDocument[],
+  ): boolean {
+    return get().hydratedWorkspaceIds.some((otherId) => {
+      if (otherId === workspaceId) return false;
+      const other = cache.entries.get(otherId);
+      return Boolean(other?.scope?.docIds.has(docId) || workspaceContentScope(otherId, documents).docIds.has(docId));
+    });
+  }
+
   async function evictWorkspace(
     workspaceId: string,
     options?: { deleted?: boolean; documents?: readonly InkDocument[] },
@@ -440,6 +454,13 @@ export function createHydrationSlice(set: InkSetState, get: InkGetState, runtime
       hydratingWorkspaceIds: state.hydratingWorkspaceIds.filter((id) => id !== workspaceId),
     });
     for (const [target, session] of removedSessions) runtime.resetPublishedErasePreview(target, session);
+    const evictedDocIds = new Set(scope.docIds);
+    for (const docId of entry.scope?.docIds ?? []) evictedDocIds.add(docId);
+    for (const docId of evictedDocIds) {
+      if (otherWorkspaceReferencesDoc(cache, workspaceId, docId, state.documents)) continue;
+      previewBitmapCache.invalidate(docId);
+      previewBitmapCache.invalidate(pageFrameBitmapKey(docId));
+    }
     invalidateAnchorPreviewCache();
   }
 
