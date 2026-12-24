@@ -24,7 +24,7 @@
   background: var(--set-rail-bg);
 }
 
-.settings-rail-title, .settings-rail-nav, .settings-rail-version { position: relative; z-index: 2; }
+.settings-rail-head, .settings-rail-title, .settings-rail-nav, .settings-rail-version { position: relative; z-index: 2; }
 .settings-rail-title {
   padding: 2px 10px 6px;
   color: var(--ink-text-primary);
@@ -302,17 +302,94 @@
 .ink-desktop-updater .ink-update-endpoint .ink-glass-input[aria-invalid="true"] { border-color: var(--danger); }
 
 @media (width < 40rem) {
-  .settings-window { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
-  .settings-rail { padding: 10px 12px; border-inline-end: 0; border-bottom: 0.5px solid var(--ink-hairline); }
-  .settings-rail-title { padding-block: 0; }
-  .settings-rail-nav { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .settings-rail-group-label { grid-column: 1 / -1; }
-  .settings-tab-btn { min-height: 34px; padding: 6px; gap: 6px; font-size: var(--ink-fs-sm); }
-  .settings-rail-version { padding-block: 2px 0; }
-  .settings-header { padding: 12px 16px; }
-  .ink-settings-panel { padding-inline: 12px; }
-  .settings-control-row { flex-wrap: wrap; gap: 8px; }
-  .settings-choice-grid { grid-template-columns: minmax(0, 1fr); }
+  .settings-window {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+    overflow: hidden;
+  }
+  .settings-rail {
+    gap: 8px;
+    padding: 12px 14px 10px;
+    border-inline-end: 0;
+    border-bottom: 0.5px solid var(--ink-hairline);
+  }
+  .settings-rail-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .settings-rail-title {
+    padding: 0 2px;
+    font-size: calc(17px * var(--ink-ui-scale));
+    line-height: 1.25;
+  }
+  .settings-rail-head .ink-dialog-close-btn {
+    width: 32px;
+    height: 32px;
+  }
+  .settings-rail-nav {
+    display: flex;
+    flex-direction: row;
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    max-width: 100%;
+    overflow-x: auto;
+    overflow-y: hidden;
+    overscroll-behavior-x: contain;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+  }
+  .settings-rail-nav::-webkit-scrollbar {
+    display: none;
+  }
+  .settings-rail-group-label {
+    display: none;
+  }
+  .settings-rail-nav > .lg-sel-lens-prominent {
+    border-radius: 999px;
+  }
+  .settings-tab-btn {
+    flex: 0 0 auto;
+    min-height: 36px;
+    padding: 6px 12px;
+    gap: 6px;
+    border-radius: 999px;
+    background: var(--lg-well-bg);
+    font-size: var(--ink-fs-sm);
+    white-space: nowrap;
+  }
+  .settings-tab-btn[aria-selected="true"] {
+    background: transparent;
+  }
+  .settings-tab-icon {
+    flex: 0 0 18px;
+    width: 18px;
+    height: 18px;
+    background: transparent;
+    box-shadow: none;
+  }
+  .settings-tab-btn[aria-selected="true"] .settings-tab-icon {
+    background: transparent;
+  }
+  .settings-rail-version {
+    display: none;
+  }
+  .settings-header {
+    padding: 12px 16px;
+  }
+  .ink-settings-panel {
+    padding-inline: 12px;
+  }
+  .settings-control-row {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .settings-choice-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 .settings-lifeos-account-link {
   display: inline-flex;
