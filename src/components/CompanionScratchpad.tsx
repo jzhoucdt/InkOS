@@ -169,8 +169,8 @@ export function CompanionScratchpad({ docId, documentTitle, pageId, pinnedPageId
   const viewedTarget = useRef(targetId);
   useLayoutEffect(() => {
     viewedTarget.current = targetId;
-    memory.view(initialCamera);
-  }, [initialCamera, memory, targetId]);
+    if (savedCamera) memory.view(savedCamera);
+  }, [memory, savedCamera, targetId]);
   const saveCamera = useCallback((camera: ScratchpadCamera) => {
     if (viewedTarget.current === targetId) memory.view(camera);
     onCameraChange?.({ pageScratchpadCameras: { [effectivePageId]: camera } });

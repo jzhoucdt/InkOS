@@ -37,6 +37,19 @@ export function multiplyMatrix(a: Matrix, b: Matrix): Matrix {
   };
 }
 
+export function invertMatrix(m: Matrix): Matrix | null {
+  const det = m.a * m.d - m.b * m.c;
+  if (!Number.isFinite(det) || Math.abs(det) < 1e-12) return null;
+  return {
+    a: m.d / det,
+    b: -m.b / det,
+    c: -m.c / det,
+    d: m.a / det,
+    e: (m.c * m.f - m.d * m.e) / det,
+    f: (m.b * m.e - m.a * m.f) / det,
+  };
+}
+
 export function snapRotationRadians(radians: number, shiftKey: boolean): { radians: number; degrees: number; snapped: boolean } {
   const degrees = radians * 180 / Math.PI;
   const step = shiftKey ? 15 : 90;
