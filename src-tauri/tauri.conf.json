@@ -52,7 +52,7 @@
         "https://dl.folven.cn/folven-canvas/latest.json"
       ],
       "windows": {
-        "installMode": "passive"
+        "installMode": "quiet"
       }
     }
   }
