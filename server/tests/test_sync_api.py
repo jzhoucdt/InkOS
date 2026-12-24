@@ -711,6 +711,19 @@ def test_me_and_logout_revoke_only_the_current_session():
         assert client.get("/api/auth/me", headers=two).json() == profile
 
 
+@pytest.mark.parametrize("account", [
+    "dailyos:member",
+    "12345678-1234-4321-8765-123456789abc",
+    "12345678123443218765123456789abc",
+])
+def test_auth_me_hides_internal_account_ids(database, account):
+    app = create_app(database, require_auth=True, resolve_bearer={"session": account}.get)
+    with TestClient(app) as client:
+        response = client.get("/api/auth/me", headers={"Authorization": "Bearer session"})
+        assert response.status_code == 200
+        assert response.json() == {"accountId": account, "username": None}
+
+
 def test_resolve_bearer_supports_long_tokens_and_isolated_accounts():
     first_token = "a" * 4096
     second_token = "b" * 256
@@ -753,3 +766,45 @@ def test_resolve_bearer_supports_long_tokens_and_isolated_accounts():
         blob = f"/api/blobs/{hashlib.sha256(contents).hexdigest()}"
         assert client.put(blob, content=contents, headers=one).status_code == 200
         assert client.get(blob, headers=two).status_code == 404
+
+
+def test_pull_operations_returns_json_response_and_bypasses_jsonable_encoder(database, monkeypatch):
+    import fastapi.encoders
+    import fastapi.routing
+    from fastapi.responses import JSONResponse
+
+    app = create_app(database)
+    with TestClient(app) as client:
+        op = stroke_op("direct-json-op")
+        session_state = {"activeWorkspaceId": "workspace-1"}
+        pushed = client.post("/api/sync/ops", json={"operations": [op], "sessionState": session_state})
+        assert pushed.status_code == 200
+        cursor = pushed.json()["cursors"][0]
+
+        route = next(
+            r for r in app.routes
+            if getattr(r, "path", None) == "/api/sync/ops" and "GET" in getattr(r, "methods", set())
+        )
+        direct = route.endpoint("local", since=0, limit=1000, until=None, workspaceId=None)
+        assert isinstance(direct, JSONResponse)
+        assert direct.status_code == 200
+        assert direct.media_type == "application/json"
+        expected = {
+            "operations": [{**op, "cursor": cursor}],
+            "cursor": cursor,
+            "hasMore": False,
+            "sessionState": session_state,
+        }
+        assert json.loads(direct.body) == expected
+
+        def fail_jsonable_encoder(*args, **kwargs):
+            raise AssertionError("jsonable_encoder must not be called on GET /api/sync/ops")
+
+        monkeypatch.setattr(fastapi.routing, "jsonable_encoder", fail_jsonable_encoder)
+        monkeypatch.setattr(fastapi.encoders, "jsonable_encoder", fail_jsonable_encoder)
+
+        response = client.get("/api/sync/ops")
+        assert response.status_code == 200
+        assert response.headers["content-type"].startswith("application/json")
+        assert response.json() == expected
+
