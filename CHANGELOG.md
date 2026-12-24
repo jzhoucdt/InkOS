@@ -1,5 +1,11 @@
 # Changelog
 
+## [v0.9.2] - 2026-12-24
+
+Fixed Dexie `PrematureCommitError` (`Transaction committed too early`) when uploading >50–100 queued local strokes/ops, plus batched conflict and snapshot media hydration during workspace sync.
+
+修复离线或连续书写积压超过 50–100 条笔迹/操作后上传触发 Dexie `PrematureCommitError`（事务过早提交）的问题，并改为分批处理冲突与快照媒体水合。
+
 ## [v0.9.1] - 2026-12-22
 
 Native WebView2 window drag on Windows (fixes mouse/pen drag lockups) and elimination of the ~20 s periodic UI freeze (sync snapshot caching, cover sync storm, redundant writes).
