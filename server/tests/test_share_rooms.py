@@ -920,6 +920,75 @@ def test_follow_state_snapshot_cycle_resolution_and_disconnect(room_client):
             assert welcome(rejoined)["followStates"] == {}
 
 
+def test_viewport_extensions_and_avatar_url_sanitization(room_client):
+    client, _ = room_client
+    viewport = share_rooms.Viewport(
+        x=0, y=0, zoom=1, pageCenterXRatio=.5, visiblePageWidth=2, visiblePageHeight=3,
+    )
+    assert viewport.pageCenterXRatio == .5
+    legacy = share_rooms.Viewport(x=0, y=0, zoom=1, pageOffsetRatio=.25)
+    assert legacy.visiblePageWidth is None
+    assert share_rooms._sanitize_avatar_url("https://cdn.example/avatar.png")
+    assert share_rooms._sanitize_avatar_url("javascript:alert(1)") is None
+    token = create_share(client)["token"]
+    with client.websocket_connect(f"/api/share/{token}/ws?clientId=avatar&avatarUrl=https://cdn.example/a.png") as socket:
+        entered = welcome(socket)
+        assert entered["avatarUrl"] == "https://cdn.example/a.png"
+        assert entered["participants"][0]["avatarUrl"] == "https://cdn.example/a.png"
+
+
+def test_presentation_state_lifecycle_and_late_joiner(room_client):
+    client, _ = room_client
+    token = create_share(client)["token"]
+    url = f"/api/share/{token}/ws"
+    with client.websocket_connect(f"{url}?clientId=host&nickname=Host") as host:
+        welcome(host)
+        with client.websocket_connect(f"{url}?clientId=guest&nickname=Guest") as guest:
+            welcome(guest)
+            assert host.receive_json()["type"] == "presence"
+            host.send_json({"type": "presentation_state", "active": True})
+            started_host = host.receive_json()
+            started_guest = guest.receive_json()
+            assert started_host == started_guest
+            assert started_host["active"] is True
+            assert started_host["presenterClientId"] == "host"
+            with client.websocket_connect(f"{url}?clientId=late") as late:
+                entered = welcome(late)
+                assert entered["presentationMode"] is True
+                assert entered["presenterClientId"] == "host"
+                assert host.receive_json()["type"] == guest.receive_json()["type"] == "presence"
+            host.send_json({"type": "presentation_state", "active": False})
+            assert host.receive_json()["type"] == "presence"
+            assert guest.receive_json()["type"] == "presence"
+            assert host.receive_json() == guest.receive_json() == {
+                "type": "presentation_state", "active": False, "presenterClientId": None,
+            }
+
+
+def test_presenter_disconnect_ends_presentation(room_client):
+    client, _ = room_client
+    token = create_share(client)["token"]
+    url = f"/api/share/{token}/ws"
+    with client.websocket_connect(f"{url}?clientId=host") as host:
+        welcome(host)
+        with client.websocket_connect(f"{url}?clientId=guest") as guest:
+            welcome(guest)
+            assert host.receive_json()["type"] == "presence"
+            host.send_json({"type": "presentation_state", "active": True})
+            assert host.receive_json()["type"] == guest.receive_json()["type"] == "presentation_state"
+        # guest leaves, leaving host as presenter. Reconnect a guest to exercise host disconnect below.
+    with client.websocket_connect(f"{url}?clientId=presenter") as presenter:
+        welcome(presenter)
+        with client.websocket_connect(f"{url}?clientId=listener") as listener:
+            welcome(listener)
+            assert presenter.receive_json()["type"] == "presence"
+            presenter.send_json({"type": "presentation_state", "active": True})
+            assert presenter.receive_json()["type"] == listener.receive_json()["type"] == "presentation_state"
+            # Listener remains to observe the presenter's automatic end.
+            presenter.close()
+            assert listener.receive_json() == {"type": "presentation_state", "active": False, "presenterClientId": None}
+
+
 def assert_closed(socket, code):
     with pytest.raises(WebSocketDisconnect) as closed:
         socket.receive_json()
