@@ -316,6 +316,7 @@ describe('multiplayer overlays', () => {
       act(() => {
         canvas.dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: -80, clientX: 20, clientY: 30 }));
       });
+      publishFrame();
       expect(useCollabStore.getState()).toMatchObject({ followingClientId: teammate.clientId, followPaused: true });
       expect(onCameraChange).toHaveBeenCalledTimes(1);
       expect(onCameraChange.mock.calls[0][0].zoom).toBeGreaterThan(3);

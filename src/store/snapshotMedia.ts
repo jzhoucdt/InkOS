@@ -44,6 +44,7 @@ export function extractSnapshotMediaHashes(payload: WorkspaceSnapshotPayload): s
 export async function readSnapshotMetadata(ids: readonly string[], db = inkDb, includeMedia = false): Promise<SnapshotMetadataRow[]> {
   if (!ids.length) return [];
   const cached = await db.kv.bulkGet(ids.map(snapshotMetaKey));
+  const canWrite = !Dexie.currentTransaction || Dexie.currentTransaction.mode === 'readwrite';
   const rows: SnapshotMetadataRow[] = [];
   for (const [index, id] of ids.entries()) {
     const metadata = cached[index]?.value as SnapshotMetadataRow | undefined;
@@ -55,9 +56,11 @@ export async function readSnapshotMetadata(ids: readonly string[], db = inkDb, i
     const stored = await db.workspaceSnapshots.get(id);
     if (!stored) continue;
     const row = snapshotMetadata(stored);
-    if (!stored.cloudOnly) row.mediaHashes = extractSnapshotMediaHashes((await decodeStoredWorkspaceSnapshot(stored)).payload);
+    if (!stored.cloudOnly && (canWrite || includeMedia)) {
+      row.mediaHashes = extractSnapshotMediaHashes((await decodeStoredWorkspaceSnapshot(stored)).payload);
+    }
     row.contentHash = metadata?.contentHash;
-    await cacheSnapshotMetadata(row, db);
+    if (canWrite) await cacheSnapshotMetadata(row, db);
     rows.push(row);
   }
   return rows;
@@ -105,22 +108,26 @@ export function snapshotContentHash(json: string): Promise<string> {
   return Dexie.currentTransaction ? Dexie.waitFor(digest) : digest;
 }
 
-async function mediaHashes(items: readonly SnapshotImage[], cache: boolean): Promise<Map<string, string>> {
+export async function persistSnapshotMediaBlobs(mediaBlobs: ReadonlyMap<string, string>, db = inkDb): Promise<void> {
+  if (!mediaBlobs.size) return;
+  const entries = [...mediaBlobs.entries()];
+  const write = async () => {
+    await Promise.all(entries.map(async ([value, hash]) => {
+      const key = mediaPrefix + hash;
+      if (!(await db.kv.where('key').equals(key).count())) await db.kv.add({ key, value });
+    }));
+  };
+  if (Dexie.currentTransaction) await write();
+  else await db.transaction('rw', db.kv, write);
+}
+
+async function mediaHashes(items: readonly SnapshotImage[], cache: boolean, db = inkDb): Promise<Map<string, string>> {
   const inline = [...new Set(items.map(({ imageDataUrl }) => imageDataUrl).filter((url) => url.startsWith('data:image/')))];
   if (!inline.length) return new Map();
   const hashing = Promise.all(inline.map(async (url) => [url, await sha256Text(url)] as const));
-  const hashes = await (Dexie.currentTransaction ? Dexie.waitFor(hashing) : hashing);
-  if (cache) {
-    const write = async () => {
-      await Promise.all(hashes.map(async ([value, hash]) => {
-        const key = mediaPrefix + hash;
-        if (!(await inkDb.kv.where('key').equals(key).count())) await inkDb.kv.add({ key, value });
-      }));
-    };
-    if (Dexie.currentTransaction) await write();
-    else await inkDb.transaction('rw', inkDb.kv, write);
-  }
-  return new Map(hashes);
+  const hashes = new Map(await (Dexie.currentTransaction ? Dexie.waitFor(hashing) : hashing));
+  if (cache) await persistSnapshotMediaBlobs(hashes, db);
+  return hashes;
 }
 
 function stripMedia<T extends SnapshotImage>(items: readonly T[], hashes: ReadonlyMap<string, string>): T[] {
@@ -141,13 +148,31 @@ function snapshotPageFrameReferences(payload: WorkspaceSnapshotPayload): Pick<Wo
   ) } : {};
 }
 
-export async function dehydrateSnapshotPayload(payload: WorkspaceSnapshotPayload): Promise<WorkspaceSnapshotPayload> {
-  const hashes = await mediaHashes([...Object.values(payload.clipsByTarget).flat(), ...Object.values(payload.imagesByTarget).flat()], true);
-  const stripGroup = <T extends SnapshotImage>(groups: Record<string, T[]>) => Object.fromEntries(
-    Object.entries(groups).map(([targetId, items]) => [targetId, stripMedia(items, hashes)]),
+export async function prepareDehydratedSnapshotPayload(
+  payload: WorkspaceSnapshotPayload,
+): Promise<{ payload: WorkspaceSnapshotPayload; mediaBlobs: Map<string, string> }> {
+  const mediaBlobs = await mediaHashes(
+    [...Object.values(payload.clipsByTarget).flat(), ...Object.values(payload.imagesByTarget).flat()],
+    false,
   );
-  return { ...payload, ...snapshotPageFrameReferences(payload),
-    clipsByTarget: stripGroup(payload.clipsByTarget), imagesByTarget: stripGroup(payload.imagesByTarget) };
+  const stripGroup = <T extends SnapshotImage>(groups: Record<string, T[]>) => Object.fromEntries(
+    Object.entries(groups).map(([targetId, items]) => [targetId, stripMedia(items, mediaBlobs)]),
+  );
+  return {
+    payload: {
+      ...payload,
+      ...snapshotPageFrameReferences(payload),
+      clipsByTarget: stripGroup(payload.clipsByTarget),
+      imagesByTarget: stripGroup(payload.imagesByTarget),
+    },
+    mediaBlobs,
+  };
+}
+
+export async function dehydrateSnapshotPayload(payload: WorkspaceSnapshotPayload): Promise<WorkspaceSnapshotPayload> {
+  const prepared = await prepareDehydratedSnapshotPayload(payload);
+  await persistSnapshotMediaBlobs(prepared.mediaBlobs);
+  return prepared.payload;
 }
 
 export async function rehydrateSnapshotMedia<T extends SnapshotImage>(items: readonly T[], table: 'clips' | 'images'): Promise<T[]> {
