@@ -4,9 +4,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { suiteConfig } from '../../config/suiteConfig';
 import { CloudAuthModal } from '../CloudAuthModal';
 
-const { settings, runtime, invoke, setWorkspaceSettings } = vi.hoisted(() => ({
+const { settings, runtime, invoke, openExternalUrl, setWorkspaceSettings } = vi.hoisted(() => ({
   settings: { serverUrl: '', syncMode: 'local' as 'local' | 'cloud' | 'self-hosted', syncEnabled: false, authToken: '', accountId: undefined as string | undefined },
-  runtime: { platform: 'web' as 'web' | 'tauri' }, invoke: vi.fn(), setWorkspaceSettings: vi.fn((patch: object) => Object.assign(settings, patch)),
+  runtime: { platform: 'web' as 'web' | 'tauri' }, invoke: vi.fn(), openExternalUrl: vi.fn().mockResolvedValue(undefined), setWorkspaceSettings: vi.fn((patch: object) => Object.assign(settings, patch)),
 }));
 
 vi.mock('../../store/useInkStore', () => ({
@@ -17,6 +17,7 @@ vi.mock('../../store/useInkStore', () => ({
 vi.mock('../../sync/workspaceSync', () => ({ assertWorkspaceSyncAccount: vi.fn() }));
 vi.mock('../../sync/localSafetySnapshot', () => ({ ensurePreCloudMergeSafetySnapshot: vi.fn(async () => undefined) }));
 vi.mock('../../runtime/adapter', () => ({ runtimeAdapter: runtime }));
+vi.mock('../../runtime/externalUrl', () => ({ openExternalUrl }));
 vi.mock('@tauri-apps/api/core', async (importOriginal) => ({ ...await importOriginal<typeof import('@tauri-apps/api/core')>(), invoke }));
 
 const configPath = '/api/id/config';
@@ -83,11 +84,32 @@ afterEach(() => {
   request.mockReset();
   initCaptcha.mockReset();
   invoke.mockReset();
+  openExternalUrl.mockReset().mockResolvedValue(undefined);
   delete suiteConfig.cloud;
   window.sessionStorage.clear();
 });
 
 describe('cloud authentication modal', () => {
+  it('defaults to phone SMS without a legacy phone endpoint and lets users switch to either password method', async () => {
+    request.mockImplementation(async (input) => path(input) === configPath ? Response.json({ captcha_enabled: false }) : missing());
+    modal();
+    expect(await screen.findByRole('radio', { name: '手机短信', checked: true })).toBeTruthy();
+    expect(screen.getByLabelText('手机号')).toBeTruthy();
+    expect(screen.getByLabelText('短信验证码')).toBeTruthy();
+    expect(screen.queryByLabelText('密码')).toBeNull();
+    expect(screen.queryByLabelText('邮箱')).toBeNull();
+
+    fireEvent.click(screen.getByRole('radio', { name: '手机密码' }));
+    expect(screen.getByLabelText('手机号')).toBeTruthy();
+    expect(screen.getByLabelText('密码')).toBeTruthy();
+    expect(screen.queryByLabelText('短信验证码')).toBeNull();
+
+    fireEvent.click(screen.getByRole('radio', { name: '邮箱密码' }));
+    expect(screen.getByLabelText('邮箱')).toBeTruthy();
+    expect(screen.getByLabelText('密码')).toBeTruthy();
+    expect(screen.queryByLabelText('手机号')).toBeNull();
+  });
+
   it.each([undefined, commercial])('omits the server input and resolves the automatic web origin for %o', async (cloud) => {
     suiteConfig.cloud = cloud;
     request.mockImplementation(async (input) => path(input) === configPath ? Response.json({ captcha_enabled: false }) : missing());
@@ -115,7 +137,6 @@ describe('cloud authentication modal', () => {
     });
     const click = vi.spyOn(HTMLButtonElement.prototype, 'click');
     const view = modal();
-    fireEvent.click(screen.getByRole('radio', { name: '手机短信' }));
     sendCode();
     await waitFor(() => expect(calls(configPath)).toHaveLength(1));
     expect(calls(smsPath)).toHaveLength(0);
@@ -144,7 +165,7 @@ describe('cloud authentication modal', () => {
   it('opens the popup for registration and shows red feedback only after a failed verification', async () => {
     request.mockImplementation(async (input) => {
       if (path(input) === configPath) return Response.json({ brand_name: 'Ink ID', signup_mode: 'open', captcha: captchaConfig });
-      if (path(input) === smsPath) return calls(smsPath).length === 1
+       if (path(input) === smsPath) return calls(smsPath).length <= 2
         ? Response.json({ detail: { code: 'CAPTCHA_REQUIRED', message: '请先完成人机验证' } }, { status: 400 })
         : Response.json({ ok: true });
       return missing();
@@ -159,12 +180,72 @@ describe('cloud authentication modal', () => {
     await act(async () => {
       await expect(captchaVerifyCallback('rejected-verification')).resolves.toEqual({ captchaResult: false, bizResult: false });
     });
+    expect(screen.queryByRole('alert')).toBeNull();
+    await act(async () => {
+      await expect(captchaVerifyCallback('rejected-interactive-verification')).resolves.toEqual({ captchaResult: false, bizResult: false });
+    });
     expect(screen.getByRole('alert').textContent).toBe('人机验证未通过，请重试');
     await act(async () => {
       await expect(captchaVerifyCallback('accepted-verification')).resolves.toEqual({ captchaResult: true, bizResult: true });
     });
     expect(screen.queryByRole('alert')).toBeNull();
-    expect(payload(calls(smsPath)[1])).toEqual({ phone: `+86${phone}`, purpose: 'register', captcha_verify_param: 'accepted-verification' });
+    expect(payload(calls(smsPath)[2])).toEqual({ phone: `+86${phone}`, purpose: 'register', captcha_verify_param: 'accepted-verification' });
+  });
+
+  it('opens the configured HTTPS invite application page in the external browser', async () => {
+    const applyUrl = 'https://apply.example.test/request-invite';
+    request.mockImplementation(async (input) => path(input) === configPath
+      ? Response.json({ signup_mode: 'invite', apply_url: applyUrl }) : missing());
+    modal();
+    await screen.findByRole('heading', { name: '织野账号 · Folven ID' });
+    fireEvent.click(screen.getByRole('radio', { name: '注册' }));
+
+    const link = await screen.findByRole('button', { name: '没有邀请码？前往申请 ↗' });
+    fireEvent.click(link);
+    await waitFor(() => expect(openExternalUrl).toHaveBeenCalledWith(applyUrl));
+  });
+
+  it('uses the official invite application fallback and suppresses unsafe application URLs', async () => {
+    suiteConfig.cloud = { enabled: true, defaultServerUrl: 'https://official.example.test', authMode: 'password' };
+    request.mockImplementation(async (input) => path(input) === configPath
+      ? Response.json({ signup_mode: 'invite' }) : missing());
+    modal();
+    await screen.findByRole('heading', { name: '织野账号 · Folven ID' });
+    fireEvent.click(screen.getByRole('radio', { name: '注册' }));
+    fireEvent.click(await screen.findByRole('button', { name: '没有邀请码？前往申请 ↗' }));
+    await waitFor(() => expect(openExternalUrl).toHaveBeenCalledWith('https://lcnixm01o0ez.feishu.cn/share/base/shrcn5lSmYj5lI6uV4ov9tAeMop'));
+
+    cleanup();
+    openExternalUrl.mockClear();
+    request.mockImplementation(async (input) => path(input) === configPath
+      ? Response.json({ signup_mode: 'invite', apply_url: 'javascript:alert(1)' }) : missing());
+    modal();
+    fireEvent.click(await screen.findByRole('radio', { name: '注册' }));
+    await waitFor(() => expect(screen.getByLabelText('邀请码')).toBeTruthy());
+    expect(screen.queryByRole('button', { name: '没有邀请码？前往申请 ↗' })).toBeNull();
+    expect(openExternalUrl).not.toHaveBeenCalled();
+  });
+
+  it('does not expose an HTTP invite application URL', async () => {
+    request.mockImplementation(async (input) => path(input) === configPath
+      ? Response.json({ signup_mode: 'invite', apply_url: 'http://apply.example.test/request-invite' }) : missing());
+    modal();
+    await screen.findByRole('heading', { name: '织野账号 · Folven ID' });
+    fireEvent.click(screen.getByRole('radio', { name: '注册' }));
+    await waitFor(() => expect(screen.getByLabelText('邀请码')).toBeTruthy());
+    expect(screen.queryByRole('button', { name: '没有邀请码？前往申请 ↗' })).toBeNull();
+    expect(openExternalUrl).not.toHaveBeenCalled();
+  });
+
+  it('labels Folven ID authentication as a server account in self-hosted mode', async () => {
+    settings.serverUrl = 'https://self-hosted.example.test';
+    settings.syncMode = 'self-hosted';
+    request.mockImplementation(async (input) => path(input) === configPath
+      ? Response.json({ signup_mode: 'invite', captcha_enabled: false }) : missing());
+    modal();
+
+    expect(await screen.findByRole('heading', { name: '服务器账号' })).toBeTruthy();
+    expect(screen.queryByRole('heading', { name: '织野账号 · Folven ID' })).toBeNull();
   });
 
   it('silently refreshes stale config when a direct SMS call returns CAPTCHA_REQUIRED', async () => {

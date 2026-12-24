@@ -17,9 +17,9 @@ import { AUTO_CLOUD_MEDIA_MAX_BYTES, MAX_CLOUD_BLOB_BYTES } from '../transferCon
 import { SESSION_STATE_TIMEOUT_MS } from '../syncClient';
 import {
   createSyncClient, createSyncOperation, normalizeSyncUrl, SyncHttpError,
-  type DiskSnapshot, type RemoteOperation, type SyncOperation,
+  type DiskSnapshot, type RemoteOperation, type SyncOperation, type SyncProgress,
 } from '../syncClient';
-import { assertWorkspaceSyncAccount, downloadDocumentBlob, prepareOwnerRoomOperation, syncWorkspace,
+import { assertWorkspaceSyncAccount, downloadDocumentBlob, ownerRoomVersionScope, prepareOwnerRoomOperation, syncWorkspace,
   BlobUploadError, waitForBlobRetry, type WorkspaceSnapshot } from '../workspaceSync';
 
 const config = { serverUrl: 'https://sync.example.test', authToken: 'test-session', accountId: 'test-account' };
@@ -144,6 +144,67 @@ describe('cloud sync', () => {
     vi.unstubAllGlobals();
     await flushLibrary();
     await inkDb.delete();
+  });
+
+  it('skips the ownership write transaction when all documents are owned or ineligible', async () => {
+    const owner = JSON.stringify([config.serverUrl, config.accountId]);
+    const owned = { ...newDocument('board', 'Owned', 'owned'), ownerAccountId: owner };
+    const foreign = { ...newDocument('board', 'Foreign', 'foreign'), ownerAccountId: 'another-account' };
+    const device = { ...newDocument('board', 'Device', 'device'), syncState: 'local-only' as const };
+    const foreignChild = { ...newDocument('board', 'Foreign child', 'foreign-child'), parentWorkspaceId: foreign.id };
+    const deviceChild = { ...newDocument('board', 'Device child', 'device-child'), parentWorkspaceId: device.id };
+    const starter = { ...newDocument('board', 'Starter', 'default'), updatedAt: 0 };
+    await inkDb.documents.bulkPut([owned, foreign, device, foreignChild, deviceChild, starter]);
+    api();
+    const transaction = vi.spyOn(inkDb, 'transaction');
+    const documentWrites = vi.spyOn(inkDb.documents, 'bulkPut');
+    const folderWrites = vi.spyOn(inkDb.folders, 'bulkPut');
+    try {
+      await syncWorkspace(config);
+      expect(transaction).not.toHaveBeenCalledWith('rw', [inkDb.documents, inkDb.folders], expect.any(Function));
+      expect(documentWrites).not.toHaveBeenCalled();
+      expect(folderWrites).not.toHaveBeenCalled();
+      expect(await inkDb.documents.bulkGet([device.id, foreignChild.id, deviceChild.id, starter.id]))
+        .toEqual([device, foreignChild, deviceChild, starter]);
+    } finally {
+      transaction.mockRestore();
+      documentWrites.mockRestore();
+      folderWrites.mockRestore();
+    }
+  });
+
+  it('sizes each operation group once and respects UTF-8 bytes, oversized operations and the batch count limit', async () => {
+    const cloud = api();
+    const doc = newDocument('board', 'Study', 'batching');
+    await inkDb.documents.put(doc);
+    await syncWorkspace(config);
+    cloud.fetchMock.mockClear();
+
+    const text = ['界'.repeat(270_000), '界'.repeat(270_000), 'a'.repeat(1_600_000),
+      ...Array.from({ length: 76 }, () => 'small')];
+    const queued = text.map((content, index) => {
+      const id = `note-${index}`;
+      return createSyncOperation('notes', doc.id, id, { id, targetId: `board:${doc.id}`, text: content });
+    });
+    await inkDb.syncOps.bulkPut(queued);
+    const progress: SyncProgress[] = [];
+    const encode = vi.spyOn(TextEncoder.prototype, 'encode');
+    try {
+      await syncWorkspace(config, undefined, { onProgress: (event) => progress.push(event) });
+      const sized = encode.mock.calls.flatMap(([value]) => value?.startsWith('{"opId":')
+        ? [JSON.parse(value).opId as string] : []);
+      expect(sized).toEqual(queued.map(({ opId }) => opId));
+    } finally {
+      encode.mockRestore();
+    }
+    const requests = cloud.fetchMock.mock.calls.flatMap(([input, init]) =>
+      new URL(input).pathname === '/api/sync/ops' && init?.method === 'POST'
+        ? [(JSON.parse(String(init.body)) as { operations: SyncOperation[] }).operations] : []);
+    expect(requests.map((batch) => batch.length)).toEqual([1, 1, 1, 75, 1]);
+    expect(requests.flat().map(({ opId }) => opId)).toEqual(queued.map(({ opId }) => opId));
+    expect(progress.filter(({ stage }) => stage === 'push').map(({ batchIndex, batchCount }) => [batchIndex, batchCount]))
+      .toEqual([1, 1, 2, 2, 3, 3, 4, 4, 5, 5].map((index) => [index, 5]));
+    expect(await inkDb.syncOps.count()).toBe(0);
   });
 
   it('syncs selection colors from one device to another and keeps an incremental clear over stale replays', async () => {
@@ -350,7 +411,9 @@ describe('cloud sync', () => {
     expect(await syncWorkspace(config)).toEqual({ cursor: 7, changed: true });
     expect(await inkDb.documents.get(book.id)).toMatchObject({ sourceSha256: hash, folderId: 'folder' });
     expect(await inkDb.documents.get(docx.id)).toMatchObject({ kind: 'docx', sourceSha256: hash });
-    expect(await inkDb.folders.get(folder.id)).toEqual({ ...folder, ownerAccountId: config.accountId });
+    expect(await inkDb.folders.get(folder.id)).toEqual({
+      ...folder, ownerAccountId: JSON.stringify([config.serverUrl, config.accountId]),
+    });
     expect(await inkDb.strokes.get(sampleStroke.id)).toMatchObject(sampleStroke);
     expect((await inkDb.strokes.get(sampleStroke.id))?.points).toEqual([]);
     expect(await inkDb.notes.get('notes')).toMatchObject({ targetId: sampleStroke.targetId });
@@ -873,6 +936,8 @@ describe('cloud sync', () => {
     const cloud = api();
     const book = newDocument('board', 'Legacy board', 'book');
     cloud.remote(createSyncOperation('documents', book.id, book.id, book, book.updatedAt));
+    const legacyScope = await ownerRoomVersionScope({ ...config, accountId: undefined });
+    await inkDb.kv.put({ key: `workspace-sync-owner:${legacyScope}`, value: config.accountId });
     await syncWorkspace({ ...config, accountId: undefined });
     await syncWorkspace(config);
     await syncWorkspace({ ...config, authToken: 'refreshed-session' });
@@ -1001,5 +1066,60 @@ describe('cloud sync', () => {
       .toEqual(['flush', 'push', 'pull', 'done']);
     expect(pushIndex).toBeGreaterThan(0);
     expect(pullIndex).toBeGreaterThan(pushIndex);
+  });
+
+  it('pushes >100 queued stroke ops alongside a document/starter op without Dexie PrematureCommitError', async () => {
+    const cloud = api();
+    const board = newDocument('board', 'Field Notes', 'study');
+    const storedBoard = {
+      ...board,
+      workspace: {
+        version: 1 as const,
+        isStudyWorkspace: true as const,
+        layout: 'single' as const,
+        ratios: {
+          'split-2': [0.5, 0.5] as [number, number],
+          'split-3-t': { leftWidth: 0.5, leftTopHeight: 0.5 },
+          'split-3-col': [1 / 3, 1 / 3, 1 / 3] as [number, number, number],
+        },
+        panes: [],
+        focusedPaneId: 'pane-1',
+        focusedDocId: null,
+        resources: [],
+        groups: [{ id: 'g-1', name: 'Group 1', order: 0 }],
+      },
+    };
+    await inkDb.documents.put(storedBoard);
+    await syncWorkspace(config);
+
+    // Queue >100 stroke ops (exceeding Dexie ZONE_ECHO_LIMIT = 100) followed by
+    // a legacy queued document op (without workspace.groups) and a default-board op.
+    const ops: SyncOperation[] = [];
+    const baseTs = Date.now() + 100;
+    for (let i = 0; i < 120; i++) {
+      const id = `stroke-${String(i).padStart(3, '0')}`;
+      ops.push(createSyncOperation('strokes', storedBoard.id, id, { ...sampleStroke, id }, baseTs + i));
+    }
+    const { groups: _omitted, ...workspaceWithoutGroups } = storedBoard.workspace;
+    ops.push(createSyncOperation('documents', storedBoard.id, storedBoard.id, {
+      ...storedBoard,
+      updatedAt: baseTs + 200,
+      workspace: workspaceWithoutGroups,
+    }, baseTs + 200));
+    ops.push(createSyncOperation('strokes', 'default', 'starter-stroke', {
+      ...sampleStroke,
+      id: 'starter-stroke',
+      targetId: 'board:default',
+    }, baseTs + 201));
+    await inkDb.syncOps.bulkPut(ops);
+
+    const stages: string[] = [];
+    await syncWorkspace(config, undefined, { onProgress: ({ stage }) => stages.push(stage) });
+
+    expect(stages).toContain('push');
+    expect(stages.at(-1)).toBe('done');
+    expect(await inkDb.syncOps.count()).toBe(0);
+    const pushedDoc = cloud.pushed.find((op) => op.collection === 'documents' && op.entityId === storedBoard.id);
+    expect((pushedDoc?.value as { workspace?: { groups?: unknown[] } })?.workspace?.groups).toEqual(storedBoard.workspace.groups);
   });
 });
