@@ -1,17 +1,32 @@
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { Copy, Minus, Square, X } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { isTauriDesktopRuntime } from '../runtime/windowManager';
+import { useCallback, useEffect, useRef, useState, type PointerEvent } from 'react';
+import { isTauriDesktopRuntime, isWindowsTauriDesktopRuntime } from '../runtime/windowManager';
 import './windowControls.css';
 
 function reportWindowError(error: unknown) {
   console.warn('Window controls:', error);
 }
 
+const noDragSelector = 'button, a, input, select, textarea, [role="button"], [data-no-drag], .folven-window-controls';
+
+function isDragTarget(target: EventTarget | null): boolean {
+  return !(target instanceof Element) || !target.closest(noDragSelector);
+}
+
 export function WindowDragRegion() {
-  return isTauriDesktopRuntime()
-    ? <div className="folven-window-drag-region" data-tauri-drag-region aria-hidden="true" />
-    : null;
+  if (!isTauriDesktopRuntime()) return null;
+  if (isWindowsTauriDesktopRuntime()) {
+    return <div className="folven-window-drag-region" data-window-drag-mode="native-region" aria-hidden="true" />;
+  }
+  const onPointerDown = (event: PointerEvent<HTMLDivElement>) => {
+    if (event.pointerType === 'mouse') return;
+    if (!event.isPrimary || event.button !== 0 || !isDragTarget(event.target)) return;
+    event.preventDefault();
+    void getCurrentWindow().startDragging().catch(reportWindowError);
+  };
+  return <div className="folven-window-drag-region" data-tauri-drag-region aria-hidden="true"
+    onPointerDown={onPointerDown} />;
 }
 
 export function WindowControls({ className = '' }: { className?: string }) {

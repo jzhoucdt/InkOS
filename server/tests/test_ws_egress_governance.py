@@ -41,7 +41,12 @@ def _drain_queue(peer: share_rooms._Participant) -> list[dict]:
     while not peer.queue.empty():
         payload, _ = peer.queue.get_nowait()
         if payload is not None:
-            items.append(json.loads(payload) if isinstance(payload, str) else payload)
+            if isinstance(payload, share_rooms._EncodedFrame):
+                items.append(json.loads(payload.text))
+            elif isinstance(payload, str):
+                items.append(json.loads(payload))
+            else:
+                items.append(payload)
     return items
 
 
@@ -76,8 +81,8 @@ def test_broadcast_pre_serializes_once_per_codec_variant(monkeypatch):
         else:
             raw, code = peer.queue.get_nowait()
             assert code is None
-            assert isinstance(raw, str)
-            assert json.loads(raw)["type"] == "cursor"
+            assert isinstance(raw, share_rooms._EncodedFrame)
+            assert json.loads(raw.text)["type"] == "cursor"
 
     # Op broadcast across mixed compact/legacy peers should serialize at most once per variant (2 total).
     calls = 0

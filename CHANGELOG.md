@@ -1,5 +1,17 @@
 # Changelog
 
+## [v0.9.2] - 2026-12-24
+
+Fixed Dexie `PrematureCommitError` (`Transaction committed too early`) when uploading >50–100 queued local strokes/ops, plus batched conflict and snapshot media hydration during workspace sync.
+
+修复离线或连续书写积压超过 50–100 条笔迹/操作后上传触发 Dexie `PrematureCommitError`（事务过早提交）的问题，并改为分批处理冲突与快照媒体水合。
+
+## [v0.9.1] - 2026-12-22
+
+Native WebView2 window drag on Windows (fixes mouse/pen drag lockups) and elimination of the ~20 s periodic UI freeze (sync snapshot caching, cover sync storm, redundant writes).
+
+使用 Windows WebView2 原生窗口拖拽（修复鼠标/笔拖动卡死），并消除约 20 秒一次的周期性界面卡顿（同步快照缓存、封面同步风暴、冗余写入）。
+
 ## [v0.9.0] - 2026-12-21
 
 **Folven Canvas Public Beta** — Multimodal study desk (PDFs, lecture videos, web panes, notes, and 120Hz handwriting with spatial anchors), expandable PDF margins, 18 native spatial MCP tools writing strictly into an isolated AI layer, live multi-user collaboration with time-machine replay, standalone Docker self-hosting with built-in auth and `/mcp`, silent desktop updater with `min_server_version` anti-brick gate, and video full-bleed / fullscreen playback.
