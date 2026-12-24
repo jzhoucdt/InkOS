@@ -15,6 +15,17 @@ export interface CollabParticipant {
   role: 'owner' | 'guest';
   activeTargetId?: CanvasTargetId;
   page?: number;
+  avatarUrl?: string;
+}
+
+export function sanitizeAvatarUrl(value: unknown): string | undefined {
+  if (typeof value !== 'string' || value.length === 0 || value.length > 2048) return undefined;
+  try {
+    const url = new URL(value);
+    return url.protocol === 'https:' || url.protocol === 'http:' ? value : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 interface ShareConfig {
@@ -307,6 +318,9 @@ export interface RemoteViewportEvent extends Omit<LiveIdentity, 'nickname' | 'co
     x: number; y: number; zoom: number; scrollY?: number; paneId?: string;
     centerX?: number; centerY?: number; visibleWidth?: number; visibleHeight?: number;
     pageOffsetRatio?: number;
+    pageCenterXRatio?: number;
+    visiblePageWidth?: number;
+    visiblePageHeight?: number;
   };
 }
 
@@ -322,7 +336,8 @@ export interface SpotlightEvent {
 export interface CollabEvents {
   welcome: ShareConfig & { type: 'welcome'; clientId: string; role: 'owner' | 'guest'; nickname: string; color: string;
     shareId: string; workspaceId: string; participants: CollabParticipant[]; blobHashes?: string[]; cursor?: number; catchUpTruncated?: boolean;
-    strokeCodec?: 'd1'; viewports?: Record<string, RemoteViewportEvent>; followStates?: Record<string, string> };
+    strokeCodec?: 'd1'; viewports?: Record<string, RemoteViewportEvent>; followStates?: Record<string, string>;
+    presentationMode?: boolean; presenterClientId?: string | null };
   presence: { type: 'presence'; participants: CollabParticipant[] };
   cursor: CursorEvent;
   'stroke-live': StrokeLiveEvent;
@@ -334,6 +349,8 @@ export interface CollabEvents {
   viewport_request: { type: 'viewport_request'; clientId: string; targetClientId?: string };
   spotlight: SpotlightEvent;
   follow_state: { type: 'follow_state'; clientId: string; followingClientId: string | null };
+  presentation_state: { type: 'presentation_state'; active: boolean; presenterClientId: string | null; presenterName?: string;
+    presenterColor?: string; presenterAvatarUrl?: string; viewport?: RemoteViewportEvent };
   'room-config': ShareConfig & { type: 'room-config' };
   'room-closed': { type: 'room-closed'; reason: 'revoked' | 'rotated' };
   error: { type: 'error'; code: string; opId?: string; detail: string };
@@ -341,7 +358,7 @@ export interface CollabEvents {
 }
 
 type LiveInput<T> = Omit<T, keyof LiveIdentity | 'type'>;
-type RoomOptions = OwnerAuth & { nickname: string; clientId?: string; color?: string } & (
+export type RoomOptions = OwnerAuth & { nickname: string; clientId?: string; color?: string; avatarUrl?: string } & (
   { mode: 'owner'; shareId: string } | { mode: 'guest'; token: string; sessionToken?: string; cursor?: number }
 );
 
@@ -354,7 +371,7 @@ const frameEncoder = new TextEncoder();
 const maxPointsPerFrame = 512;
 const clientEvents = new Set([
   'welcome', 'presence', 'cursor', 'stroke-live', 'laser', 'op', 'op-ack', 'viewport',
-  'viewport_request', 'spotlight', 'follow_state',
+  'viewport_request', 'spotlight', 'follow_state', 'presentation_state',
   'room-config', 'room-closed', 'error',
 ]);
 const terminalCodes: Record<number, string> = { 4401: 'unauthorized', 4402: 'payment-required', 4403: 'forbidden',
@@ -478,6 +495,8 @@ export class CollabRoomClient {
       url.searchParams.set('strokeCodec', 'd1');
       if (this.identity.clientId) url.searchParams.set('clientId', this.identity.clientId);
       if (this.identity.color) url.searchParams.set('color', this.identity.color);
+      const avatarUrl = sanitizeAvatarUrl(options.avatarUrl);
+      if (avatarUrl) url.searchParams.set('avatarUrl', avatarUrl);
       if (options.mode === 'guest') {
         url.searchParams.set('cursor', String(this.bootstrapCursor));
         if (options.sessionToken) url.searchParams.set('session', options.sessionToken);
@@ -612,6 +631,10 @@ export class CollabRoomClient {
   sendSpotlight(): void {
     this.refreshViewport();
     if (this.joined) this.send({ type: 'spotlight' });
+  }
+
+  sendPresentationState(active: boolean): void {
+    if (this.joined) this.send({ type: 'presentation_state', active });
   }
 
   private flushStroke(strokeId: string): void {

@@ -4,7 +4,7 @@ import type { PDFDataRangeTransport, PDFDocumentProxy } from 'pdfjs-dist';
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { isEditing, useCanvasSurfaceCommands } from '../canvas/canvasInteraction';
-import { pageOffsetRatio, pauseFollowingViewport, publishRoomViewport, useDocumentFollow } from '../canvas/collabViewport';
+import { documentViewport, pauseFollowingViewport, publishRoomViewport, useDocumentFollow } from '../canvas/collabViewport';
 import { useScrollPan } from '../canvas/useScrollPan';
 import { computeWheelZoomScale, normalizeWheelDelta, ROUTED_WHEEL_EVENT, type WheelInput } from '../canvas/wheelRouter';
 import { CompanionScratchpad, ScratchpadExpandTab } from '../components/CompanionScratchpad';
@@ -13,7 +13,7 @@ import { createScratchpadCameraMemory } from '../components/scratchpadCamera';
 import { useSpatialLinkContext } from '../components/spatialLinkContext';
 import { indexPdfPageAnchors, resolveAnchorJump, scratchpadPageIdOf, scratchpadTargetId, type ScratchpadAnchor } from '../components/scratchpadAnchors';
 import { inkDb } from '../db/inkDb';
-import { useCollabStore } from '../store/collabStore';
+import { registerLiveViewportCapturer, useCollabStore } from '../store/collabStore';
 import { openDockTarget } from '../store/library';
 import { useTransferStore } from '../store/transferStore';
 import { selectCanRedo, selectCanUndo, useInkStore } from '../store/useInkStore';
@@ -378,7 +378,7 @@ function PdfDocumentViewport({ source, loaded, zoom, setZoom, registerFit, onCli
   const workspaceId = linkContext?.workspaceId;
   const targetPrefix = `pdf-page:${source.id}:`;
   const roomConnected = useCollabStore((state) => state.workspaceId === workspaceId && state.connectionStatus === 'connected');
-  const follow = useCollabStore((state) => isFocusedPane && state.workspaceId === workspaceId &&
+  const follow = useCollabStore((state) => state.workspaceId === workspaceId &&
     state.followedViewport?.activeTargetId.startsWith(targetPrefix) ? state.followedViewport : null);
   const focused = useRef(isFocusedPane);
   focused.current = isFocusedPane;
@@ -481,7 +481,7 @@ function PdfDocumentViewport({ source, loaded, zoom, setZoom, registerFit, onCli
 
   const saveAnchor = useCallback((x?: number, y?: number, index?: number) => {
     const element = pane.current;
-    if (!element || isPanning.current) return;
+    if (!element || isPanning.current || (useCollabStore.getState().followingClientId && !useCollabStore.getState().followPaused)) return;
     const current = currentView.current;
     const mouseX = x ?? element.clientWidth / 2;
     const mouseY = y ?? (element.scrollTop < pageGap ? 0 : Math.min(120, element.clientHeight / 2));
@@ -621,7 +621,7 @@ function PdfDocumentViewport({ source, loaded, zoom, setZoom, registerFit, onCli
       pageLock.current = null;
       reportedPage.current = null;
     }
-    if ((currentView.current.zoom !== zoom || currentView.current.margin !== margin) && !anchor.current) saveAnchor();
+    if ((currentView.current.zoom !== zoom || currentView.current.margin !== margin) && !anchor.current && !follow) saveAnchor();
     currentView.current = { layout, margin, zoom, pages };
     pendingZoom.current = zoom;
     if (isPanning.current) { updateScroll(); return; }
@@ -681,20 +681,44 @@ function PdfDocumentViewport({ source, loaded, zoom, setZoom, registerFit, onCli
     const pageIndex = pages.findIndex(({ id }) => id === stableId);
     return layout.frames[pageIndex >= 0 ? pageIndex : (follow.page ?? 0) - 1];
   }, [follow, layout, pages, targetPrefix]);
-  const checkManualScroll = useDocumentFollow(follow, pane, followedFrame, scroll.height, zoom, setZoom, isWriting);
+  const checkManualScroll = useDocumentFollow(follow, pane, followedFrame, scroll.height, zoom, setZoom, isWriting,
+    pane.current?.clientWidth ?? 0, Math.max(layout.width, pane.current?.clientWidth ?? 0));
 
   useEffect(() => {
     const element = pane.current;
-    if (!element || !roomConnected || !isFocusedPane || liveMarginRef.current !== null) return;
+    if (!element || !roomConnected || !isFocusedPane || follow || liveMarginRef.current !== null) return;
     const index = currentPage - 1;
     const page = pages[index];
     const frame = layout.frames[index];
-    if (!page || !frame) return;
+    if (!page || !frame || element.clientWidth <= 0 || element.clientHeight <= 0) return;
     publishRoomViewport(workspaceId, `pdf-page:${source.id}:${page.id}`, {
-      x: element.scrollLeft, y: element.scrollTop - frame.top, zoom, scrollY: element.scrollTop, paneId,
-      pageOffsetRatio: pageOffsetRatio(element.scrollTop, element.clientHeight, frame),
+      paneId,
+      ...documentViewport(element.scrollLeft, element.scrollTop, element.clientWidth, element.clientHeight, zoom,
+        frame, Math.max(layout.width, element.clientWidth)),
     }, index + 1);
-  }, [currentPage, isFocusedPane, layout, pages, paneId, roomConnected, scroll, source.id, workspaceId, zoom]);
+  }, [currentPage, follow, isFocusedPane, layout, pages, paneId, roomConnected, scroll, source.id, workspaceId, zoom]);
+
+  useEffect(() => {
+    if (!workspaceId) return;
+    return registerLiveViewportCapturer(() => {
+      const element = pane.current;
+      const room = useCollabStore.getState();
+      if (!element || !isFocusedPane || room.workspaceId !== workspaceId || element.clientWidth <= 0 || element.clientHeight <= 0) return null;
+      const index = Math.max(0, Math.min(pages.length - 1, currentPage - 1));
+      const page = pages[index];
+      const frame = layout.frames[index];
+      if (!page || !frame) return null;
+      return {
+        activeTargetId: `pdf-page:${source.id}:${page.id}`,
+        page: index + 1,
+        viewport: {
+          paneId,
+          ...documentViewport(element.scrollLeft, element.scrollTop, element.clientWidth, element.clientHeight, zoom,
+            frame, Math.max(layout.width, element.clientWidth)),
+        },
+      };
+    });
+  }, [currentPage, isFocusedPane, layout, pages, paneId, source.id, workspaceId, zoom]);
 
   useLayoutEffect(() => {
     const element = pane.current;
