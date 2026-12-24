@@ -205,7 +205,7 @@ fn trusted_release_url(raw: &str) -> Result<Url, String> {
         _ => false,
     };
     if !trusted {
-        return Err("更新源必须来自 InkOS 官方发布源".to_owned());
+        return Err("更新源必须来自 素幅 · Folven Canvas 官方发布源".to_owned());
     }
     if let Ok(address) = host.parse::<std::net::IpAddr>() {
         if address.is_loopback() || address.is_unspecified() || address.is_multicast() {
@@ -371,12 +371,26 @@ pub(crate) async fn download_update(
     if !config.has_pubkey {
         return Err("Updater signing public key is not configured".to_owned());
     }
+    let progress = Arc::new(Mutex::new(DownloadProgress::default()));
     let updater = app
         .updater_builder()
         .endpoints(endpoints.clone())
         .map_err(|error| format!("Invalid updater endpoint: {error}"))?
         .configure_client(|client| client.https_only(true))
-        .version_comparator(|current, release| current.cmp_precedence(&release.version).is_lt())
+        .version_comparator(|current, release| current.cmp_precedence(&release.version).is_lt());
+    #[cfg(windows)]
+    let updater = {
+        let app = app.clone();
+        let progress = Arc::clone(&progress);
+        updater.on_before_exit(move || {
+            progress
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .emit(&app, "restarting");
+            app.cleanup_before_exit();
+        })
+    };
+    let updater = updater
         .build()
         .map_err(|error| format!("Could not initialize signed updater: {error}"))?;
     let Some(update) = updater
@@ -399,7 +413,6 @@ pub(crate) async fn download_update(
             version: Some(update.version),
         });
     }
-    let progress = Arc::new(Mutex::new(DownloadProgress::default()));
     let callback_progress = Arc::clone(&progress);
     let callback_app = app.clone();
     let bytes = update

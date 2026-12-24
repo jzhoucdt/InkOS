@@ -102,6 +102,10 @@ function openPopup(
     let instance: CaptchaInstance | undefined;
     let settled = false;
     let verifying = false;
+    let attempts = 0;
+    let completed = false;
+    let bizError = false;
+    let failureReported = false;
     let wasVisible = false;
     let dismissed = false;
     let initResolved = false;
@@ -121,14 +125,25 @@ function openPopup(
       }
       document.getElementById(triggerId)?.click();
     };
+    const reportPendingFailure = () => {
+      if (failureReported || completed || bizError || attempts < 1) return;
+      failureReported = true;
+      onFailure();
+    };
+    const dismiss = () => {
+      dismissed = true;
+      if (!verifying) {
+        reportPendingFailure();
+        cancel();
+      }
+    };
     const observer = new MutationObserver(() => {
       const visible = isPopupVisible();
       if (visible) {
         wasVisible = true;
         window.clearTimeout(openTimer);
       } else if (wasVisible) {
-        dismissed = true;
-        if (!verifying) finish(false);
+        dismiss();
       }
     });
     const openTimer = window.setTimeout(() => finish(false, new AliyunCaptchaSdkError()), 15_000);
@@ -176,26 +191,35 @@ function openPopup(
         slideStyle: { width: Math.min(320, window.innerWidth - 48), height: 40 },
         captchaVerifyCallback: async (param: string): Promise<CaptchaResult> => {
           if (settled || verifying) return failed;
-          if (typeof param !== 'string' || !param.trim()) { onFailure(); return failed; }
+          if (typeof param !== 'string' || !param.trim()) {
+            if (!failureReported) { failureReported = true; onFailure(); }
+            return failed;
+          }
+          attempts += 1;
           window.clearTimeout(openTimer);
           verifying = true;
           try {
             if (await verify(param)) {
+              completed = true;
               if (!settled) resultTimer = window.setTimeout(() => finish(true), 100);
               return { captchaResult: true, bizResult: true };
             }
             verifying = false;
-            if (!settled) onFailure();
-            if (dismissed) cancel();
+            if (!settled && attempts >= 2) reportPendingFailure();
+            if (dismissed) { reportPendingFailure(); cancel(); }
             return failed;
           } catch (reason) {
+            bizError = true;
+            completed = true;
             if (!settled) resultTimer = window.setTimeout(() => finish(false, reason), 0);
             return { captchaResult: true, bizResult: false };
           }
         },
         onBizResultCallback: () => undefined,
-        onFail: () => { if (!settled) onFailure(); },
-        onClose: () => { dismissed = true; if (!verifying) cancel(); },
+        onFail: () => {
+          if (!settled && !failureReported) { failureReported = true; onFailure(); }
+        },
+        onClose: dismiss,
         getInstance: (value: CaptchaInstance) => {
           if (settled) { destroyInstance(value); return; }
           instance = value;

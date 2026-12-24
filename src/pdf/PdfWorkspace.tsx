@@ -22,6 +22,7 @@ import { LiquidSurface } from '../ui/glass/LiquidSurface';
 import { PdfPageFrame, type PageFrame, type PageSize } from './PdfPageFrame';
 import { effectiveMarginPx } from './margin';
 import { PdfRasterPriority } from './pdfRasterPool';
+import { prepareRasterBlob, registerPdfRasterSource } from './pdfRasterBackend';
 import { createReadingPositionWriter, readingFocusPosition, readingOffsetRatio, restoreReadingScrollTop } from './readingPosition';
 import { pageRenderWindow } from './pageRenderWindow';
 import { listPdfPages, resolveActivePdfPage, VIRTUAL_PDF_PAGE_SIZE, type OrderedPdfPage } from './pdfPageOrder';
@@ -192,7 +193,10 @@ export const PdfWorkspace = memo(function PdfWorkspace({ source, zoom, setZoom, 
     const controller = new AbortController();
     const range = source.rangeTransport instanceof InkPdfRangeTransport ? source.rangeTransport.fork() : source.rangeTransport;
     let task: ReturnType<typeof loadPdf> | undefined;
+    let releaseRaster: (() => void) | undefined;
     const destroyTask = () => {
+      releaseRaster?.();
+      releaseRaster = undefined;
       const current = task;
       task = undefined;
       return current?.destroy().catch(() => undefined);
@@ -203,6 +207,9 @@ export const PdfWorkspace = memo(function PdfWorkspace({ source, zoom, setZoom, 
       // pdf.js transfers the input buffer to its worker. Sibling panes reuse the original.
       task = loadPdf(input instanceof Uint8Array ? input.slice() : input);
       const pdf = await task.promise;
+      controller.signal.throwIfAborted();
+      const blob = input instanceof Uint8Array && prepareRasterBlob(input);
+      if (blob) releaseRaster = registerPdfRasterSource(pdf, blob, source?.sha256);
       return { pdf, firstPage: await pdf.getPage(1), transport: input instanceof InkPdfRangeTransport ? input : undefined };
     }
     const fallback = async (error: unknown) => {

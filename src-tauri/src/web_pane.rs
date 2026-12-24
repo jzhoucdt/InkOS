@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
     net::Ipv4Addr,
+    path::PathBuf,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -227,6 +228,7 @@ impl Anchor {
 struct Pane {
     label: String,
     bounds: Bounds,
+    profile_id: String,
     page: Arc<Mutex<PageState>>,
 }
 
@@ -259,8 +261,31 @@ pub(crate) struct WebPaneRegistry {
     lifecycle: tokio::sync::Mutex<()>,
 }
 
+fn fnv1a_64(bytes: &[u8], seed: u64) -> u64 {
+    let mut hash = seed;
+    for &b in bytes {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
+}
+
+fn profile_id(scope: Option<&str>) -> String {
+    let Some(raw) = scope.map(str::trim).filter(|s| !s.is_empty()) else {
+        return "local".into();
+    };
+    let a = fnv1a_64(raw.as_bytes(), 0xcbf29ce484222325);
+    let b = fnv1a_64(raw.as_bytes(), 0x84222325cbf29ce4);
+    format!("acct-{a:016x}{b:016x}")
+}
+
+fn web_panes_root(webview: &Webview) -> Result<PathBuf, String> {
+    let base = webview.path().app_local_data_dir().map_err(message)?;
+    Ok(base.join("web-panes"))
+}
+
 impl WebPaneRegistry {
-    fn insert(&self, key: PaneKey, bounds: Bounds) -> Result<Pane, String> {
+    fn insert(&self, key: PaneKey, bounds: Bounds, profile_id: String) -> Result<Pane, String> {
         let mut panes = self.panes.lock().unwrap();
         if panes.contains_key(&key) {
             return Err("Web pane is already open".into());
@@ -268,10 +293,35 @@ impl WebPaneRegistry {
         let pane = Pane {
             label: format!("study-{}-{}", key.0, key.1),
             bounds,
+            profile_id,
             page: Arc::default(),
         };
         panes.insert(key, pane.clone());
         Ok(pane)
+    }
+
+    fn take_window(&self, label: &str) -> Vec<(PaneKey, Pane)> {
+        let mut panes = self.panes.lock().unwrap();
+        let keys: Vec<PaneKey> = panes
+            .keys()
+            .filter(|(owner, _)| owner == label)
+            .cloned()
+            .collect();
+        keys.into_iter()
+            .filter_map(|key| panes.remove(&key).map(|pane| (key, pane)))
+            .collect()
+    }
+
+    fn take_profile(&self, target_profile: Option<&str>) -> Vec<Pane> {
+        let mut panes = self.panes.lock().unwrap();
+        let keys: Vec<PaneKey> = panes
+            .iter()
+            .filter(|(_, pane)| target_profile.is_none_or(|id| pane.profile_id == id))
+            .map(|(key, _)| key.clone())
+            .collect();
+        keys.into_iter()
+            .filter_map(|key| panes.remove(&key))
+            .collect()
     }
 
     fn get(&self, key: &PaneKey) -> Result<Pane, String> {
@@ -333,6 +383,7 @@ pub(crate) async fn web_pane_open(
     url: String,
     bounds: Bounds,
     on_navigation: Channel<NavigationState>,
+    profile_scope: Option<String>,
 ) -> Result<(), String> {
     let url = validate_url(&url)?;
     let key = pane_key(&webview, pane_id)?;
@@ -340,11 +391,15 @@ pub(crate) async fn web_pane_open(
     if bounds.hidden() {
         return Err("Web pane has no visible area".into());
     }
+    let profile = profile_id(profile_scope.as_deref());
+    let data_dir = web_panes_root(&webview)?.join(&profile);
+    std::fs::create_dir_all(&data_dir).map_err(message)?;
     let _guard = registry.lifecycle.lock().await;
-    let pane = registry.insert(key.clone(), bounds)?;
+    let pane = registry.insert(key.clone(), bounds, profile)?;
     let owner = webview.clone();
     let popup_pane = pane.clone();
     let builder = WebviewBuilder::new(pane.label.clone(), WebviewUrl::External(url))
+        .data_directory(data_dir)
         .on_navigation(allowed)
         .on_new_window(move |url, _| {
             redirect_popup(url, |destination| {
@@ -514,6 +569,49 @@ pub(crate) async fn web_pane_close(
             view.close().map_err(message)?;
         }
         registry.remove(&key);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub(crate) async fn web_pane_close_all(
+    webview: Webview,
+    registry: State<'_, WebPaneRegistry>,
+) -> Result<(), String> {
+    let _guard = registry.lifecycle.lock().await;
+    let removed = registry.take_window(webview.label());
+    for (_, pane) in removed {
+        if let Ok(view) = child(&webview, &pane) {
+            let _ = view.close();
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub(crate) async fn web_pane_clear_profile(
+    webview: Webview,
+    registry: State<'_, WebPaneRegistry>,
+    profile_scope: Option<String>,
+) -> Result<(), String> {
+    let root = web_panes_root(&webview)?;
+    let target = profile_scope
+        .as_deref()
+        .map(|raw| profile_id(Some(raw)));
+    let _guard = registry.lifecycle.lock().await;
+    let panes = registry.take_profile(target.as_deref());
+    for pane in panes {
+        if let Some(view) = webview.app_handle().get_webview(&pane.label) {
+            let _ = view.clear_all_browsing_data();
+            let _ = view.close();
+        }
+    }
+    let dir = match target {
+        Some(id) => root.join(id),
+        None => root,
+    };
+    if dir.exists() {
+        let _ = std::fs::remove_dir_all(&dir);
     }
     Ok(())
 }
@@ -933,9 +1031,9 @@ mod tests {
         let registry = WebPaneRegistry::default();
         let first = ("main".to_owned(), "a".to_owned());
         let other = ("popout-b".to_owned(), "a".to_owned());
-        let pane = registry.insert(first.clone(), bounds()).unwrap();
-        assert!(registry.insert(first.clone(), bounds()).is_err());
-        let second = registry.insert(other.clone(), bounds()).unwrap();
+        let pane = registry.insert(first.clone(), bounds(), profile_id(None)).unwrap();
+        assert!(registry.insert(first.clone(), bounds(), profile_id(None)).is_err());
+        let second = registry.insert(other.clone(), bounds(), profile_id(None)).unwrap();
         assert_ne!(pane.label, second.label);
         assert_eq!(registry.get(&first).unwrap().bounds, bounds());
         registry.remove_window("popout-b");
