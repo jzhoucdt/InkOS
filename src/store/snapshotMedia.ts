@@ -151,16 +151,25 @@ export async function dehydrateSnapshotPayload(payload: WorkspaceSnapshotPayload
 }
 
 export async function rehydrateSnapshotMedia<T extends SnapshotImage>(items: readonly T[], table: 'clips' | 'images'): Promise<T[]> {
-  return Promise.all(items.map(async (item) => {
+  const missing = items.filter((item) => !item.imageDataUrl);
+  if (!missing.length) return [...items];
+  const hashKeys = [...new Set(missing.flatMap(({ imageBlobHash }) => imageBlobHash ? [mediaPrefix + imageBlobHash] : []))];
+  const [liveRows, cachedRows] = await Promise.all([
+    inkDb[table].bulkGet(missing.map(({ id }) => id)),
+    hashKeys.length ? inkDb.kv.bulkGet(hashKeys) : Promise.resolve([]),
+  ]);
+  const liveById = new Map(liveRows.flatMap((row) => row ? [[row.id, row]] : []));
+  const cachedByKey = new Map(cachedRows.flatMap((row) => row ? [[row.key, row.value]] : []));
+  return items.map((item) => {
     if (item.imageDataUrl) return item;
-    const live = await inkDb[table].get(item.id);
+    const live = liveById.get(item.id);
     if (!item.imageBlobHash) return live?.imageDataUrl ? { ...item, imageDataUrl: live.imageDataUrl } : item;
-    const cached = await inkDb.kv.get(mediaPrefix + item.imageBlobHash);
+    const cached = cachedByKey.get(mediaPrefix + item.imageBlobHash);
     // A live row can retain its ID after its pixels change. Prefer the captured bytes when available.
-    const imageDataUrl = typeof cached?.value === 'string' && cached.value !== live?.imageDataUrl
-      ? cached.value : live?.imageDataUrl ?? '';
+    const imageDataUrl = typeof cached === 'string' && cached !== live?.imageDataUrl
+      ? cached : live?.imageDataUrl ?? '';
     return { ...item, imageDataUrl };
-  }));
+  });
 }
 
 export async function rehydrateSnapshotPayload(payload: WorkspaceSnapshotPayload): Promise<WorkspaceSnapshotPayload> {

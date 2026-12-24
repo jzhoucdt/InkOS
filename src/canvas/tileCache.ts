@@ -21,6 +21,34 @@ const maxBatch = 256;
 const maxTilesPerPaint = 512;
 // Give the rasterizer room to antialias paths crossing a tile boundary.
 const bitmapGutter = 32;
+const maxQueryPadding = 16;
+
+function geometryZoomBucket(cameraZoom: number): number {
+  if (cameraZoom >= .75) return 1;
+  if (cameraZoom >= .5) return .5;
+  if (cameraZoom >= .25) return .25;
+  if (cameraZoom >= .125) return .125;
+  return .0625;
+}
+
+function queryPaddingForScale(screenScale: number): number {
+  const needed = Math.min(maxQueryPadding, 1 / screenScale);
+  if (needed <= 1) return 1;
+  if (needed <= 2) return 2;
+  if (needed <= 4) return 4;
+  if (needed <= 8) return 8;
+  return maxQueryPadding;
+}
+
+function tileBitmapDimensions(scale: number, gutter: number): { width: number; height: number } {
+  const size = Math.ceil(tileSize * scale) + 2 * gutter;
+  return { width: size, height: size };
+}
+
+function tileWorldBounds(tile: Pick<Tile, 'x' | 'y'>, scale: number, gutter: number): BBox {
+  const pad = gutter / scale;
+  return { minX: tile.x - pad, minY: tile.y - pad, maxX: tile.x + tileSize + pad, maxY: tile.y + tileSize + pad };
+}
 
 interface Content {
   strokes: readonly Stroke[];
@@ -65,8 +93,7 @@ function drawLayerStroke(ctx: CanvasRenderingContext2D | OffscreenCanvasRenderin
 interface Bitmap {
   canvas: HTMLCanvasElement | OffscreenCanvas | ImageBitmap;
   scale: number;
-  phaseX: number;
-  phaseY: number;
+  gutter: number;
   zoom: number;
 }
 
@@ -74,6 +101,7 @@ interface Tile {
   x: number;
   y: number;
   bounds: BBox;
+  padding: number;
   strokes: Stroke[];
   glowRadius: number;
   bitmap?: Bitmap;
@@ -94,8 +122,8 @@ interface TilePlacement {
   top: number;
   width: number;
   height: number;
-  phaseX: number;
-  phaseY: number;
+  exactX: number;
+  exactY: number;
   gutter: number;
 }
 
@@ -112,6 +140,7 @@ interface PaintedFrame {
   height: number;
   zoom: number;
   rasterZoom: number;
+  zoomSettled: boolean;
   visible: VisibleTile[];
   ink: ViewportInk;
   focused?: ReadonlySet<string>;
@@ -134,22 +163,58 @@ interface LiveInk {
   geometry: PreparedStrokeGeometry;
 }
 
-const mountedCaches = new Map<InkTileCache, () => void>();
+interface MountedCacheEntry {
+  invalidate: () => void;
+  offscreen: boolean;
+  lastUsedAt: number;
+  lastUsedSeq: number;
+}
 
-function enforceGlobalPixelBudget(): void {
+let cacheAccessSeq = 0;
+const mountedCaches = new Map<InkTileCache, MountedCacheEntry>();
+
+function touchMountedCache(cache: InkTileCache): void {
+  const entry = mountedCaches.get(cache);
+  if (!entry) return;
+  entry.lastUsedAt = performance.now();
+  entry.lastUsedSeq = ++cacheAccessSeq;
+}
+
+export function setTileCacheVisibility(cache: InkTileCache, offscreen: boolean): void {
+  const entry = mountedCaches.get(cache);
+  if (!entry) return;
+  entry.offscreen = offscreen;
+  if (!offscreen) {
+    entry.lastUsedAt = performance.now();
+    entry.lastUsedSeq = ++cacheAccessSeq;
+  }
+}
+
+export function enforceGlobalPixelBudget(): void {
   let total = 0;
   for (const cache of mountedCaches.keys()) total += cache.stats().bytes / 4;
   if (total <= globalPixelBudget) return;
-  for (const cache of mountedCaches.keys()) {
+  const ordered = [...mountedCaches.entries()].sort(([, a], [, b]) =>
+    Number(b.offscreen) - Number(a.offscreen) ||
+    a.lastUsedAt - b.lastUsedAt ||
+    a.lastUsedSeq - b.lastUsedSeq
+  );
+  for (const [cache] of ordered) {
     if (total <= globalPixelBudget) break;
     const before = cache.stats().bytes / 4;
+    if (before <= 0) continue;
     cache.evictToPixelBudget(Math.max(0, Math.floor(before - (total - globalPixelBudget))));
     total -= before - cache.stats().bytes / 4;
   }
 }
 
-export function registerTileCache(cache: InkTileCache, invalidate: () => void): () => void {
-  mountedCaches.set(cache, invalidate);
+export function registerTileCache(cache: InkTileCache, invalidate: () => void, offscreen = false): () => void {
+  mountedCaches.set(cache, {
+    invalidate,
+    offscreen,
+    lastUsedAt: performance.now(),
+    lastUsedSeq: ++cacheAccessSeq,
+  });
   return () => { mountedCaches.delete(cache); cache.clear(); };
 }
 
@@ -168,24 +233,24 @@ export function getCanvasRenderStats() {
 }
 
 export function clearTileCaches(): void {
-  for (const [cache, invalidate] of mountedCaches) {
+  for (const [cache, { invalidate }] of mountedCaches) {
     cache.clear();
     invalidate();
   }
 }
 
 function tilePlacement(tile: Tile, scale: number, offsetX: number, offsetY: number): TilePlacement {
-  const x = tile.x * scale + offsetX;
-  const y = tile.y * scale + offsetY;
-  // Integer edges assign device pixels to a single tile. The phase keeps the ink's subpixel placement.
-  const left = Math.round(x);
-  const top = Math.round(y);
+  const exactX = tile.x * scale + offsetX;
+  const exactY = tile.y * scale + offsetY;
+  // Integer edges assign device pixels to a single tile; source offsets in blit preserve exact subpixel alignment.
+  const left = Math.round(exactX);
+  const top = Math.round(exactY);
   return {
     left, top,
     width: Math.round((tile.x + tileSize) * scale + offsetX) - left,
     height: Math.round((tile.y + tileSize) * scale + offsetY) - top,
-    phaseX: x - left,
-    phaseY: y - top,
+    exactX,
+    exactY,
     gutter: Math.max(bitmapGutter, Math.ceil(tile.glowRadius * scale)),
   };
 }
@@ -194,9 +259,9 @@ function rasterize(tile: Tile, placement: TilePlacement, scale: number, zoom: nu
   geometry: (stroke: Stroke) => PreparedStrokeGeometry | undefined, previous: Bitmap['canvas'] | null | undefined = tile.bitmap?.canvas,
   onDraw = () => {},
   start = 0, end = tile.strokes.length): Bitmap | undefined {
-  const { width, height, phaseX, phaseY, gutter } = placement;
+  const { gutter } = placement;
   let canvas = previous && 'getContext' in previous ? previous : undefined;
-  const bitmapWidth = width + 2 * gutter, bitmapHeight = height + 2 * gutter;
+  const { width: bitmapWidth, height: bitmapHeight } = tileBitmapDimensions(scale, gutter);
   if (canvas?.width !== bitmapWidth || canvas.height !== bitmapHeight) {
     canvas = undefined;
   }
@@ -216,12 +281,12 @@ function rasterize(tile: Tile, placement: TilePlacement, scale: number, zoom: nu
     ctx.resetTransform();
     ctx.clearRect(0, 0, bitmapWidth, bitmapHeight);
   }
-  ctx.setTransform(scale, 0, 0, scale, gutter + phaseX - tile.x * scale, gutter + phaseY - tile.y * scale);
+  ctx.setTransform(scale, 0, 0, scale, gutter - tile.x * scale, gutter - tile.y * scale);
   for (let i = start; i < end; i++) {
     const stroke = tile.strokes[i];
     if (drawLayerStroke(ctx, content, stroke, geometry(stroke))) onDraw();
   }
-  return { canvas, scale, phaseX, phaseY, zoom };
+  return { canvas, scale, gutter, zoom };
 }
 
 function releaseCanvas(canvas: Bitmap['canvas'] | undefined): void {
@@ -249,9 +314,19 @@ function tilePixelCount(tile: Tile): number {
 }
 
 function matchesPlacement(bitmap: Bitmap | undefined, placement: TilePlacement, scale: number, zoom: number): boolean {
-  return bitmap !== undefined && bitmap.scale === scale && bitmap.zoom === zoom &&
-    bitmap.canvas.width === placement.width + 2 * placement.gutter && bitmap.canvas.height === placement.height + 2 * placement.gutter &&
-    Math.abs(bitmap.phaseX - placement.phaseX) < 1e-8 && Math.abs(bitmap.phaseY - placement.phaseY) < 1e-8;
+  if (!bitmap || bitmap.scale !== scale || bitmap.zoom !== zoom || bitmap.gutter !== placement.gutter) return false;
+  const { width, height } = tileBitmapDimensions(scale, placement.gutter);
+  return bitmap.canvas.width === width && bitmap.canvas.height === height;
+}
+
+function canBlitScaled(bitmap: Bitmap | undefined, placement: TilePlacement, screenScale: number): bitmap is Bitmap {
+  if (!bitmap || bitmap.scale <= 0 || screenScale <= 0) return false;
+  const ratio = bitmap.scale / screenScale;
+  const sx = bitmap.gutter + (placement.left - placement.exactX) * ratio;
+  const sy = bitmap.gutter + (placement.top - placement.exactY) * ratio;
+  const sw = placement.width * ratio;
+  const sh = placement.height * ratio;
+  return sx >= 0 && sy >= 0 && sx + sw <= bitmap.canvas.width && sy + sh <= bitmap.canvas.height;
 }
 
 function intersect(a: BBox, b: BBox): BBox | undefined {
@@ -293,6 +368,27 @@ function reorderedStrokes(previous: readonly Stroke[], current: readonly Stroke[
     cursor = previousIndices[cursor];
   }
   return common.flatMap(({ stroke }, index) => stable.has(index) ? [] : [stroke]);
+}
+
+function isPureTailDelta(
+  previous: readonly Stroke[],
+  current: readonly Stroke[],
+  changes: { removed: readonly Stroke[]; inserted: readonly Stroke[] },
+): boolean {
+  const { removed, inserted } = changes;
+  if (!removed.length && inserted.length > 0 && previous.length + inserted.length === current.length) {
+    for (let i = 0; i < inserted.length; i++) {
+      if (current[previous.length + i] !== inserted[i]) return false;
+    }
+    return true;
+  }
+  if (!inserted.length && removed.length > 0 && previous.length - removed.length === current.length) {
+    for (let i = 0; i < removed.length; i++) {
+      if (previous[current.length + i] !== removed[i]) return false;
+    }
+    return true;
+  }
+  return false;
 }
 
 type InkFootprint = Pick<LiveInk, 'stroke' | 'geometry' | 'bounds' | 'snappedShape' | 'rulerSnap'>;
@@ -352,8 +448,39 @@ function worldBounds(frame: Pick<PaintedFrame, 'screenScale' | 'offsetX' | 'offs
     maxX: (region.maxX - offsetX + pad) / screenScale, maxY: (region.maxY - offsetY + pad) / screenScale };
 }
 
+function isSubsequence(subset: readonly Stroke[], superset: readonly Stroke[]): boolean {
+  if (subset.length > superset.length) return false;
+  let j = 0;
+  for (let i = 0; i < subset.length; i++) {
+    const target = subset[i];
+    while (j < superset.length && superset[j] !== target) j++;
+    if (j === superset.length) return false;
+    j++;
+  }
+  return true;
+}
+
 function sameBounds(a: BBox, b: BBox): boolean {
   return a.minX === b.minX && a.minY === b.minY && a.maxX === b.maxX && a.maxY === b.maxY;
+}
+
+function sameLayerSet(a: ReadonlySet<LayerId>, b: ReadonlySet<LayerId>): boolean {
+  if (a === b) return true;
+  if (a.size !== b.size) return false;
+  for (const id of a) if (!b.has(id)) return false;
+  return true;
+}
+
+function sameBandLayerOpacity(
+  before: ReadonlyMap<LayerId, number> | undefined,
+  after: ReadonlyMap<LayerId, number> | undefined,
+  layers: ReadonlySet<LayerId>,
+): boolean {
+  if (before === after) return true;
+  for (const id of layers) {
+    if ((before?.get(id) ?? 1) !== (after?.get(id) ?? 1)) return false;
+  }
+  return true;
 }
 
 function contentShown(content: Content, stroke: Stroke): boolean {
@@ -370,11 +497,16 @@ function viewportInk(content: Content, bounds: BBox, revision: number, old?: Vie
   return { bounds, index, revision, scanned: candidates.length, hit: visible.length };
 }
 
-function blit(ctx: CanvasRenderingContext2D, bitmap: Bitmap, placement: TilePlacement, region = placementBounds(placement)): void {
+function blit(ctx: CanvasRenderingContext2D, bitmap: Bitmap, placement: TilePlacement, screenScale: number,
+  region = placementBounds(placement)): void {
   const { minX: x, minY: y, maxX, maxY } = region;
   const width = maxX - x, height = maxY - y;
-  const { gutter, left, top } = placement;
-  ctx.drawImage(bitmap.canvas, gutter + x - left, gutter + y - top, width, height, x, y, width, height);
+  const ratio = bitmap.scale === screenScale ? 1 : bitmap.scale / screenScale;
+  const sx = bitmap.gutter + (x - placement.exactX) * ratio;
+  const sy = bitmap.gutter + (y - placement.exactY) * ratio;
+  const sw = width * ratio;
+  const sh = height * ratio;
+  ctx.drawImage(bitmap.canvas, sx, sy, sw, sh, x, y, width, height);
 }
 
 function exposedRegions(viewport: BBox, covered: BBox): BBox[] {
@@ -392,6 +524,7 @@ export class InkTileCache {
   private readonly segments = new StrokeSegmentCache();
   private content?: Content;
   private orderedStrokes: readonly Stroke[] = [];
+  private readonly geometryByZoom = new Map<number, WeakMap<Stroke, PreparedStrokeGeometry>>();
   private geometry = new WeakMap<Stroke, PreparedStrokeGeometry>();
   private geometryZoom = -1;
   private queryPadding = 0;
@@ -425,7 +558,10 @@ export class InkTileCache {
     releaseRasterStrokes(this.orderedStrokes);
     for (const tile of this.tiles.values()) releaseTile(tile);
     this.tiles.clear();
+    this.geometryByZoom.clear();
     this.geometry = new WeakMap();
+    this.geometryZoom = -1;
+    this.queryPadding = 0;
     this.segments.clear();
     this.invalidateSurface();
   }
@@ -436,13 +572,14 @@ export class InkTileCache {
     const changes = strokeChanges ?? (before && getIncrementalStrokeChanges(before.strokes, content.strokes));
     if (changes?.removed.length) releaseRasterStrokes(changes.removed);
     if (!before || before.darkPaper !== content.darkPaper || before.layerOrder !== content.layerOrder ||
-      before.layerOpacity !== content.layerOpacity || before.strokeOpacity !== content.strokeOpacity ||
-      before.layers !== content.layers || before.resolveLayer !== content.resolveLayer) {
+      !sameLayerSet(before.layers, content.layers) ||
+      !sameBandLayerOpacity(before.layerOpacity, content.layerOpacity, content.layers) ||
+      before.strokeOpacity !== content.strokeOpacity || before.resolveLayer !== content.resolveLayer) {
       for (const tile of this.tiles.values()) releaseTile(tile);
       this.tiles.clear();
       this.contentRevision++;
       this.contentDirty = undefined;
-      this.orderedStrokes = [...content.strokes];
+      this.orderedStrokes = content.strokes;
       return [];
     }
     const changed: BBox[] = [];
@@ -466,12 +603,17 @@ export class InkTileCache {
       }
       for (const stroke of afterById.values()) if (contentShown(content, stroke)) changed.push(stroke.bbox);
     }
-    const moved = reorderedStrokes(this.orderedStrokes, content.strokes);
-    if (moved.length) {
-      this.contentRevision++;
-      for (const stroke of moved) changed.push(stroke.bbox);
+    if (before.strokes !== content.strokes) {
+      const trustedDelta = Boolean(strokeChanges || (changes && 'recorded' in changes && changes.recorded));
+      if (!(trustedDelta && changes && isPureTailDelta(this.orderedStrokes, content.strokes, changes))) {
+        const moved = reorderedStrokes(this.orderedStrokes, content.strokes);
+        if (moved.length) {
+          this.contentRevision++;
+          for (const stroke of moved) changed.push(stroke.bbox);
+        }
+      }
+      this.orderedStrokes = content.strokes;
     }
-    this.orderedStrokes = [...content.strokes];
     for (const box of changed) this.contentDirty?.push(box);
     if (!changed.length || !this.tiles.size) return changed;
     const ranges = changed.map((box) => ({
@@ -521,10 +663,15 @@ export class InkTileCache {
       return;
     }
 
-    const zoom = camera.zoom >= .75 ? 1 : camera.zoom;
+    const zoom = geometryZoomBucket(camera.zoom);
     if (this.geometryZoom !== zoom) {
       this.geometryZoom = zoom;
-      this.geometry = new WeakMap();
+      let bucket = this.geometryByZoom.get(zoom);
+      if (!bucket) {
+        bucket = new WeakMap();
+        this.geometryByZoom.set(zoom, bucket);
+      }
+      this.geometry = bucket;
     }
     const screenScale = camera.zoom * dpr;
     const offsetX = camera.x * dpr, offsetY = camera.y * dpr;
@@ -546,12 +693,8 @@ export class InkTileCache {
       return;
     }
     // Include strokes that cover a device pixel whose tile edge rounds beyond its world bounds.
-    const padding = 1 / screenScale;
-    if (padding > this.queryPadding) {
-      for (const tile of this.tiles.values()) releaseTile(tile);
-      this.tiles.clear();
-      this.queryPadding = padding;
-    }
+    const padding = queryPaddingForScale(screenScale);
+    if (padding > this.queryPadding) this.queryPadding = padding;
     const maxVisible = (Math.ceil(ctx.canvas.width / tilePixels) + 1) * (Math.ceil(ctx.canvas.height / tilePixels) + 1);
     const maxTilePixels = Math.ceil(tilePixels) + 2 * bitmapGutter;
     const zoomSettled = camera.zoom === rasterZoom;
@@ -573,16 +716,19 @@ export class InkTileCache {
         const key = `${col}:${row}`;
         const x = col * tileSize, y = row * tileSize;
         let tile = this.tiles.get(key);
-        if (!tile || viewportChanged) {
-          const tileBounds = { minX: x - this.queryPadding, minY: y - this.queryPadding,
-            maxX: x + tileSize + this.queryPadding, maxY: y + tileSize + this.queryPadding };
+        if (!tile || viewportChanged || tile.padding !== padding) {
+          const tileBounds = { minX: x - padding, minY: y - padding,
+            maxX: x + tileSize + padding, maxY: y + tileSize + padding };
           const strokes = ink.index.search(tileBounds).map(({ stroke }) => stroke)
             .sort((a, b) => compareStrokes(content, a, b));
-          if (!tile || tile.strokes.length !== strokes.length || tile.strokes.some((stroke, i) => stroke !== strokes[i])) {
+          if (!tile || !isSubsequence(strokes, tile.strokes)) {
             if (tile) releaseTile(tile);
             const glowRadius = strokes.reduce((radius, { brush }) =>
               brush.kind === 'neon' ? Math.max(radius, maximumStrokeRadius(brush)) : radius, 0);
-            tile = { x, y, bounds: tileBounds, strokes, glowRadius };
+            tile = { x, y, bounds: tileBounds, padding, strokes, glowRadius };
+          } else {
+            tile.bounds = tileBounds;
+            tile.padding = padding;
           }
         }
         this.tiles.delete(key);
@@ -591,8 +737,7 @@ export class InkTileCache {
         const placement = tilePlacement(tile, screenScale, offsetX, offsetY);
         if (!placement.width || !placement.height) continue;
         visible.push({ tile, placement });
-        const bitmapWidth = placement.width + 2 * placement.gutter;
-        const bitmapHeight = placement.height + 2 * placement.gutter;
+        const { width: bitmapWidth, height: bitmapHeight } = tileBitmapDimensions(screenScale, placement.gutter);
         visibleBitmapPixels += bitmapWidth * bitmapHeight;
         canRasterize &&= Math.max(bitmapWidth, bitmapHeight) <= maxBitmapSize;
         const nextCol = col + 1;
@@ -602,13 +747,13 @@ export class InkTileCache {
       if (nextRow === row) break;
     }
     canRasterize &&= visibleBitmapPixels <= pixelBudget;
-    const frame = { screenScale, offsetX, offsetY, width, height, zoom, rasterZoom, visible, ink, focused: focusedStrokes };
+    const frame = { screenScale, offsetX, offsetY, width, height, zoom, rasterZoom, zoomSettled, visible, ink, focused: focusedStrokes };
     this.frame = frame;
     this.live = this.prepareOverlay(frame, overlay, liveStroke, oldFrame?.zoom === zoom ? oldLive : []);
     const zoomSettledNow = partial && zoomSettled && oldFrame.rasterZoom !== rasterZoom;
     const scrolled = damage?.length === 0 && oldFrame?.ink.revision === ink.revision && !oldLive.length &&
       !this.live.length && !focusedStrokes ? this.scrollFrame(ctx, oldFrame, frame, viewport) : undefined;
-    const regions = partial ? this.regions(frame, [...(dirty ?? []), ...damage, ...this.overlayChanges(oldLive, this.live)]) :
+    const regions = partial && !zoomSettledNow ? this.regions(frame, [...(dirty ?? []), ...damage, ...this.overlayChanges(oldLive, this.live)]) :
       scrolled ?? [viewport];
     const needsBitmap = ({ tile, placement }: VisibleTile) => !matchesPlacement(tile.bitmap, placement, screenScale, zoom);
     const useWorker = canRasterize && !focusedStrokes && visible.some(needsBitmap) && canRasterizeInWorker();
@@ -654,13 +799,14 @@ export class InkTileCache {
       if (!tile.strokes.every((stroke) => this.geometry.has(stroke) || this.segments.supports(stroke, zoom))) continue;
       const previous = tile.bitmap;
       releaseSplit(tile);
-      tile.bitmap = rasterize(tile, placement, screenScale, zoom, content, this.tileGeometry(frame, placement),
+      tile.bitmap = rasterize(tile, placement, screenScale, zoom, content, this.tileGeometry(tile, frame, placement),
         previous?.canvas, this.countDraw);
       if (previous?.canvas !== tile.bitmap?.canvas) releaseCanvas(previous?.canvas);
     }
     for (const region of regions) this.paintRegion(ctx, frame, region, this.live);
     if (!this.live.length && oldLive.length) for (const tile of this.tiles.values()) releaseSplit(tile);
     this.evict(Math.max(64, Math.min(4096, (endX - startX) * (endY - startY) + 16)));
+    touchMountedCache(this);
     enforceGlobalPixelBudget();
   }
 
@@ -670,9 +816,20 @@ export class InkTileCache {
     this.frameStats.indexHitRate = ink.scanned ? ink.hit / ink.scanned : 0;
   }
 
-  private tileGeometry(frame: PaintedFrame, placement: TilePlacement): (stroke: Stroke) => PreparedStrokeGeometry | undefined {
-    const bounds = worldBounds(frame, placementBounds(placement), placement.gutter);
+  private tileGeometry(tile: Tile, frame: PaintedFrame, placement: TilePlacement): (stroke: Stroke) => PreparedStrokeGeometry | undefined {
+    const bounds = tileWorldBounds(tile, frame.screenScale, placement.gutter);
     return (stroke) => this.segments.get(stroke, frame.zoom, bounds) ?? this.geometry.get(stroke);
+  }
+
+  private strokeGeometry(stroke: Stroke, zoom: number, bounds: BBox): PreparedStrokeGeometry | undefined {
+    const segmented = this.segments.get(stroke, zoom, bounds);
+    if (segmented) return segmented;
+    const cached = this.geometry.get(stroke);
+    if (cached) return cached;
+    if (zoom === 1) return undefined;
+    const prepared = prepareStrokeGeometry(stroke, zoom);
+    this.geometry.set(stroke, prepared);
+    return prepared;
   }
 
   private markPendingTilesDirty(frame: PaintedFrame): void {
@@ -704,14 +861,15 @@ export class InkTileCache {
   private queueRaster(tile: Tile, placement: TilePlacement, frame: PaintedFrame, onReady: () => void): void {
     if (tile.rasterPending || this.rasterJobs >= maxRasterJobs) return;
     const { screenScale: scale, zoom } = frame;
-    const { gutter, phaseX, phaseY } = placement;
+    const { gutter } = placement;
+    const { width, height } = tileBitmapDimensions(scale, gutter);
     const content = this.content!;
     const { layerOpacity } = content;
     const request = rasterizeInkTileIncrementally({
       tile: {
-        width: placement.width + 2 * gutter, height: placement.height + 2 * gutter, scale,
-        translateX: gutter + phaseX - tile.x * scale, translateY: gutter + phaseY - tile.y * scale,
-        darkPaper: content.darkPaper, zoom, bounds: worldBounds(frame, placementBounds(placement), gutter),
+        width, height, scale,
+        translateX: gutter - tile.x * scale, translateY: gutter - tile.y * scale,
+        darkPaper: content.darkPaper, zoom, bounds: tileWorldBounds(tile, scale, gutter),
         opacities: tile.strokes.map((stroke) => (layerOpacity?.get(layerId(content, stroke)) ?? 1) * (content.strokeOpacity?.(stroke) ?? 1)),
       },
       strokes: tile.strokes,
@@ -725,13 +883,14 @@ export class InkTileCache {
       const current = this.frame;
       if (!current) { canvas?.close(); return; }
       const visible = current.visible.find((item) => item.tile === tile);
-      const bitmap = canvas && { canvas, scale, zoom, phaseX, phaseY };
+      const bitmap = canvas && { canvas, scale, gutter, zoom };
       if (bitmap && visible && matchesPlacement(bitmap, visible.placement, current.screenScale, current.zoom) &&
         this.tiles.get(`${tile.x / tileSize}:${tile.y / tileSize}`) === tile) {
-        // 只接受仍属于当前内容和像素相位的位图，过时结果立即释放。
+        // 只接受仍属于当前内容和缩放尺度的位图，过时结果立即释放。
         releaseTile(tile);
         tile.bitmap = bitmap;
         this.contentDirty?.push(tile.bounds);
+        touchMountedCache(this);
         enforceGlobalPixelBudget();
       } else {
         canvas?.close();
@@ -746,6 +905,7 @@ export class InkTileCache {
   paintOverlay(ctx: CanvasRenderingContext2D, strokes: readonly Stroke[], liveStroke?: Stroke): void {
     const frame = this.frame;
     if (!frame || frame.width !== ctx.canvas.width || frame.height !== ctx.canvas.height) return;
+    touchMountedCache(this);
     this.frameStats = emptyFrameStats();
     this.recordIndex(frame.ink);
     const before = this.live;
@@ -794,7 +954,7 @@ export class InkTileCache {
   }
 
   private paintRegion(ctx: CanvasRenderingContext2D, frame: PaintedFrame, region: BBox, live: readonly LiveInk[]): void {
-    const { screenScale, zoom, focused } = frame;
+    const { screenScale, zoom, rasterZoom, zoomSettled, focused } = frame;
     const content = this.content!;
     const active = live.filter(({ bounds }) => intersect(pixelBounds(frame, bounds), region));
     const visible = frame.visible.filter(({ placement }) => intersect(placementBounds(placement), region));
@@ -802,14 +962,51 @@ export class InkTileCache {
     const width = region.maxX - region.minX, height = region.maxY - region.minY;
     ctx.clearRect(region.minX, region.minY, width, height);
     this.frameStats.repaintPixels += width * height;
-    const rasterized = !focused && !content.fade && visible.every(({ tile, placement }) => matchesPlacement(tile.bitmap, placement, screenScale, zoom));
     const top = active[0]?.stroke;
-    if (rasterized && (!top || visible.every(({ tile }) => compareStrokes(content, tile.strokes.at(-1)!, top) <= 0))) {
-      for (const { tile, placement } of visible) blit(ctx, tile.bitmap!, placement, intersect(placementBounds(placement), region));
-      if (top) this.drawLive(ctx, frame, region, active);
-      return;
+    if (!focused && !content.fade) {
+      const aboveAllStatic = !top || visible.every(({ tile }) => compareStrokes(content, tile.strokes.at(-1)!, top) <= 0);
+      if (aboveAllStatic) {
+        const matched: { bitmap: Bitmap; placement: TilePlacement; covered: BBox }[] = [];
+        const missing: { tile: Tile; covered: BBox }[] = [];
+        for (const { tile, placement } of visible) {
+          const covered = intersect(placementBounds(placement), region)!;
+          if (matchesPlacement(tile.bitmap, placement, screenScale, zoom)) {
+            matched.push({ bitmap: tile.bitmap!, placement, covered });
+          } else if (rasterZoom > 0 && (!zoomSettled || Boolean(tile.rasterPending) || this.pending) &&
+            canBlitScaled(tile.bitmap, placement, screenScale)) {
+            matched.push({ bitmap: tile.bitmap, placement, covered });
+          } else {
+            missing.push({ tile, covered });
+          }
+        }
+        if (matched.length || !missing.length) {
+          for (const { bitmap, placement, covered } of matched) blit(ctx, bitmap, placement, screenScale, covered);
+          if (missing.length) {
+            const strokes = missing.length === 1 ? missing[0].tile.strokes :
+              [...new Set(missing.flatMap(({ tile }) => tile.strokes))].sort((a, b) => compareStrokes(content, a, b));
+            const missingBounds = worldBounds(frame, missing.map(({ covered }) => covered).reduce(combineBounds));
+            ctx.save();
+            ctx.beginPath();
+            for (const { covered } of missing) {
+              ctx.rect(covered.minX, covered.minY, covered.maxX - covered.minX, covered.maxY - covered.minY);
+            }
+            ctx.clip();
+            ctx.setTransform(screenScale, 0, 0, screenScale, frame.offsetX, frame.offsetY);
+            for (const stroke of strokes) {
+              if (drawLayerStroke(ctx, content, stroke, this.strokeGeometry(stroke, zoom, missingBounds))) this.countDraw();
+            }
+            ctx.restore();
+            ctx.resetTransform();
+          }
+          if (top) this.drawLive(ctx, frame, region, active);
+          return;
+        }
+      } else if (active.length === 1 &&
+        visible.every(({ tile, placement }) => matchesPlacement(tile.bitmap, placement, screenScale, zoom)) &&
+        this.paintSplit(ctx, frame, region, visible, active[0])) {
+        return;
+      }
     }
-    if (rasterized && active.length === 1 && this.paintSplit(ctx, frame, region, visible, active[0])) return;
 
     // A clipped direct pass also handles selection dimming and tiles waiting for geometry.
     const bounds = worldBounds(frame, region);
@@ -826,8 +1023,7 @@ export class InkTileCache {
         if (drawLayerStroke(ctx, content, stroke, moving.geometry, false)) this.countDraw();
       }
       else {
-        const geometry = this.segments.get(stroke, zoom, bounds) ?? this.geometry.get(stroke) ??
-          (zoom !== 1 ? prepareStrokeGeometry(stroke, zoom) : undefined);
+        const geometry = this.strokeGeometry(stroke, zoom, bounds);
         if (drawLayerStroke(ctx, content, stroke, geometry, true, Boolean(focused))) this.countDraw();
       }
     }
@@ -887,7 +1083,7 @@ export class InkTileCache {
         let otherPixels = 0;
         for (const cache of mountedCaches.keys()) if (cache !== this) otherPixels += cache.stats().bytes / 4;
         if (this.stats().bytes / 4 + extra > Math.min(pixelBudget, globalPixelBudget - otherPixels)) return false;
-        const geometry = this.tileGeometry(frame, placement);
+        const geometry = this.tileGeometry(tile, frame, placement);
         const before = left > 0 ? rasterize(tile, placement, screenScale, zoom, content, geometry, null, this.countDraw, 0, left) : undefined;
         const after = reuse ? tile.bitmap : replayFrom > left ?
           rasterize(tile, placement, screenScale, zoom, content, geometry, null, this.countDraw, left, replayFrom) : undefined;
@@ -904,12 +1100,12 @@ export class InkTileCache {
     // The live path is drawn once across all tiles so the rasterizer sees its original outline.
     for (const { tile, placement, region: covered, split } of placements) {
       const bitmap = split ? split.before : tile.bitmap;
-      if (bitmap) blit(ctx, bitmap, placement, covered);
+      if (bitmap) blit(ctx, bitmap, placement, screenScale, covered);
     }
     this.drawLive(ctx, frame, region, [live]);
     for (const { tile, placement, region: covered, split } of placements) {
       if (!split) continue;
-      if (split.after) blit(ctx, split.after, placement, covered);
+      if (split.after) blit(ctx, split.after, placement, screenScale, covered);
       if (split.replayFrom === tile.strokes.length) continue;
       const clipped = this.beginRegion(ctx, frame, covered);
       const bounds = worldBounds(frame, covered);
@@ -945,5 +1141,8 @@ export class InkTileCache {
       releaseTile(tile);
       this.tiles.delete(key);
     }
+    let maxPadding = 0;
+    for (const tile of this.tiles.values()) if (tile.padding > maxPadding) maxPadding = tile.padding;
+    this.queryPadding = maxPadding;
   }
 }

@@ -21,8 +21,8 @@ import type { OrderedPdfPage } from './pdfPageOrder';
 import { capturePdfRegionToDataUrl, releaseCanvas } from './pdfClipCapture';
 import { retainPdfPage } from './pdfPageLifetime';
 import { drawWithFallback, rasterBackend, type RasterBackend } from './pdfRasterBackend';
-import { pdfRasterPool, PdfRasterPriority, pdfRasterSize } from './pdfRasterPool';
-import { previewBitmapCache } from './previewBitmapCache';
+import { pdfRasterPool, PdfRasterPriority, pdfRasterSize, type PdfRasterSurface } from './pdfRasterPool';
+import { previewBitmapCache, type PreviewBitmapMetadata } from './previewBitmapCache';
 
 export interface PageSize {
   width: number;
@@ -150,6 +150,13 @@ export const PdfPageFrame = memo(function PdfPageFrame({ pdf, docId, sourceSha, 
   const rasterHost = useRef<HTMLDivElement>(null);
   const surface = useRef({ priority: rasterPriority }).current;
   const renderedRaster = useRef<{ canvas: HTMLCanvasElement; page: PDFPageProxy; scale: number; backend: string } | null>(null);
+  const activeRaster = useRef<{
+    canvas: HTMLCanvasElement;
+    docId: string;
+    pageId: number;
+    metadata: PreviewBitmapMetadata;
+    releasePage?: () => void;
+  } | null>(null);
   const [rasterRevision, retryRaster] = useState(0);
   const drag = useRef<{ start: Point; pointerId: number } | null>(null);
   const marginDrag = useRef<MarginDrag | null>(null);
@@ -182,9 +189,33 @@ export const PdfPageFrame = memo(function PdfPageFrame({ pdf, docId, sourceSha, 
     setError('');
     return () => {
       clipTask.current?.abort();
+      const current = activeRaster.current;
+      activeRaster.current = null;
+      // An invalidated or superseded preview must not be put back by a later unmount.
+      if (current && previewBitmapCache.get(current.docId, current.pageId)?.canvas === current.canvas) {
+        const { canvas, docId: cachedDocId, pageId: cachedPageId, metadata, releasePage } = current;
+        if (renderedRaster.current?.canvas === canvas) renderedRaster.current = null;
+        canvas.remove();
+        releasePage?.();
+        const cacheSurface: PdfRasterSurface = { priority: PdfRasterPriority.CachedPreview };
+        if (pdfRasterPool.transfer(surface, cacheSurface, () => {
+          previewBitmapCache.delete(cachedDocId, cachedPageId, canvas);
+          releaseCanvas(canvas);
+        })) {
+          previewBitmapCache.set(cachedDocId, {
+            canvas,
+            metadata,
+            borrowed: true,
+            surface: cacheSurface,
+            releasePool: () => pdfRasterPool.release(cacheSurface),
+          });
+          return;
+        }
+        releaseCanvas(canvas);
+      }
       pdfRasterPool.release(surface);
     };
-  }, [pdf, pageId, paper, surface]);
+  }, [pdf, docId, pageId, paper, surface]);
 
   useLayoutEffect(() => {
     pdfRasterPool.setPriority(surface, rasterPriority);
@@ -202,6 +233,7 @@ export const PdfPageFrame = memo(function PdfPageFrame({ pdf, docId, sourceSha, 
     const host = rasterHost.current;
     if (!showRaster) {
       clipTask.current?.abort();
+      activeRaster.current = null;
       pdfRasterPool.release(surface);
       setReady(false);
       return;
@@ -214,21 +246,41 @@ export const PdfPageFrame = memo(function PdfPageFrame({ pdf, docId, sourceSha, 
       viewport?.height ?? paperHeight, window.devicePixelRatio);
     const revision = `${width}x${height}:${paper ?? 'pdf'}:${JSON.stringify(paperConfig ?? null)}`;
     const backend: RasterBackend | undefined = resolvedPaper ? undefined : rasterBackend(pdf, pageId);
+    const metadata: PreviewBitmapMetadata = { page: pageId, zoom, sourceSha, revision, backend };
     const cached = previewBitmapCache.get(docId, pageId, { zoom, sourceSha, revision, backend });
-    if (cached) {
-      const canvas = document.createElement('canvas');
-      canvas.width = cached.canvas.width;
-      canvas.height = cached.canvas.height;
-      const context = canvas.getContext('2d');
-      if (context) {
-        context.drawImage(cached.canvas, 0, 0);
-        canvas.className = cached.canvas.className;
+    const canTransfer = Boolean(
+      cached?.surface &&
+      cached.surface.priority === PdfRasterPriority.CachedPreview &&
+      !cached.canvas.isConnected &&
+      !cached.canvas.parentElement &&
+      cached.canvas.width > 0 &&
+      cached.canvas.height > 0,
+    );
+    if (cached?.surface && canTransfer) {
+      const canvas = cached.canvas;
+      const releasePage = page && !resolvedPaper ? retainPdfPage(page) : undefined;
+      const transferred = pdfRasterPool.transfer(cached.surface, surface, (evicted) => {
+        if (activeRaster.current?.canvas === canvas) activeRaster.current = null;
+        if (renderedRaster.current?.canvas === canvas) renderedRaster.current = null;
+        previewBitmapCache.delete(docId, pageId, canvas);
+        canvas.remove();
+        releaseCanvas(canvas);
+        releasePage?.();
+        if (evicted) {
+          setReady(false);
+          setRasterEvicted(true);
+        }
+      });
+      if (transferred) {
+        activeRaster.current = { canvas, docId, pageId, metadata, releasePage };
+        previewBitmapCache.set(docId, { canvas, metadata, borrowed: true, surface });
         host.replaceChildren(canvas);
         renderedRaster.current = page && backend ? { canvas, page, scale: zoom * density, backend } : null;
         setReady(true);
         setError('');
-        return () => { canvas.remove(); releaseCanvas(canvas); };
+        return;
       }
+      releasePage?.();
     }
     const { promise } = pdfRasterPool.schedule({
       pixels: width * height,
@@ -251,18 +303,11 @@ export const PdfPageFrame = memo(function PdfPageFrame({ pdf, docId, sourceSha, 
             signal.throwIfAborted();
           }
           canvas.className = resolvedPaper ? 'pdf-virtual-paper' : 'pdf-page-raster';
-          const cachedCanvas = document.createElement('canvas');
-          cachedCanvas.width = canvas.width;
-          cachedCanvas.height = canvas.height;
-          const cachedContext = cachedCanvas.getContext('2d');
-          if (cachedContext) {
-            cachedContext.drawImage(canvas, 0, 0);
-            cachedCanvas.className = canvas.className;
-            previewBitmapCache.set(docId, { canvas: cachedCanvas,
-              metadata: { page: pageId, zoom, sourceSha, revision, backend: actualBackend } });
-          } else releaseCanvas(cachedCanvas);
+          const actualMetadata: PreviewBitmapMetadata = { ...metadata, backend: actualBackend };
           retain((evicted) => {
+            if (activeRaster.current?.canvas === canvas) activeRaster.current = null;
             if (renderedRaster.current?.canvas === canvas) renderedRaster.current = null;
+            previewBitmapCache.delete(docId, pageId, canvas);
             canvas.remove();
             releaseCanvas(canvas);
             releasePage?.();
@@ -272,7 +317,9 @@ export const PdfPageFrame = memo(function PdfPageFrame({ pdf, docId, sourceSha, 
             }
           });
           retained = true;
-          host.append(canvas);
+          activeRaster.current = { canvas, docId, pageId, metadata: actualMetadata, releasePage };
+          previewBitmapCache.set(docId, { canvas, metadata: actualMetadata, borrowed: true, surface });
+          host.replaceChildren(canvas);
           renderedRaster.current = page && actualBackend ? { canvas, page, scale: zoom * density, backend: actualBackend } : null;
           setReady(true);
           setError('');
