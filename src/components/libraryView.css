@@ -368,6 +368,12 @@ html[data-optical-tier='satin'] .lib-folder-card {
     gap: 5px;
   }
 
+  .lib-mobile-topbar:has(> .folven-window-drag-region) {
+    height: 66px;
+    box-sizing: border-box;
+    padding: 14px 16px 0;
+  }
+
   .lib-mobile-topbar-start, .lib-mobile-topbar-end {
     display: flex;
     align-items: center;
