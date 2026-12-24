@@ -1152,6 +1152,14 @@ class Database(AclDatabaseMixin, CloudStorageDatabaseMixin, CollaborationDatabas
                 validate(run, share if share is not None and share["owner"] == (share_owner or owner) else None)
             cursors = []
             cursor = stop - count
+            workspace_owners: dict[str, str | None] = {}
+
+            def resolved_workspace_owner(workspace_id, fallback):
+                if workspace_id not in workspace_owners:
+                    workspace_owners[workspace_id] = self.workspace_owner(run, workspace_id, None)
+                resolved = workspace_owners[workspace_id]
+                return resolved if resolved is not None else fallback
+
             for op in operations:
                 if op["collection"] == SNAPSHOT_COLLECTION and not persist_snapshots:
                     cursors.append(cursor)
@@ -1176,7 +1184,7 @@ class Database(AclDatabaseMixin, CloudStorageDatabaseMixin, CollaborationDatabas
                                                                   and '"visibility": "private"' in payload):
                         private_owner = share_owner or owner
                         if attributes[-2] == 'shared':
-                            private_owner = self.workspace_owner(run, attributes[-1], private_owner)
+                            private_owner = resolved_workspace_owner(attributes[-1], private_owner)
                         run("""INSERT INTO workspace_private_canvas (owner, document_id) VALUES (?, ?)
                                ON CONFLICT (owner, document_id) DO NOTHING""", (private_owner, op['documentId']))
                     if collection in SHARE_ANNOTATIONS:
@@ -1187,7 +1195,7 @@ class Database(AclDatabaseMixin, CloudStorageDatabaseMixin, CollaborationDatabas
                         # owner, never the collaborating editor's private library.
                         account = owner
                         if attributes[-2] == "shared" and collection not in ("toolPresets", "preferences"):
-                            account = self.workspace_owner(run, attributes[-1], owner)
+                            account = resolved_workspace_owner(attributes[-1], owner)
                         previous, current = self._record_metadata(run, account, op)
                         if current is not None and collection in WORKSPACE_COLLECTIONS and self._membership_changed(
                             run, account, op["entityId"], previous, current,
@@ -1200,7 +1208,7 @@ class Database(AclDatabaseMixin, CloudStorageDatabaseMixin, CollaborationDatabas
                         target = op["entityId"] if collection in WORKSPACE_COLLECTIONS else op.get("workspaceId") or op["documentId"]
                         if attributes[-2] == "shared":
                             target = attributes[-1]
-                            account = self.workspace_owner(run, target, owner)
+                            account = resolved_workspace_owner(target, owner)
                         media_refs[account][target].update(refs)
                     cursors.append(cursor)
                 else:
@@ -1338,9 +1346,13 @@ class Database(AclDatabaseMixin, CloudStorageDatabaseMixin, CollaborationDatabas
                      ORDER BY e.granted_at, e.id LIMIT 1""", (workspace_id, int(time.time()))).fetchone()
         return row["principal_id"] if row else fallback
 
-    def entity_history(self, run, owner, collection, entity_id, namespace_id=None, *, document_id=None):
+    def entity_history(self, run, owner, collection, entity_id, namespace_id=None, *, document_id=None,
+                       workspace_owner=None):
         """The latest cursor can differ from the LWW winner for out-of-order writes."""
-        personal = self.workspace_owner(run, namespace_id, owner) if namespace_id else owner
+        if namespace_id:
+            personal = workspace_owner if workspace_owner is not None else self.workspace_owner(run, namespace_id, owner)
+        else:
+            personal = owner
         rows = run("""SELECT h.namespace, h.namespace_id, h.timestamp, h.op_id, h.latest_cursor, winner.payload, winner.cursor,
                              winner.author_user_id AS winner_author, winner.author_name AS winner_author_name,
                              latest.author_user_id AS latest_author

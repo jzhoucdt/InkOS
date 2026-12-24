@@ -4,6 +4,7 @@ import './index.css';
 import { App } from './App';
 import { LiquidGlassDefs } from './ui/glass/LiquidGlassDefs';
 import { GlassLabPage } from './ui/glass/GlassLabPage';
+import { RootErrorBoundary } from './components/ErrorBoundary';
 import { installDesktopDiagnostics } from './runtime/desktopDiagnostics';
 import { initializeI18n } from './i18n';
 
@@ -19,7 +20,9 @@ if (root) {
   createRoot(root).render(
     <>
       <LiquidGlassDefs />
-      {glassLab ? <GlassLabPage /> : <App />}
+      <RootErrorBoundary>
+        {glassLab ? <GlassLabPage /> : <App />}
+      </RootErrorBoundary>
     </>,
   );
 }
