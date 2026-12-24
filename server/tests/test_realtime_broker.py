@@ -137,7 +137,9 @@ def _sample_scope(workspace_id: str = "ws-1", blobs: set[str] | None = None) -> 
 def _drain_queue(peer: share_rooms._Participant) -> list[tuple[dict | None, int | None]]:
     items = []
     while not peer.queue.empty():
-        items.append(peer.queue.get_nowait())
+        frame, code = peer.queue.get_nowait()
+        message = frame.message if isinstance(frame, share_rooms._EncodedFrame) else frame
+        items.append((message, code))
     return items
 
 
