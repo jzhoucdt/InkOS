@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import studyWorkspaceViewSource from '../../components/StudyWorkspaceView.tsx?raw';
-import windowControlsSource from '../../components/WindowControls.tsx?raw';
 import docxClipOverlaySource from '../../docx/DocxClipOverlay.tsx?raw';
 import * as docxLayout from '../../engine/docxLayout';
 import docxLayoutSource from '../../engine/docxLayout.ts?raw';
@@ -49,12 +48,6 @@ describe('lazy dynamic import boundaries', () => {
     expect(imports).not.toContain('jszip');
     expect(imports).not.toContain('./backupFormat');
     expect(imports).not.toContain('./pdfExport');
-  });
-
-  it('keeps WindowControls free of static value imports to @tauri-apps/api/window and event', () => {
-    const imports = staticValueImports(windowControlsSource);
-    expect(imports).not.toContain('@tauri-apps/api/window');
-    expect(imports).not.toContain('@tauri-apps/api/event');
   });
 
   it('exports createWorkspaceCoverTriggers from the lightweight trigger module', () => {

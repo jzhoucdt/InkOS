@@ -236,15 +236,13 @@ describe('Native window controls', () => {
       expect(nativeWindow.toggleMaximize).not.toHaveBeenCalled();
     });
 
-    it.each(['pen', 'touch'])('starts dragging once and prevents default for primary %s input', async (pointerType) => {
+    it.each(['pen', 'touch'])('starts dragging once and prevents default for primary %s input', (pointerType) => {
       const { container } = render(<WindowDragRegion />);
       const region = container.querySelector('.folven-window-drag-region')!;
       const event = createEvent.pointerDown(region, { pointerType, button: 0, isPrimary: true });
       const preventDefault = vi.spyOn(event, 'preventDefault');
 
-      await act(async () => {
-        fireEvent(region, event);
-      });
+      fireEvent(region, event);
 
       expect(preventDefault).toHaveBeenCalledOnce();
       expect(event.defaultPrevented).toBe(true);

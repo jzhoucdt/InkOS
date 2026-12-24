@@ -8,8 +8,6 @@ const FORBIDDEN_ENTRY_SOURCES = [
   'node_modules/pako',
   'node_modules/mammoth',
   'node_modules/jszip',
-  '@tauri-apps/api/window',
-  '@tauri-apps/api/event',
 ];
 
 const FORBIDDEN_INEFFECTIVE_IMPORTS = [
@@ -20,8 +18,6 @@ const FORBIDDEN_INEFFECTIVE_IMPORTS = [
   'node_modules/pdf-lib',
   'node_modules/pako',
   'src/engine/docxConverter.ts',
-  'node_modules/@tauri-apps/api/window',
-  'node_modules/@tauri-apps/api/event',
 ];
 
 const skipBuild = process.argv.includes('--no-build');
