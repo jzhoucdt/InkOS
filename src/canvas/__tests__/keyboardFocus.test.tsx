@@ -3,12 +3,16 @@ import 'fake-indexeddb/auto';
 import { cleanup, fireEvent, render } from '@testing-library/react';
 import { useEffect } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
+import { resolveZoomShortcutAction } from '../../App';
 import { createDockGroup, type DockTab } from '../../store/dockLayout';
 import { createWorkspaceGroup, newDocument } from '../../store/library';
 import { useInkStore } from '../../store/useInkStore';
 import { resolveStudyWorkspace } from '../../store/workspaceModel';
 import type { CanvasTargetId, InkDocument } from '../../types/ink';
-import { CanvasInteractionProvider, useCanvasSurfaceCommands, useCanvasTargetInteraction, type CanvasCommands } from '../canvasInteraction';
+import {
+  allowsSingleKeyShortcuts, CanvasInteractionProvider, isShortcutBlocked,
+  useCanvasSurfaceCommands, useCanvasTargetInteraction, type CanvasCommands,
+} from '../canvasInteraction';
 
 const initialState = useInkStore.getState();
 const noop = () => undefined;
@@ -22,7 +26,7 @@ function makeCommands(readOnly = false) {
   return {
     center: () => ({ x: 0, y: 0 }), camera: () => ({ x: 0, y: 0, zoom: 1 }), fit: noop,
     readOnly, copy: vi.fn(() => true), cut: vi.fn(() => true), paste: vi.fn(), duplicate: vi.fn(), remove: vi.fn(),
-    clear: vi.fn(() => true), note: vi.fn(), mathNote: noop,
+    clear: vi.fn(() => true), note: vi.fn(), mathNote: vi.fn(),
     selection: () => ({ strokes: [], images: [], notes: [], clips: [], pageFrames: [] }),
   } satisfies CanvasCommands;
 }
@@ -211,4 +215,85 @@ it('leaves shortcuts unhandled for an empty Dock without a current target', () =
 
   expect(fireEvent.keyDown(window, { key: 't' })).toBe(true);
   expect(board.note).toHaveBeenCalledTimes(0);
+});
+
+it('enables single-key shortcuts by default and for legacy preferences', () => {
+  expect(initialState.workspaceSettings.singleKeyShortcutsEnabled).toBe(true);
+  expect(allowsSingleKeyShortcuts({})).toBe(true);
+});
+
+it('gates bare t and = shortcuts behind singleKeyShortcutsEnabled and ignores Alt combinations', () => {
+  setDockFocus([]);
+  const board = makeCommands();
+  render(<CanvasInteractionProvider onOpenPdf={noop}>
+    <RegisteredTarget targetId="board:workspace" commands={board} active />
+  </CanvasInteractionProvider>);
+
+  useInkStore.setState((state) => ({
+    workspaceSettings: { ...state.workspaceSettings, singleKeyShortcutsEnabled: false, mathAutoEval: true },
+  }));
+  expect(allowsSingleKeyShortcuts(useInkStore.getState().workspaceSettings)).toBe(false);
+  expect(fireEvent.keyDown(window, { key: 't' })).toBe(true);
+  expect(fireEvent.keyDown(window, { key: '=' })).toBe(true);
+  expect(board.note).not.toHaveBeenCalled();
+  expect(board.mathNote).not.toHaveBeenCalled();
+
+  // Modified shortcuts stay active when single-key shortcuts are disabled.
+  expect(fireEvent.keyDown(window, { key: 'd', ctrlKey: true })).toBe(false);
+  expect(board.duplicate).toHaveBeenCalledOnce();
+
+  useInkStore.setState((state) => ({
+    workspaceSettings: { ...state.workspaceSettings, singleKeyShortcutsEnabled: true, mathAutoEval: true },
+  }));
+  expect(allowsSingleKeyShortcuts(useInkStore.getState().workspaceSettings)).toBe(true);
+  expect(fireEvent.keyDown(window, { key: 't', altKey: true })).toBe(true);
+  expect(fireEvent.keyDown(window, { key: '=', altKey: true })).toBe(true);
+  expect(board.note).not.toHaveBeenCalled();
+  expect(board.mathNote).not.toHaveBeenCalled();
+
+  expect(fireEvent.keyDown(window, { key: 't' })).toBe(false);
+  expect(fireEvent.keyDown(window, { key: '=' })).toBe(false);
+  expect(board.note).toHaveBeenCalledOnce();
+  expect(board.mathNote).toHaveBeenCalledOnce();
+});
+
+it('gates unmodified +, -, and 0 zoom shortcuts while preserving Ctrl/Meta zoom shortcuts', () => {
+  const disabled = { singleKeyShortcutsEnabled: false };
+  const enabled = { singleKeyShortcutsEnabled: true };
+
+  expect(resolveZoomShortcutAction(new KeyboardEvent('keydown', { key: '+' }), disabled)).toBeNull();
+  expect(resolveZoomShortcutAction(new KeyboardEvent('keydown', { key: '-' }), disabled)).toBeNull();
+  expect(resolveZoomShortcutAction(new KeyboardEvent('keydown', { key: '0' }), disabled)).toBeNull();
+
+  expect(resolveZoomShortcutAction(new KeyboardEvent('keydown', { key: '+', ctrlKey: true }), disabled)).toBe('in');
+  expect(resolveZoomShortcutAction(new KeyboardEvent('keydown', { key: '=', ctrlKey: true }), disabled)).toBe('in');
+  expect(resolveZoomShortcutAction(new KeyboardEvent('keydown', { key: '-', metaKey: true }), disabled)).toBe('out');
+  expect(resolveZoomShortcutAction(new KeyboardEvent('keydown', { key: '0', ctrlKey: true }), disabled)).toBe('fit');
+
+  expect(resolveZoomShortcutAction(new KeyboardEvent('keydown', { key: '+' }), enabled)).toBe('in');
+  expect(resolveZoomShortcutAction(new KeyboardEvent('keydown', { key: '-' }), enabled)).toBe('out');
+  expect(resolveZoomShortcutAction(new KeyboardEvent('keydown', { key: '0' }), enabled)).toBe('fit');
+});
+
+it('blocks shortcuts when defaultPrevented, composing, editing, or inside a modal dialog', () => {
+  const prevented = new KeyboardEvent('keydown', { key: 't', cancelable: true });
+  prevented.preventDefault();
+  expect(isShortcutBlocked(prevented)).toBe(true);
+
+  const composing = new KeyboardEvent('keydown', { key: 't', isComposing: true });
+  expect(isShortcutBlocked(composing)).toBe(true);
+
+  const textbox = document.createElement('div');
+  textbox.setAttribute('role', 'textbox');
+  document.body.append(textbox);
+  const textboxEvent = new KeyboardEvent('keydown', { key: 't', bubbles: true });
+  textbox.dispatchEvent(textboxEvent);
+  expect(isShortcutBlocked(textboxEvent)).toBe(true);
+  textbox.remove();
+
+  const modal = document.createElement('div');
+  modal.setAttribute('aria-modal', 'true');
+  document.body.append(modal);
+  expect(isShortcutBlocked(new KeyboardEvent('keydown', { key: 't' }))).toBe(true);
+  modal.remove();
 });

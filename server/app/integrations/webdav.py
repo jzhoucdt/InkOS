@@ -7,7 +7,6 @@ import socket
 import time
 from email.utils import parsedate_to_datetime
 from urllib.parse import quote, unquote, urljoin, urlsplit, urlunsplit
-from uuid import uuid4
 import httpx
 from defusedxml import ElementTree as ET
 from defusedxml.common import DefusedXmlException
@@ -363,7 +362,6 @@ def register_webdav_routes(app, *, db, authenticated, access_guard, transport=No
         if status not in {200, 207}:
             raise HTTPException(502, f"WebDAV connectivity check failed ({status})")
         now = int(time.time())
-        conn_id = uuid4().hex
         ciphertext = encrypt_secret({"password": body.password})
         created = db.external_drive_create(owner, "webdav", label, base_url=base_url,
                                            username=body.username, secret_ciphertext=ciphertext, now=now)

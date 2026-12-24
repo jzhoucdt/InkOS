@@ -66,7 +66,7 @@ describe('account badge', () => {
     expect(request).toHaveBeenNthCalledWith(1, new URL(`${serverUrl}/api/profile`), options);
     expect(request).toHaveBeenNthCalledWith(2, `${serverUrl}/avatars/one`, options);
     fireEvent.error(trigger.querySelector('img')!);
-    expect(trigger.querySelector('[aria-hidden]')?.textContent).toBe('清');
+    expect(trigger.querySelector('[aria-hidden]')?.textContent).toBe('A');
     view.unmount();
     expect(revoke).toHaveBeenCalledWith('blob:avatar');
   });
@@ -88,7 +88,7 @@ describe('account badge', () => {
     act(() => useInkStore.getState().setWorkspaceSettings({ authToken: 'different' }));
     expect(useInkStore.getState().workspaceSettings.accountProfile).toBeUndefined();
     expect(screen.queryByRole('button', { name: 'Alex' })).toBeNull();
-    expect(screen.getByRole('button', { name: '织野账号 · Folven ID' }).querySelector('img')).toBeNull();
+    expect(screen.getByRole('button', { name: '织野账号' }).querySelector('img')).toBeNull();
   });
 
   it('uses the verified username without an avatar and ignores a different account response', async () => {

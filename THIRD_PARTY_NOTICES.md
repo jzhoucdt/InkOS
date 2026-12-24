@@ -1,66 +1,127 @@
 # 第三方开源许可证声明
 # Third-Party Notices
 
-本文件为 **InkOS**（下称"本项目"）的第三方组件许可证声明，依据各上游组件许可证的署名与声明要求编写。
-
-> **性质说明**：本文档是**法务声明**，只陈述许可证类型、版权归属与关键条款。上游项目的选型理由与作者致谢见 [`ACKNOWLEDGEMENTS.md`](./ACKNOWLEDGEMENTS.md)；本项目自身许可证见 [`LICENSE`](./LICENSE)。
-
----
+本文件列出 **素幅 · Folven Canvas** 的直接依赖、随附资源与部分相关组件。项目自身采用 [AGPL-3.0-only](./LICENSE)；上游项目与选型理由见[开源致谢](./ACKNOWLEDGEMENTS.md)。
 
 ## 1. 适用范围
 
-| 项 | 说明 |
-| --- | --- |
-| 适用对象 | 本项目源码、构建产物（Web 版静态资源与 Windows `.exe` 安装包）中所包含的第三方开源组件 |
-| 版本基准 | 各组件的精确版本以 `package.json` / `package-lock.json`（前端）与 `Cargo.lock`（Tauri Rust 侧）为准，本文件不重复锁定版本号 |
-| 文本来源 | 各组件许可证原文随包分发于 `node_modules/<pkg>/LICENSE*` 或 `LICENSE-APACHE` / `LICENSE-MIT`，并以各上游仓库为准 |
-| 效力顺序 | 若本文件摘要与上游许可证原文存在差异，**以原文为准**；发现差异请提 Issue 更正 |
-| 更新时机 | 新增、升级或移除依赖时同步更新本文件；发行前须复核 |
+- 版本依据：[前端清单](./package.json)与[锁文件](./package-lock.json)、[原生端清单](./src-tauri/Cargo.toml)与[锁文件](./src-tauri/Cargo.lock)、第 2.4 节的 Python 需求文件。版本范围不是安装版本；[pyproject.toml](./pyproject.toml) 仅配置 Ruff。
+- 每个生态内按直接包名去重，含开发、测试和条件依赖；不把附带资源、传递依赖或外部服务重复计入。列出开发工具不表示其代码随应用分发。
+- 表中为许可证及归属索引，年份按已核对的声明摘录，不用包作者或发布日期推算。`OR` 表示可选其一，`AND` 表示两者均适用。发行时须核对实际产物及其传递依赖，随附所需的原文；本文件不能代替完整许可包。
 
----
+## 2. 直接依赖（85 项）
 
-## 2. 许可证总览
+### 2.1 前端运行时（19）
 
-| # | 组件 | 用途 | 许可证 | 版权归属 |
+| 包 | 锁定版本 | 许可证 | 版权或来源 |
+| --- | --- | --- | --- |
+| `@embedpdf/pdfium` / PDFium | 2.15.1 | MIT（封装）；BSD-3-Clause、Apache-2.0（引擎，见 `LICENSE.pdfium`） | 2024 CloudPDF, Ji Chang；2014 PDFium Authors。Type 1 shading 页面按需加载的 WASM，内嵌资源见[第 6 节](#6-随附资源与附加声明) |
+| `@fontsource-variable/jetbrains-mono` | 5.3.0 | OFL-1.1 | 2020 The JetBrains Mono Project Authors |
+| `@fontsource-variable/plus-jakarta-sans` | 5.3.0 | OFL-1.1 | 2020 The Plus Jakarta Sans Project Authors |
+| `@noble/hashes` | 1.8.0 | MIT | 2022 Paul Miller |
+| `@tauri-apps/api` | 2.13.0 | Apache-2.0 OR MIT | 2017 - Present Tauri Apps Contributors |
+| `dexie` | 4.4.7 | Apache-2.0 | 2014-2017 David Fahlander（见第 4 节） |
+| `jszip` | 3.10.2 | MIT OR GPL-3.0-or-later | 2009-2016 Stuart Knightley, David Duponchel, Franz Buchinger, António Afonso |
+| `katex` | 0.19.1 | MIT | 2013-2020 Khan Academy and other contributors |
+| `lucide-react` | 1.88.0 | ISC | 2026 Lucide Icons and Contributors；Feather 衍生图标另见第 5 节 |
+| `mammoth` | 1.13.0 | BSD-2-Clause | 2013, Michael Williamson |
+| `marked` | 18.4.0 | MIT | 2018+, MarkedJS；2011-2018, Christopher Jeffrey |
+| `pako` | 1.0.11 | MIT AND Zlib | 2014-2017 Vitaly Puzrin and Andrei Tuputcyn；移植部分见第 6 节 |
+| `pdf-lib` | 1.17.1 | MIT | 2019 Andrew Dillon |
+| `pdfjs-dist` | 6.5.438 | Apache-2.0 | 2024 Mozilla Foundation（PDF.js 构建文件头） |
+| `perfect-freehand` | 1.2.3 | MIT | 2021 Stephen Ruiz Ltd |
+| `rbush` | 4.0.1 | MIT | 2024 Volodymyr Agafonkin |
+| `react`、`react-dom` | 19.3.1 | MIT | Meta Platforms, Inc. and affiliates. |
+| `zustand` | 5.1.0 | MIT | 2019 Paul Henschel |
+
+### 2.2 前端开发、构建与测试（15）
+
+| 包 | 锁定版本（同列顺序） | 许可证 | 版权或来源 |
+| --- | --- | --- | --- |
+| `@biomejs/biome` | 2.6.11 | MIT OR Apache-2.0 | 2023 Biome Developers and Contributors；另附 `ROME-LICENSE-MIT`（2020-2023 Rome Tools） |
+| `@tailwindcss/vite`、`tailwindcss` | 4.3.5 | MIT | Tailwind Labs, Inc. |
+| `@tauri-apps/cli` | 2.13.0 | Apache-2.0 OR MIT | 2017 - Present Tauri Apps Contributors |
+| `@testing-library/react` | 16.3.3 | MIT | 2017-Present Kent C. Dodds |
+| `@types/katex`、`@types/rbush`、`@types/react`、`@types/react-dom` | 0.16.8、4.0.0、19.3.3、19.3.0 | MIT | Microsoft Corporation |
+| `@vitejs/plugin-react` | 6.3.1 | MIT | 2019-present, Yuxi (Evan) You and Vite contributors |
+| `fake-indexeddb` | 6.2.9 | Apache-2.0 | 2017 Jeremy Scheff |
+| `jsdom` | 27.4.0 | MIT | 2010 Elijah Insua |
+| `typescript` | 5.9.3 | Apache-2.0 | Microsoft；另见 `ThirdPartyNoticeText.txt` |
+| `vite` | 8.4.1 | MIT | 2019-present, VoidZero Inc. and Vite contributors |
+| `vitest` | 5.1.2 | MIT | 2021-Present VoidZero Inc. and Vitest contributors |
+
+npm 34 包按锁文件主许可统计（合并顺序相反的 `OR`）：MIT × 21、Apache-2.0 × 4、MIT OR Apache-2.0 × 3、OFL-1.1 × 2、ISC、BSD-2-Clause、MIT OR GPL-3.0-or-later、MIT AND Zlib 各 1。除 Biome（按锁文件完整性校验上游发布包）外，均核对过相同版本的本地安装包。
+
+### 2.3 原生端 Rust（16）
+
+按锁文件根包解析，非同名 crate 的最高版本。16 个直接包均核对本地清单：**MIT OR Apache-2.0 × 14、MIT × 2**。归属取自 MIT 文本；`webview2-com` 的发布包未附原文，按其源码提交 `edc2caf8` 的上游 `LICENSE` 核对。
+
+| 范围 | crate | 锁定版本（同列顺序） | 许可证 | 版权或来源 |
 | --- | --- | --- | --- | --- |
-| 1 | perfect-freehand | 压感笔锋轮廓生成 | MIT | Steve Ruiz |
-| 2 | rbush | R-Tree 2D 空间索引 | MIT | Vladimir Agafonkin (mourner) |
-| 3 | pdfjs-dist / PDF.js | PDF 解析与分页渲染 | Apache-2.0 | Mozilla Foundation 及贡献者 |
-| 4 | katex | LaTeX 公式排版 | MIT | Khan Academy 及贡献者 |
-| 5 | marked | Markdown 解析 | MIT | Christopher Jeffrey 及贡献者 |
-| 6 | lucide-react | 图标库 | ISC | Lucide Contributors（部分图标版权归 Cole Bemis / Feather，MIT） |
-| 7 | zustand | 状态管理 | MIT | Poimandres 及贡献者 |
-| 8 | dexie | IndexedDB 持久化 | Apache-2.0 | David Fahlander |
-| 9 | react / react-dom | UI 视图层 | MIT | Meta Platforms, Inc. and affiliates |
-| 10 | tailwindcss | 原子化 CSS | MIT | Tailwind Labs, Inc. |
-| 11 | vite | 构建 / 开发服务器 | MIT | Evan You 及 Vite Contributors |
-| 12 | vitest | 单元测试运行器 | MIT | Vitest Team 及贡献者 |
-| 13 | Tauri 2.0 | 原生桌面运行时 | MIT 或 Apache-2.0（双许可，任选其一） | Tauri Programme within The Commons Conservancy 及贡献者 |
-| 14 | PostgreSQL | 自托管同步关系型数据库 | PostgreSQL License | PostgreSQL Global Development Group |
-| 15 | SQLite | 嵌入式本地/轻量后端数据库 | Public Domain | D. Richard Hipp and SQLite contributors |
-| 16 | FastAPI | 同步与 OCR/数学服务 API 框架 | MIT | Sebastián Ramírez |
-| 17 | Uvicorn | ASGI 服务器 | BSD-3-Clause | Encode OSS |
-| 18 | Pix2Text | 本地开源公式与手写 OCR | MIT | Breezedeus |
-| 19 | RapidOCR | 轻量本地中英文 OCR | Apache-2.0 | RapidAI |
-| 20 | ONNX Runtime | 跨平台离线模型推理引擎 | MIT | Microsoft Corporation |
-| 21 | SymPy | 符号数学求解与化简 | BSD-3-Clause | SymPy Development Team |
-| 22 | mpmath | 高精度数值计算与积分 | BSD-3-Clause | Fredrik Johansson and contributors |
-| 23 | Model Context Protocol SDK | MCP 协议服务端封装 | MIT | Anthropic / MCP contributors |
+| 通用 | `tauri`、`tauri-plugin-process` | 2.13.0、2.4.0 | Apache-2.0 OR MIT | 2017 - Present Tauri Apps Contributors |
+| 通用 | `reqwest` | 0.12.28 | MIT OR Apache-2.0 | 2016-2025 Sean McArthur |
+| 通用 | `semver`、`serde`、`serde_json` | 1.0.28、1.0.229、1.0.154 | MIT OR Apache-2.0 | MIT 正文未署名；`serde_json` 内的 lexical 部分署名 Alexander Huszagh |
+| 通用 | `tokio` | 1.54.1 | MIT | Tokio Contributors |
+| 通用 | `url` | 2.5.9 | MIT OR Apache-2.0 | 2013-2025 The rust-url developers |
+| 非 Android / iOS | `tauri-plugin-updater` | 2.14.1 | Apache-2.0 OR MIT | 2017 - Present Tauri Apps Contributors |
+| Windows | `base64`、`png` | 0.22.1、0.18.1 | MIT OR Apache-2.0 | 2015 Alice Maz；2015 nwin |
+| Windows | `webview2-com` | 0.39.1 | MIT | 2021 Bill Avery（绑定，不含 SDK Loader） |
+| Windows | `windows`、`windows-sys` | 0.62.2、0.60.2 | MIT OR Apache-2.0 | Microsoft Corporation |
+| Windows | `tauri-plugin-single-instance` | 2.4.5 | Apache-2.0 OR MIT | 2017 - Present The Tauri Programme in the Commons Conservancy |
+| 构建 | `tauri-build` | 2.8.0 | Apache-2.0 OR MIT | 2017 - Present Tauri Apps Contributors |
 
-许可证分布：**MIT × 13 · Apache-2.0 × 3 · BSD-3-Clause × 3 · ISC × 1 · PostgreSQL License × 1 · Public Domain × 1 · 双许可 × 1**。
+本项目对 Tauri 采用 MIT 分支。三个插件还附有 `LICENSE.spdx`。传递依赖需单独核对，例如 `tauri-utils` 同为双许可，而 `tao` 为 Apache-2.0。
 
----
+### 2.4 Python（35）
+
+范围：[服务端](./server/requirements.txt)、[PostgreSQL](./server/requirements-postgres.txt)、[OCR](./server/requirements-ocr.txt)、[MCP](./mcp/requirements.txt)、[MCP HTTP](./mcp/requirements-http.txt) 各有 11、1、18、8、7 条直接声明（不展开 `-r`）。按发行包名去重，不另计 extras。**本地**为符合约束的安装样本（20 包），**上游**为对应 wheel 或源码标签（15 包）；核对版本不等于部署锁定版本。
+
+| 范围 | 包 | 核对版本 | 许可证 | 版权或来源 |
+| --- | --- | --- | --- | --- |
+| 服务端、MCP、HTTP | `fastapi` | 本地 0.115.6 | MIT | 2018 Sebastián Ramírez |
+| 服务端、HTTP | `uvicorn` | 本地 0.34.0 | BSD-3-Clause | 2017–present Encode OSS Ltd |
+| 服务端 | `wsproto` | 本地 1.3.2 | MIT | 2017 Benno Rice and contributors |
+| 服务端、MCP | `pydantic` | 本地 2.14.4 | MIT | 2017–present Pydantic Services Inc. and individual contributors |
+| 服务端、MCP（测试） | `pytest` | 本地 8.4.2 | MIT | 2004 Holger Krekel and others |
+| 服务端、MCP | `httpx` | 本地 0.28.1 | BSD-3-Clause | 2019 Encode OSS Ltd |
+| 服务端 | `zstandard` | 本地 0.24.0 | BSD-3-Clause | 2016 Gregory Szorc |
+| 服务端、MCP | `orjson` | 本地 3.13.0 | MPL-2.0 AND (Apache-2.0 OR MIT) | 2018–2026 ijl 等；3.10.0 为 Apache-2.0 OR MIT |
+| 服务端 | `PyJWT[crypto]` | 本地 2.10.1 | MIT | 2015–2022 José Padilla |
+| 服务端 | `cryptography` | 本地 46.0.3 | Apache-2.0 OR BSD-3-Clause | 各贡献者 |
+| 服务端 | `defusedxml` | 本地 0.7.1 | PSF-2.0 | 2013 Christian Heimes |
+| PostgreSQL、HTTP | `psycopg[binary,pool]` / `psycopg[binary]` | 本地 3.2.3 | LGPLv3 | 2020 The Psycopg Team；另核对 `psycopg-binary` 与随附库 |
+| HTTP、PostgreSQL 的 pool 扩展 | `psycopg-pool` | 上游 3.2.4 | LGPLv3 | The Psycopg Team |
+| HTTP | `mcp` | 本地 1.30.0 | MIT | 2024 Anthropic, PBC |
+| HTTP | `starlette` | 本地 0.41.3 | BSD-3-Clause | 2018 Encode OSS Ltd |
+| MCP、OCR | `pillow` | 本地 12.3.0 | MIT-CMU | 1997–2011 Secret Labs AB；1995–2011 Fredrik Lundh and contributors；2010 Jeffrey 'Alex' Clark and contributors |
+| MCP、HTTP | `pypdfium2` | 上游 4.30.0 | (Apache-2.0 OR BSD-3-Clause) AND LicenseRef-PdfiumThirdParty | 2024 geisserml 等；按 wheel 的 `dep5-wheel` 和 `LicenseRef-PdfiumThirdParty.txt` 保留各方声明 |
+| MCP | `tzdata` | 本地 2026.6 | Apache-2.0 | 2020 Paul Ganssle (Google)；2026 Stan Ulbrych |
+| OCR | `numpy` | 本地 1.26.4 | BSD-3-Clause | 2005–2023 NumPy Developers |
+| OCR | `opencv-python`、`opencv-python-headless` | 上游 4.11.0.86 | 打包代码 MIT；OpenCV Apache-2.0 | Olli-Pekka Heinisuo、OpenCV 贡献者；另见 `LICENSE-3RD-PARTY.txt`（含 FFmpeg 等） |
+| OCR | `onnxruntime` | 上游 1.24.4 | MIT | Microsoft Corporation |
+| OCR | `rapidocr-onnxruntime`、`rapidocr` | 上游 1.4.4、3.9.1 | Apache-2.0 | 2021 RapidOCR Authors、2021 RapidAI |
+| OCR | `rapid-latex-ocr` | 上游 0.0.9 | **待澄清**：元数据为 Apache-2.0，wheel 内 `LICENSE` 为 MIT | 2023 RapidAI；不可据此推定为双许可 |
+| OCR | `requests` | 本地 2.32.5 | Apache-2.0 | Kenneth Reitz |
+| OCR | `pix2text` | 上游 1.1.7 | MIT | 2022 BreezeDeus |
+| OCR | `cnocr[ort-cpu]`、`cnstd` | 上游 2.3.2、1.2.7 | Apache-2.0 | Breezedeus 等；保留随包第三方声明 |
+| OCR | `optimum[onnxruntime]`、`transformers` | 上游 1.27.0、4.53.3 | Apache-2.0 | Hugging Face 团队及贡献者 |
+| OCR | `torch` | 上游 2.8.0 | BSD-3-Clause | Facebook, Inc.、Idiap、Deepmind、NEC、NYU 等；保留含 Caffe2 的完整归属清单 |
+| OCR | `torchvision` | 上游 0.23.0 | BSD-3-Clause | 2016 Soumith Chintala |
+| OCR | `sympy` | 本地 1.14.0 | BSD-3-Clause | 2006–2023 SymPy Development Team；另含 Diofant、PyDy 等声明 |
+| OCR | `antlr4-python3-runtime` | 本地 4.11.1 | BSD-3-Clause | 2012–2022 The ANTLR Project（上游许可） |
+
+Python 未统一锁版，故不以样本推算固定许可分布。分发前核对所选平台的 wheel、原生库及下载的模型权重；先向上游澄清 `rapid-latex-ocr` 0.0.9 的许可冲突。注释中的 GPU、DirectML 示例不计入清单。
 
 ## 3. MIT 许可证
 
-适用于表中第 1、2、4、5、7、9、10、11、12 项，以及第 13 项的可选分支。
+适用于第 2 节中的 MIT 部分及选择 MIT 的双许可组件。版权归属见各表，具体措辞与附加声明以各包原文为准。
 
 ### 3.1 许可证全文
 
 ```text
 MIT License
 
-Copyright (c) <版权持有人及年份，见 3.2 节>
+Copyright (c) <见第 2 节各组件的版权声明>
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -81,101 +142,40 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### 3.2 各组件版权行
-
-分发本项目时，以下版权声明须与本许可证文本一同保留：
-
-```text
-perfect-freehand — Copyright (c) Steve Ruiz
-rbush            — Copyright (c) Vladimir Agafonkin
-katex            — Copyright (c) Khan Academy and other contributors
-marked           — Copyright (c) Christopher Jeffrey and contributors
-zustand          — Copyright (c) Poimandres and contributors
-react / react-dom— Copyright (c) Meta Platforms, Inc. and affiliates
-tailwindcss      — Copyright (c) Tailwind Labs, Inc.
-vite             — Copyright (c) Evan You and Vite contributors
-vitest           — Copyright (c) Vitest Team and contributors
-FastAPI          — Copyright (c) Sebastián Ramírez
-Pix2Text         — Copyright (c) Breezedeus
-ONNX Runtime     — Copyright (c) Microsoft Corporation
-Model Context Protocol SDK — Copyright (c) Anthropic / MCP contributors
-```
-
-> 各组件 LICENSE 文件中的年份区间为其原始表述，本文件按持有人归并以避免转录失真；如需逐字引用，取该组件随包分发的 `LICENSE` 原文。
-
-### 3.3 义务要点
-
-- **必须**在源码与二进制分发中保留上述版权声明与许可声明（"included in all copies or substantial portions"）。
-- **允许**商用、修改、再许可与合并入其他许可证更严格的工程（MIT 与 AGPL-3.0 兼容）。
-- **不提供**任何担保；作者不对使用后果承担责任。
-- **不得**使用作者姓名或商标为衍生产品背书（许可证未授予商标权）。
-
----
-
 ## 4. Apache License 2.0
 
-适用于：**pdfjs-dist / PDF.js**（Mozilla Foundation）、**dexie**（David Fahlander）、**RapidOCR**（RapidAI）。
-
-完整文本见 <https://www.apache.org/licenses/LICENSE-2.0>，随包位于各组件的 `LICENSE` 文件。以下为与本项目分发直接相关的关键条款摘要。
-
-### 4.1 第 2 条 · 版权许可授予（Grant of Copyright License）
-
-> 每位贡献者授予你永久、全球、非独占、免费、免版税、不可撤销的版权许可，允许你以源码或对象形式复制、准备衍生作品、公开展示、公开表演、再许可与分发该作品及其衍生作品。
-
-要点：可商用、可修改、可闭源分发衍生作品（但须满足第 4 条）。
-
-### 4.2 第 3 条 · 专利许可授予（Grant of Patent License）
-
-> 每位贡献者授予你永久、全球、非独占、免费、免版税、不可撤销的专利许可，以制造、使用、销售、许诺销售、进口及以其他方式转让该作品。
-
-要点：终止条件为**你对该项目提起专利诉讼**（主张该作品构成专利侵权），许可自起诉之日起终止。此为 Apache-2.0 与 MIT 的主要差异，也是本项目接受该条款的原因——不引入专利报复风险。
-
-### 4.3 第 4 条 · 再分发条件（Redistribution）
-
-分发本项目（含上述组件）时须满足：
-
-| 条款 | 要求 | 本项目落实方式 |
-| --- | --- | --- |
-| 4(a) | 向其他接收者提供本作品或其衍生作品的副本时，须一并提供 Apache-2.0 许可证文本 | 随安装包 / 源码分发本文件，完整文本可离线获取 |
-| 4(b) | 修改过的文件须携带显著声明，说明你修改了这些文件 | 本项目不修改上游源码；如需 patch，在 `patches/` 内逐文件注明 |
-| 4(c) | 从源码分发衍生作品时，须保留原作品中的所有版权、专利、商标与归属声明（排除与衍生作品任何部分无关的声明） | 保留各组件 `LICENSE` / `NOTICE` 原文件 |
-| 4(d) | 若原作品含 `NOTICE` 文件，衍生作品分发时须在可读位置包含其中归属声明（可在 `NOTICE` 或随附文档中，不得修改声明内容） | 见下方 4.4 节 |
-
-### 4.4 NOTICE 归属声明
+再分发时提供[许可证全文](https://www.apache.org/licenses/LICENSE-2.0)，对修改过的文件显著标注变更；分发衍生作品源码时保留相关声明，原作含 `NOTICE` 时按第 4(d) 条提供适用的归属声明。`pdfjs-dist` 根目录有 `LICENSE`，未见独立 `NOTICE`。以下为 `dexie/NOTICE`：
 
 ```text
-This product includes software developed at
-The Mozilla Foundation (https://www.mozilla.org/).
+Dexie.js
 
-This product includes Dexie.js, Copyright (c) David Fahlander.
+Copyright (c) 2014-2017 David Fahlander
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
 ```
-
-> 若上游 `NOTICE` 内容更新，以更新后的原文替换本节对应段落。
-
-### 4.5 第 7 条 · 担保免责（Disclaimer of Warranty）
-
-> 除非适用法律要求或书面同意，许可方按"现状"提供作品，不提供任何明示或默示担保，包括但不限于适销性、特定用途适用性与不侵权的担保。
-
-### 4.6 第 8 条 · 责任限制（Limitation of Liability）
-
-> 在任何情况下，且不论依据何种法律理论（侵权、合同或其他），除非适用法律要求，任何贡献者均不对你承担损害赔偿责任，包括因本许可证或使用本作品产生的任何直接、间接、特殊、偶然或后果性损害。
-
-### 4.7 商标
-
-Apache-2.0 第 6 条明确**不授予商标、服务标记、商号使用权**。本项目不使用 Mozilla、PDF.js、Dexie 的名称或标识作为自身品牌、背书或推广素材。
 
 ---
 
-## 5. ISC 许可证
+## 5. Lucide 与 Feather 图标
 
 适用于：**lucide-react**（Lucide Contributors；其中部分图标源自 Feather 项目，版权归 Cole Bemis，按 MIT 授权）。
 
-### 5.1 许可证全文
+### 5.1 ISC 许可证全文
 
 ```text
 ISC License
 
-Copyright (c) Lucide Contributors
+Copyright (c) 2026 Lucide Icons and Contributors
 
 Permission to use, copy, modify, and/or distribute this software for any
 purpose with or without fee is hereby granted, provided that the above
@@ -190,91 +190,62 @@ ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
 OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 ```
 
-### 5.2 义务要点
+### 5.2 Feather 衍生图标（MIT）
 
-- 与 MIT 实质等价，措辞更短：**保留版权声明与许可声明**即为全部义务。
-- 允许商用、修改与再分发，无担保。
-- Feather 来源图标的 MIT 声明须同样保留：
+`lucide-react/LICENSE` 列明源自 Feather 的图标及对应 MIT 全文。分发时保留其中的图标清单、许可和下列版权声明：
 
 ```text
-Feather icons — Copyright (c) Cole Bemis (MIT License)
+Copyright (c) 2013-present Cole Bemis
 ```
 
----
+## 6. 随附资源与附加声明
 
-## 6. 双许可组件：Tauri 2.0
+- **界面字体**：[JetBrains Mono](./public/fonts/jetbrains-mono-OFL.txt) 与 [Plus Jakarta Sans](./public/fonts/plus-jakarta-sans-OFL.txt) 的版权和 SIL OFL 1.1 全文位于 `public/fonts/`。随字体保留；仅列入 CSS 回退栈的系统字体不视为随包分发。
+- **KaTeX 数学字体**：引擎为 MIT，`katex/dist/fonts/` 的 20 款字体（TTF、WOFF、WOFF2）为 SIL OFL 1.1，© 2009–2010 Design Science, Inc.；© 2014–2018 Khan Academy。随附上述版权与 [OFL 1.1 正文](./public/fonts/jetbrains-mono-OFL.txt)（仅正文通用），并保留字体内的保留名称声明：`KaTeX_` 加 `AMS`、`Caligraphic`、`Fraktur`、`Main`、`Math`、`SansSerif`、`Script`、`Size1` 至 `Size4`、`Typewriter`。
+- **本地标识**：`public/` 的应用图标及 `src/` 中自绘的工具图形与 Lucide 图标分开管理，未发现额外的第三方图标包。
+- **Markdown**：`marked/LICENSE` 另含 John Gruber 的 Markdown 声明（Copyright © 2004, John Gruber；BSD 三条款），勿只截取 MIT 部分。
+- **压缩**：`pako/lib/zlib/README` 及源码头另列 (C) 1995-2013 Jean-loup Gailly and Mark Adler、(C) 2014-2017 Vitaly Puzrin and Andrey Tupitsin。保留 Zlib 声明，修改源码须注明，不得误述来源。
+- **PDF 写出**：`pdf-lib` 的 `@pdf-lib/standard-fonts` 字体度量数据包为 MIT（2018 Andrew Dillon；原 `afm` 项目 2015–2018 Christopher Brown）。保留各数据集内的 Adobe 版权与商标声明，另核对数据再分发条件。图像处理还使用 `@pdf-lib/upng`（MIT，2017 Photopea）。
+- **DOCX 符号**：Mammoth 使用 `dingbat-to-unicode`（BSD-2-Clause，2021 Michael Williamson）的符号映射表，不是相应的字体文件。
 
-Tauri Programme within The Commons Conservancy 以 **MIT 或 Apache-2.0** 双许可发布，使用者可**任选其一**并遵守所选许可证的全部条款。
+**PDFium WASM**：[渲染工作线程](./src/pdf/pdfium.worker.ts) 通过 `?url&no-inline` 引用 `@embedpdf/pdfium` 的 `pdfium.wasm`。按需加载的二进制文件也属于发行资源。包内 `LICENSE` 是封装层的 MIT 许可；`LICENSE.pdfium` 包含 PDFium 的 BSD 三条款声明和 Apache 2.0 全文。分发时应保留两份文件，并核对该构建所含第三方组件的声明。Python 的 `pypdfium2` 另见[第 2.4 节](#24-python35)。
 
-| 选项 | 义务 | 本项目取舍 |
+在 2.15.1 的 `dist/pdfium.wasm` 中核对到以下内嵌资源：
+
+- **字体**：`AdobeFont-1.0: ChromeSansMM`、`AdobeFont-1.0: ChromeSerifMM`。内嵌版权声明为 `Copyright (c) 1990-1994 Adobe Systems Incorporated`。
+- **CMap**：`Adobe-CNS1-UCS2`、`Adobe-GB1-UCS2`、`Adobe-Japan1-UCS2`、`Adobe-Korea1-UCS2`。分发时另核对对应的 Adobe 声明。
+
+[PDF.js 资源加载器](./src/pdf/pdfResources.ts) 还导入下列 `pdfjs-dist` 资源。文件匹配规则并不复制许可文本；分发时须另附对应声明，不应将所有资源统称为 Apache-2.0。
+
+| 资源 | 包内原文 | 归属及许可 |
 | --- | --- | --- |
-| MIT | 保留版权与许可声明 | 采用 |
-| Apache-2.0 | 保留声明 + 遵守第 4 条再分发条件 + NOTICE（如有） | 备选，条款见第 4 节 |
+| CMap | `cmaps/LICENSE` | 1990-2009 Adobe Systems Incorporated，BSD-3-Clause |
+| Foxit 字体 | `standard_fonts/LICENSE_FOXIT` | 2014 PDFium Authors，BSD-3-Clause |
+| Liberation Sans 1.07.4 | `standard_fonts/LICENSE_LIBERATION` | 2007-2011 Red Hat, Inc.；GPL v2 附字体嵌入等例外及附加条款，非 OFL；核对字体对应源码的提供方式 |
+| JBIG2 | `wasm/LICENSE_JBIG2`、`LICENSE_PDFJS_JBIG2` | 2014 The PDFium Authors（BSD 三条款及 Apache-2.0 文本）；2026 Mozilla Foundation（Apache-2.0） |
+| OpenJPEG | `wasm/LICENSE_OPENJPEG`、`LICENSE_PDFJS_OPENJPEG` | UCL 等多位权利人及 2024 Mozilla Foundation，BSD-2-Clause |
+| qcms | `wasm/LICENSE_QCMS`、`LICENSE_PDFJS_QCMS` | 2009-2024 Mozilla Corporation、1998-2007 Marti Maria；两份 MIT 文本 |
+| QuickJS | `wasm/LICENSE_QUICKJS`、`LICENSE_PDFJS_QUICKJS` | 2017-2021 Fabrice Bellard、Charlie Gordon；2026 Mozilla Foundation，MIT |
 
-本项目按 **MIT** 分支履行义务，同时保留 Apache-2.0 文本以覆盖 Tauri 依赖树中仅以 Apache-2.0 发布的 Rust crate（如 `tauri-utils` 等，具体以 `Cargo.lock` 与各 crate 的 `license` 字段为准）。分发时两种文本一并随附，接收者可自行选择。
+## 7. 相关组件与平台运行时（不计入直接依赖）
 
----
-
-## 6（续）. 后端、OCR 与数学求解补充许可证
-
-### 6.1 BSD-3-Clause 许可证
-
-适用于：**Uvicorn**（Encode OSS）、**SymPy**（SymPy Development Team）、**mpmath**（Fredrik Johansson and contributors）。
-
-- 允许以源码与二进制形式商用、修改与再分发，须保留版权声明、条件列表与免责声明；
-- 不得未经许可使用版权持有人或贡献者名称为衍生产品背书；
-- 与 GNU AGPL-3.0 兼容。
-
-### 6.2 PostgreSQL License
-
-适用于：**PostgreSQL**（PostgreSQL Global Development Group）。
-
-- 宽松类 MIT/BSD 许可证，允许商用、修改与再分发，仅需在所有副本中保留原版权声明、许可声明与免责条款；
-- 与 GNU AGPL-3.0 兼容。
-
-### 6.3 Public Domain（公共领域声明）
-
-适用于：**SQLite**（D. Richard Hipp and SQLite contributors）。
-
-- SQLite 源码由作者明确奉献至公共领域（Public Domain），不设版权限制，可自由用于任意开源或商业分发。
-
----
-
-## 7. 平台运行时组件（非本项目开源依赖）
-
-| 组件 | 提供方 | 性质 | 分发方式 |
-| --- | --- | --- | --- |
-| Microsoft Edge WebView2 Runtime | Microsoft Corporation | 闭源、免费 redistributable | **不打包进本项目产物**，依赖系统 Evergreen Runtime（Windows 10/11 通常预装），或由安装程序引导下载 |
-
-说明：WebView2 是 Tauri 在 Windows 上的渲染承载层，属操作系统级运行时而非本项目源码依赖，其许可由 Microsoft 单独提供，不受本文件第 3–6 节约束。本项目不修改、不重分发该运行时二进制。
-
----
-
-## 8. 与本项目 AGPL-3.0 许可证的关系
-
-| 问题 | 结论 |
+| 组件 | 来源与分发说明 |
 | --- | --- |
-| 第三方组件是否被"传染"为 AGPL？ | 否。MIT / ISC / Apache-2.0 均为宽松许可，其代码保持原许可证，不因被 InkOS 引用而改变 |
-| InkOS 是否可整体以 AGPL-3.0 分发？ | 是。三类许可证均与 AGPL-3.0 / GPL-3.0 兼容，可聚合并以 AGPL-3.0 覆盖本项目自身代码 |
-| 用户对 InkOS 行使 AGPL 权利时，能否获取第三方组件源码？ | 能。第三方源码随 `node_modules` 分发，或按其仓库地址获取；本项目不额外限制 |
-| InkOS 的网络服务条款（AGPL §13）是否影响第三方组件？ | 否。§13 仅针对本项目自身代码；第三方组件仍按其原许可证判定 |
-| 是否允许闭源商用分发？ | 第三方部分允许；但本项目自身代码受 AGPL-3.0 约束，衍生分发须开源并提供对应源码 |
+| PostgreSQL / SQLite | PostgreSQL Global Development Group（PostgreSQL License）；SQLite 作者将源码奉献至公共领域。数据库不等同于 Python 驱动。 |
+| mpmath | 2005–2021 Fredrik Johansson and mpmath contributors（BSD-3-Clause）；SymPy 的传递依赖，[OCR 工作进程](./sidecar/ocr_worker.py) 也直接调用。 |
+| WebView2 SDK Loader | Windows MSVC 构建通过 `webview2-com-sys` 静态链接 `WebView2LoaderStatic.lib`。Copyright (C) Microsoft Corporation. All rights reserved. 分发时须提供对应 SDK 的 `LICENSE.txt`（BSD 三条款型）与适用的 `NOTICE.txt`。 |
+| 系统 WebView | Windows NSIS 使用已有 WebView2 Evergreen Runtime，缺失时默认下载引导程序；未配置固定版运行时。Android 使用平台 WebView。 |
+| Python | Windows [打包配置](./src-tauri/tauri.conf.json) 包含 OCR 工作脚本，解释器由外部环境提供。 |
+
+## 8. 发行前核对
+
+1. 按目标与功能核对实际分发的 Web、桌面、Android、容器和 Python 环境，覆盖直接、传递与静态链接组件，以及字体、模型、WASM 和构建工具嵌入的代码。
+2. 随产物提供可读的版权、许可、免责与适用的 `NOTICE` 原文。BSD 二进制再分发须在文档或其他随附材料中保留版权、条件和免责声明；三条款还限制未经许可的背书。开发机上的 `node_modules` 不能替代交付。
+3. 按所选许可核对源码提供、修改标记及重新链接等义务；不要从项目自身的 AGPL-3.0-only 推断第三方组件的许可或兼容性。依赖变更时同步更新清单与致谢。
 
 ---
 
-## 9. 合规自查清单（发行前执行）
-
-1. `npm ls --all` 与 `cargo tree` 输出中**不存在** GPL-2.0-only、SSPL、Commons-Clause、"仅限非商业"或"禁止反向工程"类许可证。
-2. `node_modules` 中所有生产依赖的 `LICENSE` 文件存在且未被裁剪（打包工具未剔除 license 文件）。
-3. 本文件第 2 节总览与 `package.json` 实际依赖**一一对应**，无遗漏、无幽灵条目。
-4. 第 4.4 节 NOTICE 与上游 `NOTICE` 原文一致。
-5. 安装包内可离线查阅 MIT / ISC 全文与 Apache-2.0 完整文本（或提供稳定镜像地址）。
-6. 产物界面与导出文件中**不包含**任何第三方水印或强制署名标识。
-7. `ACKNOWLEDGEMENTS.md` 的致谢表格与本文件总览同步更新。
-
----
-
-## 10. 联系与更正
+## 9. 联系与更正
 
 若你认为本文件存在归属错误、遗漏组件或条款表述不当，请在本仓库提 Issue，标题前缀使用 `[license]`。我们承诺在确认后 72 小时内更新，并在 `THIRD_PARTY_NOTICES.md` 的版本记录中留痕。
 
@@ -282,6 +253,8 @@ Tauri Programme within The Commons Conservancy 以 **MIT 或 Apache-2.0** 双许
 | --- | --- | --- |
 | v1.0 | 2026-12 | 首次发布：Phase 0 依赖清单，13 个上游组件 |
 | v1.1 | 2026-12 | 补充自托管后端、OCR、数学求值与 MCP 上游组件（PostgreSQL、SQLite、FastAPI、Uvicorn、Pix2Text、RapidOCR、ONNX Runtime、SymPy、mpmath、MCP SDK） |
+| v1.2 | 2026-12 | 按清单区分直接依赖、随附资源与外部运行时，核对归属和发行要求 |
+| v1.3 | 2026-12 | 补充 PDFium 2.15.1 封装、引擎、WASM 内嵌字体与 CMap 声明；标明 `rapid-latex-ocr` 0.0.9 的元数据与 wheel 许可冲突 |
 
 ---
 

@@ -163,22 +163,58 @@ interface LiveInk {
   geometry: PreparedStrokeGeometry;
 }
 
-const mountedCaches = new Map<InkTileCache, () => void>();
+interface MountedCacheEntry {
+  invalidate: () => void;
+  offscreen: boolean;
+  lastUsedAt: number;
+  lastUsedSeq: number;
+}
 
-function enforceGlobalPixelBudget(): void {
+let cacheAccessSeq = 0;
+const mountedCaches = new Map<InkTileCache, MountedCacheEntry>();
+
+function touchMountedCache(cache: InkTileCache): void {
+  const entry = mountedCaches.get(cache);
+  if (!entry) return;
+  entry.lastUsedAt = performance.now();
+  entry.lastUsedSeq = ++cacheAccessSeq;
+}
+
+export function setTileCacheVisibility(cache: InkTileCache, offscreen: boolean): void {
+  const entry = mountedCaches.get(cache);
+  if (!entry) return;
+  entry.offscreen = offscreen;
+  if (!offscreen) {
+    entry.lastUsedAt = performance.now();
+    entry.lastUsedSeq = ++cacheAccessSeq;
+  }
+}
+
+export function enforceGlobalPixelBudget(): void {
   let total = 0;
   for (const cache of mountedCaches.keys()) total += cache.stats().bytes / 4;
   if (total <= globalPixelBudget) return;
-  for (const cache of mountedCaches.keys()) {
+  const ordered = [...mountedCaches.entries()].sort(([, a], [, b]) =>
+    Number(b.offscreen) - Number(a.offscreen) ||
+    a.lastUsedAt - b.lastUsedAt ||
+    a.lastUsedSeq - b.lastUsedSeq
+  );
+  for (const [cache] of ordered) {
     if (total <= globalPixelBudget) break;
     const before = cache.stats().bytes / 4;
+    if (before <= 0) continue;
     cache.evictToPixelBudget(Math.max(0, Math.floor(before - (total - globalPixelBudget))));
     total -= before - cache.stats().bytes / 4;
   }
 }
 
-export function registerTileCache(cache: InkTileCache, invalidate: () => void): () => void {
-  mountedCaches.set(cache, invalidate);
+export function registerTileCache(cache: InkTileCache, invalidate: () => void, offscreen = false): () => void {
+  mountedCaches.set(cache, {
+    invalidate,
+    offscreen,
+    lastUsedAt: performance.now(),
+    lastUsedSeq: ++cacheAccessSeq,
+  });
   return () => { mountedCaches.delete(cache); cache.clear(); };
 }
 
@@ -197,7 +233,7 @@ export function getCanvasRenderStats() {
 }
 
 export function clearTileCaches(): void {
-  for (const [cache, invalidate] of mountedCaches) {
+  for (const [cache, { invalidate }] of mountedCaches) {
     cache.clear();
     invalidate();
   }
@@ -334,6 +370,27 @@ function reorderedStrokes(previous: readonly Stroke[], current: readonly Stroke[
   return common.flatMap(({ stroke }, index) => stable.has(index) ? [] : [stroke]);
 }
 
+function isPureTailDelta(
+  previous: readonly Stroke[],
+  current: readonly Stroke[],
+  changes: { removed: readonly Stroke[]; inserted: readonly Stroke[] },
+): boolean {
+  const { removed, inserted } = changes;
+  if (!removed.length && inserted.length > 0 && previous.length + inserted.length === current.length) {
+    for (let i = 0; i < inserted.length; i++) {
+      if (current[previous.length + i] !== inserted[i]) return false;
+    }
+    return true;
+  }
+  if (!inserted.length && removed.length > 0 && previous.length - removed.length === current.length) {
+    for (let i = 0; i < removed.length; i++) {
+      if (previous[current.length + i] !== removed[i]) return false;
+    }
+    return true;
+  }
+  return false;
+}
+
 type InkFootprint = Pick<LiveInk, 'stroke' | 'geometry' | 'bounds' | 'snappedShape' | 'rulerSnap'>;
 
 export function overlayDamage(before: InkFootprint, after: InkFootprint): BBox | undefined {
@@ -405,6 +462,25 @@ function isSubsequence(subset: readonly Stroke[], superset: readonly Stroke[]): 
 
 function sameBounds(a: BBox, b: BBox): boolean {
   return a.minX === b.minX && a.minY === b.minY && a.maxX === b.maxX && a.maxY === b.maxY;
+}
+
+function sameLayerSet(a: ReadonlySet<LayerId>, b: ReadonlySet<LayerId>): boolean {
+  if (a === b) return true;
+  if (a.size !== b.size) return false;
+  for (const id of a) if (!b.has(id)) return false;
+  return true;
+}
+
+function sameBandLayerOpacity(
+  before: ReadonlyMap<LayerId, number> | undefined,
+  after: ReadonlyMap<LayerId, number> | undefined,
+  layers: ReadonlySet<LayerId>,
+): boolean {
+  if (before === after) return true;
+  for (const id of layers) {
+    if ((before?.get(id) ?? 1) !== (after?.get(id) ?? 1)) return false;
+  }
+  return true;
 }
 
 function contentShown(content: Content, stroke: Stroke): boolean {
@@ -496,13 +572,14 @@ export class InkTileCache {
     const changes = strokeChanges ?? (before && getIncrementalStrokeChanges(before.strokes, content.strokes));
     if (changes?.removed.length) releaseRasterStrokes(changes.removed);
     if (!before || before.darkPaper !== content.darkPaper || before.layerOrder !== content.layerOrder ||
-      before.layerOpacity !== content.layerOpacity || before.strokeOpacity !== content.strokeOpacity ||
-      before.layers !== content.layers || before.resolveLayer !== content.resolveLayer) {
+      !sameLayerSet(before.layers, content.layers) ||
+      !sameBandLayerOpacity(before.layerOpacity, content.layerOpacity, content.layers) ||
+      before.strokeOpacity !== content.strokeOpacity || before.resolveLayer !== content.resolveLayer) {
       for (const tile of this.tiles.values()) releaseTile(tile);
       this.tiles.clear();
       this.contentRevision++;
       this.contentDirty = undefined;
-      this.orderedStrokes = [...content.strokes];
+      this.orderedStrokes = content.strokes;
       return [];
     }
     const changed: BBox[] = [];
@@ -526,12 +603,17 @@ export class InkTileCache {
       }
       for (const stroke of afterById.values()) if (contentShown(content, stroke)) changed.push(stroke.bbox);
     }
-    const moved = reorderedStrokes(this.orderedStrokes, content.strokes);
-    if (moved.length) {
-      this.contentRevision++;
-      for (const stroke of moved) changed.push(stroke.bbox);
+    if (before.strokes !== content.strokes) {
+      const trustedDelta = Boolean(strokeChanges || (changes && 'recorded' in changes && changes.recorded));
+      if (!(trustedDelta && changes && isPureTailDelta(this.orderedStrokes, content.strokes, changes))) {
+        const moved = reorderedStrokes(this.orderedStrokes, content.strokes);
+        if (moved.length) {
+          this.contentRevision++;
+          for (const stroke of moved) changed.push(stroke.bbox);
+        }
+      }
+      this.orderedStrokes = content.strokes;
     }
-    this.orderedStrokes = [...content.strokes];
     for (const box of changed) this.contentDirty?.push(box);
     if (!changed.length || !this.tiles.size) return changed;
     const ranges = changed.map((box) => ({
@@ -724,6 +806,7 @@ export class InkTileCache {
     for (const region of regions) this.paintRegion(ctx, frame, region, this.live);
     if (!this.live.length && oldLive.length) for (const tile of this.tiles.values()) releaseSplit(tile);
     this.evict(Math.max(64, Math.min(4096, (endX - startX) * (endY - startY) + 16)));
+    touchMountedCache(this);
     enforceGlobalPixelBudget();
   }
 
@@ -807,6 +890,7 @@ export class InkTileCache {
         releaseTile(tile);
         tile.bitmap = bitmap;
         this.contentDirty?.push(tile.bounds);
+        touchMountedCache(this);
         enforceGlobalPixelBudget();
       } else {
         canvas?.close();
@@ -821,6 +905,7 @@ export class InkTileCache {
   paintOverlay(ctx: CanvasRenderingContext2D, strokes: readonly Stroke[], liveStroke?: Stroke): void {
     const frame = this.frame;
     if (!frame || frame.width !== ctx.canvas.width || frame.height !== ctx.canvas.height) return;
+    touchMountedCache(this);
     this.frameStats = emptyFrameStats();
     this.recordIndex(frame.ink);
     const before = this.live;

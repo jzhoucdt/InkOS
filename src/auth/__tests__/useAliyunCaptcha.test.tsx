@@ -7,6 +7,8 @@ type InitOptions = {
   button: string;
   captchaVerifyCallback: (param: string) => Promise<{ captchaResult: boolean; bizResult: boolean }>;
   getInstance: (instance: { destroy?: () => void }) => void;
+  onFail: () => void;
+  onClose: () => void;
 };
 
 const captchaConfig = {
@@ -115,5 +117,120 @@ describe('useAliyunCaptcha', () => {
       await expect(verifyCb('already-visible-token')).resolves.toEqual({ captchaResult: true, bizResult: true });
     });
     await expect(openPromise).resolves.toBe(true);
+  });
+
+  it('silences the first invisible failure and reports a failed interactive retry', async () => {
+    let options!: InitOptions;
+    const initMock = vi.fn((value: InitOptions) => {
+      options = value;
+      value.getInstance({ destroy: vi.fn() });
+      const popup = document.createElement('div');
+      popup.id = 'aliyunCaptcha-window-popup';
+      document.body.append(popup);
+    });
+    vi.stubGlobal('initAliyunCaptcha', initMock);
+    const { api } = mountHook();
+    const onFailure = vi.fn();
+    const openPromise = api.open(captchaConfig, new AbortController().signal, vi.fn().mockResolvedValue(false), onFailure);
+    await waitFor(() => expect(initMock).toHaveBeenCalledOnce());
+
+    await expect(options.captchaVerifyCallback('first-failure')).resolves.toEqual({ captchaResult: false, bizResult: false });
+    expect(onFailure).not.toHaveBeenCalled();
+    await expect(options.captchaVerifyCallback('second-failure')).resolves.toEqual({ captchaResult: false, bizResult: false });
+    expect(onFailure).toHaveBeenCalledOnce();
+    options.onClose();
+    await expect(openPromise).resolves.toBe(false);
+  });
+
+  it('reports a first failed attempt when the popup is closed', async () => {
+    let options!: InitOptions;
+    const initMock = vi.fn((value: InitOptions) => {
+      options = value;
+      value.getInstance({ destroy: vi.fn() });
+      const popup = document.createElement('div');
+      popup.id = 'aliyunCaptcha-window-popup';
+      document.body.append(popup);
+    });
+    vi.stubGlobal('initAliyunCaptcha', initMock);
+    const { api } = mountHook();
+    const onFailure = vi.fn();
+    const openPromise = api.open(captchaConfig, new AbortController().signal, vi.fn().mockResolvedValue(false), onFailure);
+    await waitFor(() => expect(initMock).toHaveBeenCalledOnce());
+
+    await expect(options.captchaVerifyCallback('first-failure')).resolves.toEqual({ captchaResult: false, bizResult: false });
+    options.onClose();
+    expect(onFailure).toHaveBeenCalledOnce();
+    await expect(openPromise).resolves.toBe(false);
+  });
+
+  it('does not report the silent first failure when the retry succeeds', async () => {
+    let options!: InitOptions;
+    const verify = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    const initMock = vi.fn((value: InitOptions) => {
+      options = value;
+      value.getInstance({ destroy: vi.fn() });
+      const popup = document.createElement('div');
+      popup.id = 'aliyunCaptcha-window-popup';
+      document.body.append(popup);
+    });
+    vi.stubGlobal('initAliyunCaptcha', initMock);
+    const { api } = mountHook();
+    const onFailure = vi.fn();
+    const openPromise = api.open(captchaConfig, new AbortController().signal, verify, onFailure);
+    await waitFor(() => expect(initMock).toHaveBeenCalledOnce());
+
+    await expect(options.captchaVerifyCallback('first-failure')).resolves.toEqual({ captchaResult: false, bizResult: false });
+    await expect(options.captchaVerifyCallback('retry-success')).resolves.toEqual({ captchaResult: true, bizResult: true });
+    await expect(openPromise).resolves.toBe(true);
+    options.onClose();
+    expect(onFailure).not.toHaveBeenCalled();
+  });
+
+  it('reports hard SDK failures and rejects business errors without close misreporting', async () => {
+    let options!: InitOptions;
+    const initMock = vi.fn((value: InitOptions) => {
+      options = value;
+      value.getInstance({ destroy: vi.fn() });
+      const popup = document.createElement('div');
+      popup.id = 'aliyunCaptcha-window-popup';
+      document.body.append(popup);
+    });
+    vi.stubGlobal('initAliyunCaptcha', initMock);
+
+    const { api } = mountHook();
+    const onFailure = vi.fn();
+    const openPromise = api.open(captchaConfig, new AbortController().signal, vi.fn().mockResolvedValue(true), onFailure);
+    await waitFor(() => expect(initMock).toHaveBeenCalledOnce());
+    await expect(options.captchaVerifyCallback('')).resolves.toEqual({ captchaResult: false, bizResult: false });
+    expect(onFailure).toHaveBeenCalledOnce();
+    options.onClose();
+    await expect(openPromise).resolves.toBe(false);
+
+    cleanup();
+    vi.unstubAllGlobals();
+    vi.stubGlobal('initAliyunCaptcha', initMock);
+    initMock.mockClear();
+    const second = mountHook();
+    const secondFailure = vi.fn();
+    const secondOpen = second.api.open(captchaConfig, new AbortController().signal, vi.fn().mockResolvedValue(true), secondFailure);
+    await waitFor(() => expect(initMock).toHaveBeenCalledOnce());
+    options.onFail();
+    expect(secondFailure).toHaveBeenCalledOnce();
+    options.onClose();
+    await expect(secondOpen).resolves.toBe(false);
+
+    cleanup();
+    vi.unstubAllGlobals();
+    vi.stubGlobal('initAliyunCaptcha', initMock);
+    initMock.mockClear();
+    const third = mountHook();
+    const thirdFailure = vi.fn();
+    const reason = new Error('business failure');
+    const thirdOpen = third.api.open(captchaConfig, new AbortController().signal, vi.fn().mockRejectedValue(reason), thirdFailure);
+    await waitFor(() => expect(initMock).toHaveBeenCalledOnce());
+    await expect(options.captchaVerifyCallback('business-error')).resolves.toEqual({ captchaResult: true, bizResult: false });
+    await expect(thirdOpen).rejects.toBe(reason);
+    options.onClose();
+    expect(thirdFailure).not.toHaveBeenCalled();
   });
 });

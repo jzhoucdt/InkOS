@@ -6,9 +6,11 @@ import { App } from '../../App';
 import { suiteConfig } from '../../config/suiteConfig';
 import { finishAccountLogin, getAccountGuardState, restoreAccountSessionGuard } from '../../db/accountSessionGuard';
 import { inkDb } from '../../db/inkDb';
+import * as legacyStrokeCleanup from '../../db/legacyStrokeCleanup';
 import { newDocument } from '../../store/library';
 import { defaultWorkspaceSettings } from '../../store/libraryState';
 import { useInkStore } from '../../store/useInkStore';
+import { accountOwnerScope } from '../../sync/accountOwnerScope';
 import { createSyncClient } from '../../sync/syncClient';
 import * as offlineDetachService from '../../services/offlineDetachAudit';
 import type { InkDocument } from '../../types/ink';
@@ -24,6 +26,7 @@ vi.mock('../SharedWorkspaceView', () => ({
 
 const server = 'https://sync.example.test';
 const session = { ...defaultWorkspaceSettings, serverUrl: server, accountId: 'owner', authToken: 'test-auth' };
+const ownerScope = accountOwnerScope(server, session.accountId);
 const dialogMethods = (['showModal', 'close'] as const).filter((method) => !(method in HTMLDialogElement.prototype));
 
 describe('account startup and revocation boundary', () => {
@@ -35,6 +38,7 @@ describe('account startup and revocation boundary', () => {
     }
     localStorage.clear();
     finishAccountLogin();
+    vi.spyOn(legacyStrokeCleanup, 'scheduleLegacyDiskSweep').mockImplementation(() => undefined);
     vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
     vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
     useInkStore.setState(useInkStore.getInitialState(), true);
@@ -52,7 +56,7 @@ describe('account startup and revocation boundary', () => {
 
   async function seedPrivateWorkspace(authenticated: boolean) {
     const workspace = { ...newDocument('board', 'Private canvas', 'account-workspace'),
-      syncState: 'synced' as const, ownerAccountId: authenticated ? session.accountId : undefined };
+      syncState: 'synced' as const, ownerAccountId: authenticated ? ownerScope : undefined };
     const sourceSha256 = 'f'.repeat(64);
     await inkDb.documents.put({ ...workspace, sourceSha256 });
     await inkDb.blobs.put({ sha256: sourceSha256, blob: new Blob(['private source']) });
@@ -100,7 +104,7 @@ describe('account startup and revocation boundary', () => {
     await seedPrivateWorkspace(true);
     render(<App />);
     await screen.findByTestId('private-canvas');
-    const event = { id: 'remote-tab', accountId: session.accountId, disposition: 'wipe', revoked: true };
+    const event = { id: 'remote-tab', accountId: ownerScope, disposition: 'wipe', revoked: true };
     await act(async () => {
       localStorage.setItem('inkos:session-guard:event', JSON.stringify(event));
       window.dispatchEvent(new StorageEvent('storage', { key: 'inkos:session-guard:event', newValue: JSON.stringify(event) }));
@@ -172,7 +176,7 @@ describe('account startup and revocation boundary', () => {
   it('routes a direct public share without opening the personal library or applying its pending sign-out', async () => {
     await seedPrivateWorkspace(false);
     localStorage.setItem('inkos:session-guard:event', JSON.stringify({
-      id: 'private-elsewhere', accountId: session.accountId, disposition: 'wipe', revoked: true,
+      id: 'private-elsewhere', accountId: ownerScope, disposition: 'wipe', revoked: true,
     }));
     const documents = vi.spyOn(inkDb.documents, 'toArray');
     const preferences = vi.spyOn(inkDb.kv, 'get');
