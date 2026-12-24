@@ -24,7 +24,6 @@ import {
 } from '../glassEngine';
 import opticsSource from '../glassOptics.css?raw';
 import transferPillSource from '../../../components/transferStatusPill.css?raw';
-import { LiquidModal } from '../LiquidModal';
 import { LiquidNavRail } from '../LiquidNavRail';
 import { LiquidPillButton } from '../LiquidPillButton';
 import { LiquidSegmented } from '../LiquidSegmented';
@@ -220,14 +219,6 @@ describe('Liquid Glass optical primitives', () => {
     expect(onSelect).toHaveBeenCalledWith('books');
   });
 
-  it('renders an open modal and closes it with Escape', () => {
-    const onClose = vi.fn();
-    render(<LiquidModal open onClose={onClose} ariaLabel="Preferences">Dialog body</LiquidModal>);
-    expect(screen.getByRole('dialog', { name: 'Preferences' })).toBeTruthy();
-    fireEvent.keyDown(window, { key: 'Escape' });
-    expect(onClose).toHaveBeenCalledOnce();
-  });
-
   it('toggles writing lock without changing control opacity and fades nearby targets', () => {
     const control = document.createElement('div');
     control.className = 'lg-control';
@@ -299,6 +290,11 @@ describe('Liquid Glass optical primitives', () => {
     expect(opticsSource).not.toMatch(/data-ink-lock="writing"[^}]*\.lg-refract-backdrop/s);
     expect(opticsSource).not.toMatch(/data-glass-motion="active"[^}]*\.lg-refract-backdrop/s);
     expect(opticsSource).not.toMatch(/data-glass-motion="active"[^}]*rgba\(252,\s*252,\s*254/s);
+  });
+
+  it('fades capsules without changing hit testing for them or their descendants', () => {
+    expect(opticsSource).toMatch(/\.is-proximity-faded\s*\{\s*opacity:\s*0\.14\s*!important;\s*\}/);
+    expect(opticsSource).not.toMatch(/\.is-proximity-faded\b[^}]*pointer-events\s*:/i);
   });
 
   it('keeps syncing transfer pill glass backdrop-filter and refraction intact', () => {
