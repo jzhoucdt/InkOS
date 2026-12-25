@@ -16,6 +16,7 @@ import { formatCanvasError } from '../sync/formatCanvasError';
 import { assertWorkspaceSyncAccount } from '../sync/workspaceSync';
 import { ensurePreCloudMergeSafetySnapshot } from '../sync/localSafetySnapshot';
 import { applyCanonicalOriginMigration, isHostedCloudMode } from '../sync/canonicalOrigin';
+import { classifyNetworkError, formatNetworkError, parseApiJsonResponse, validateIdConfigResponse } from '../sync/networkGuard';
 import { LiquidPillButton } from '../ui/glass/LiquidPillButton';
 import { LiquidSegmented } from '../ui/glass/LiquidSegmented';
 import { BrandMark } from './BrandMark';
@@ -44,6 +45,7 @@ function lifeosLink(value: unknown, fallback: string, serverUrl: string): string
 }
 
 function errorMessage(error: unknown): string {
+  if (classifyNetworkError(error)) return formatNetworkError(error);
   return formatCanvasError(error, '请求失败，请重试');
 }
 
@@ -162,8 +164,20 @@ export function CloudAuthModal({ onClose, onSuccess, serverUrl: suppliedServerUr
     if (!url.trim()) return;
     let disposed = false;
     const controller = new AbortController();
-    void fetch(`${normalizeSyncUrl(url)}/api/id/config`, { credentials: 'omit', cache: 'no-store', signal: controller.signal })
-      .then((response) => { if (!disposed) setIdConfigProbe({ url, available: response.ok, missing: response.status === 404 }); })
+    const probeUrl = `${normalizeSyncUrl(url)}/api/id/config`;
+    void fetch(probeUrl, { credentials: 'omit', cache: 'no-store', signal: controller.signal })
+      .then(async (response) => {
+        if (!response.ok) {
+          if (!disposed) setIdConfigProbe({ url, available: false, missing: response.status === 404 });
+          return;
+        }
+        try {
+          validateIdConfigResponse(await parseApiJsonResponse<unknown>(response.clone(), probeUrl));
+          if (!disposed) setIdConfigProbe({ url, available: true, missing: false });
+        } catch {
+          if (!disposed) setIdConfigProbe({ url, available: false, missing: false });
+        }
+      })
       .catch(() => { if (!disposed) setIdConfigProbe({ url, available: false, missing: false }); });
     return () => { disposed = true; controller.abort(); };
   }, [url]);

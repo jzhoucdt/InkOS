@@ -11,13 +11,14 @@ import { PRISM_ANGLE_MAX, PRISM_ANGLE_MIN, PRISM_STOPS } from '../colorWheelPale
 import {
   applyViewportGuard, clampOrbCenter, computeOrbitalExtent, loadStoredWheelAnchor, mirrorStoredAnchor,
   ORBITAL_GEOMETRY as orbit, ORBITAL_ORIENTATIONS, orbitalPoint, orbitalPosition, orbitalSpectrum,
-  PEN_WHEEL_STORAGE_KEY, projectOrbitalAngle, resolveStoredAnchor, saveStoredWheelAnchor,
+  PEN_WHEEL_STORAGE_KEY, projectOrbitalAngle, resolvePenWheelTarget, resolveStoredAnchor, saveStoredWheelAnchor,
   selectOrbitalOrientation, snapOrbCenterToEdges, type OrbitalOrientation,
 } from '../orbitalOrientation';
 import {
   computePdfBarDodgeOffset, getPenWheelObstacle, subscribePenWheelObstacle, type ViewportRect,
 } from '../penWheelGeometryBus';
 import { RadialPenWheel } from '../RadialPenWheel';
+import type { CanvasTargetId } from '../../types/ink';
 import wheelStyles from '../radialWheel.css?raw';
 
 vi.mock('../../pdf/pdfLoader', () => ({
@@ -565,6 +566,54 @@ describe('web pane native child webview dodging', () => {
     fireEvent.click(screen.getByRole('button', { name: '切换左手 / 右手镜像' }));
     expect(element<HTMLElement>('.rpw-stage').style.left).toBe('0px');
     expect(element<HTMLElement>('.rpw-controls').style.right).toBe('524px');
+  });
+
+  it('suppresses positioned-stage transitions on mount and pane-switch layout changes', async () => {
+    saveStoredWheelAnchor(snapOrbCenterToEdges(952, 752, safe, 1).anchor);
+    mount();
+
+    expect(wheel().dataset.positioned).toBe('true');
+    expect(wheel().dataset.positionTransitionReady).toBeUndefined();
+    expect(wheelStyles).toMatch(/\.rpw-root\[data-position-transition-ready="true"\] \.rpw-stage\[data-positioned="true"\]\s*\{\s*transition:\s*left 240ms/);
+    await act(async () => { await new Promise<void>((resolve) => requestAnimationFrame(() => resolve())); });
+    expect(wheel().dataset.positionTransitionReady).toBe('true');
+
+    workspace = new DOMRect(200, 0, 800, 800);
+    fireEvent(window, new Event('resize'));
+    expect(wheel().dataset.positionTransitionReady).toBeUndefined();
+  });
+
+  it('retains the last writable pane target while a visible video pane has focus', () => {
+    const pdfTarget = 'pdf:three-pane-pdf:page:1' as CanvasTargetId;
+    const canvasTarget = 'board:three-pane-canvas' as CanvasTargetId;
+    const visibleTargets = [pdfTarget, canvasTarget] as const;
+    expect(resolvePenWheelTarget('canvas', canvasTarget, undefined, visibleTargets)).toBe(canvasTarget);
+    const videoFocusTarget = resolvePenWheelTarget('video', null, canvasTarget, visibleTargets);
+    expect(videoFocusTarget).toBe(canvasTarget);
+    expect(resolvePenWheelTarget('video', null, undefined, visibleTargets)).toBe(pdfTarget);
+    expect(resolvePenWheelTarget('video', null, canvasTarget, [])).toBeUndefined();
+
+    const { rerender } = render(<CanvasInteractionProvider onOpenPdf={noop}>
+      <div className="ink-workspace" style={{ position: 'relative' }}>
+        <div data-pane-kind="pdf" />
+        <div data-pane-kind="video" />
+        <div data-pane-kind="canvas" />
+        {resolvePenWheelTarget('canvas', canvasTarget, undefined, visibleTargets) &&
+          <RadialPenWheel historyTarget={canvasTarget} />}
+      </div>
+    </CanvasInteractionProvider>);
+    const mountedWheel = wheel();
+    rerender(<CanvasInteractionProvider onOpenPdf={noop}>
+      <div className="ink-workspace" style={{ position: 'relative' }}>
+        <div data-pane-kind="pdf" />
+        <div data-pane-kind="video" data-focused="true" />
+        <div data-pane-kind="canvas" />
+        {videoFocusTarget && <RadialPenWheel historyTarget={videoFocusTarget} />}
+      </div>
+    </CanvasInteractionProvider>);
+    expect(wheel()).toBe(mountedWheel);
+    expect(wheel().isConnected).toBe(true);
+    expect(wheel().getAttribute('aria-hidden')).toBeNull();
   });
 
   it('clamps a previously persisted right-edge wheel anchor inside the left PDF pane on reload', () => {

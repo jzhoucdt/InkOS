@@ -265,7 +265,7 @@
   border-radius: 9px;
   color: var(--ink-text-primary);
   background: var(--lg-well-bg);
-  cursor: crosshair;
+  cursor: var(--fv-cursor-crosshair);
   touch-action: none;
   user-select: none;
 }

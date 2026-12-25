@@ -254,7 +254,7 @@
 
 html.dark .zen-exit-pill.lg-control {
   background: var(--fv-bg-raised);
-  border-color: var(--fv-border-hair);
+  border-color: var(--lg-outer-border);
   color: var(--fv-ink-primary);
 }
 

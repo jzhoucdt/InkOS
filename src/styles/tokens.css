@@ -15,17 +15,18 @@
  * ───────────────────────────────────────────────────────────────────────────── */
 
 :root {
+  --fv-cursor-crosshair: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24'%3E%3Cpath d='M12 1v8M12 15v8M1 12h8M15 12h8' stroke='%23fff' stroke-width='4' stroke-linecap='round'/%3E%3Cpath d='M12 1v8M12 15v8M1 12h8M15 12h8' stroke='%23111' stroke-width='1.5' stroke-linecap='round'/%3E%3Ccircle cx='12' cy='12' r='1' fill='%23111'/%3E%3C/svg%3E") 12 12, crosshair;
   --structural-sidebar-bg: #FAFAFA;
   --structural-sidebar-border: #EAEAEA;
-  --workspace-glass-bg: rgba(255, 255, 255, 0.72);
-  --workspace-glass-backdrop: blur(20px) saturate(150%);
-  --workspace-glass-edge: rgba(15, 23, 42, 0.08);
-  --workspace-glass-highlight: rgba(255, 255, 255, 0.88);
+  --workspace-glass-bg: rgba(255, 255, 255, 0.92);
+  --workspace-glass-backdrop: blur(16px) saturate(125%);
+  --workspace-glass-edge: rgba(10, 10, 10, 0.13);
+  --workspace-glass-highlight: rgba(255, 255, 255, 0.92);
   --workspace-glass-key-y: 8px;
   --workspace-glass-key-blur: 24px;
   --workspace-glass-key-color: rgba(15, 23, 42, 0.08);
   --workspace-glass-contact-color: rgba(15, 23, 42, 0.05);
-  --workspace-glass-shadow: 0 8px 24px rgba(15, 23, 42, 0.08), 0 1px 3px rgba(15, 23, 42, 0.05), inset 0 1px 0 rgba(255, 255, 255, 0.88);
+  --workspace-glass-shadow: 0 4px 12px rgba(15, 20, 30, 0.08), 0 1px 2px rgba(15, 20, 30, 0.05), inset 0 1px 0 rgba(255, 255, 255, 0.92);
   /* ── 字号阶梯（在 --ink-ui-scale 缩放前的基准值） ─────────────────────── */
   --fs-2xs: 10px;
   --fs-xs: 11px;
@@ -99,20 +100,20 @@
   /* Liquid Glass v4 colorless optics */
   --accent-rgb: 10, 10, 10;
   --ok: var(--fv-ok); --warn: var(--fv-warn); --danger: var(--fv-danger); --info: var(--fv-info);
-  --lg-surface-bg: rgba(255,255,255,0.18); --lg-surface-blur: 8px; --lg-surface-sat: 150%;
-  --lg-control-bg: rgba(255,255,255,0.18); --lg-control-hover: rgba(255,255,255,0.36); --lg-control-blur: 7px; --lg-control-sat: 155%;
-  --lg-lens-bg: rgba(255,255,255,0.055); --lg-lens-clear-bg: rgba(255,255,255,0.03); --lg-lens-blur: 4px; --lg-lens-sat: 150%;
-  --lg-modal-bg: rgba(255,255,255,0.34); --lg-modal-blur: 10px; --lg-modal-sat: 160%; --lg-scrim: rgba(16,18,24,0.18);
+  --lg-surface-bg: rgba(250,250,250,0.94); --lg-surface-blur: 20px; --lg-surface-sat: 135%;
+  --lg-control-bg: rgba(255,255,255,0.92); --lg-control-hover: rgba(10,10,10,0.07); --lg-control-blur: 16px; --lg-control-sat: 125%;
+  --lg-lens-bg: rgba(255,255,255,0.92); --lg-lens-clear-bg: rgba(255,255,255,0.90); --lg-lens-blur: 16px; --lg-lens-sat: 125%;
+  --lg-modal-bg: rgba(255,255,255,0.97); --lg-modal-blur: 24px; --lg-modal-sat: 135%; --lg-scrim: rgba(10,10,10,0.28);
   --lg-track-bg: rgba(0,0,0,0.055); --lg-track-border: rgba(0,0,0,0.035); --lg-seg-thumb-bg: rgba(255,255,255,0.80); --lg-seg-thumb-open: rgba(255,255,255,0.06);
   --lg-nav-lens-bg: rgba(255,255,255,0.44); --lg-tab-lens-bg: rgba(0,0,0,0.055);
   --lg-prominent-bg: var(--fv-accent-fill);
   --lg-prominent-fg: var(--fv-accent-text-on);
   --lg-prominent-open: rgba(var(--accent-rgb),0.72);
-  --lg-rim-top: rgba(255,255,255,0.88); --lg-rim-mid: rgba(255,255,255,0.10); --lg-rim-echo: rgba(255,255,255,0.46);
-  --lg-outer-border: rgba(0,0,0,0.065); --lg-shadow-sm: 0 1px 3px rgba(0,0,0,0.06); --lg-shadow-md: 0 6px 20px -6px rgba(0,0,0,0.09);
+  --lg-rim-top: rgba(255,255,255,0.92); --lg-rim-mid: rgba(255,255,255,0.06); --lg-rim-echo: rgba(255,255,255,0.30);
+  --lg-outer-border: rgba(10,10,10,0.13); --lg-shadow-sm: 0 2px 6px rgba(15,20,30,0.06); --lg-shadow-md: 0 4px 12px rgba(15,20,30,0.08), 0 1px 2px rgba(15,20,30,0.05), inset 0 1px 0 rgba(255,255,255,0.92);
   --lg-shadow-lg: 0 24px 56px -14px rgba(0,0,0,0.18); --lg-shadow-compass: 0 10px 28px -8px rgba(0,0,0,0.12); --lg-shadow-lifted: 0 24px 52px -12px rgba(0,0,0,0.22);
   --set-canvas: var(--fv-bg-raised); --set-card: var(--fv-bg-canvas); --set-divider: var(--fv-border-hair); --set-rail-bg: var(--fv-bg-raised);
-  --lg-well-bg: rgba(0,0,0,0.045); --lg-well-hover: rgba(0,0,0,0.075); --lg-card-bg: rgba(255,255,255,0.72);
+  --lg-well-bg: rgba(10,10,10,0.055); --lg-well-hover: rgba(10,10,10,0.07); --lg-card-bg: rgba(250,250,250,0.94);
   --r-pill: 9999px; --r-pane: 18px; --r-panel: 20px; --r-modal: 22px; --r-well: 12px;
   --ease-snappy: cubic-bezier(0.22,1.15,0.36,1); --ease-fluid: cubic-bezier(0.20,1.06,0.32,1); --ease-settling: cubic-bezier(0.22,1,0.36,1);
   --stage-backdrop: var(--fv-canvas-stage); --ink-hairline: rgba(0,0,0,0.075); --ink-hairline-strong: rgba(0,0,0,0.13);
@@ -139,17 +140,17 @@
   --mat-l3-highlight: rgba(255, 255, 255, 0.08);
   --mat-l3-inner: inset 0 1px 0 rgba(255, 255, 255, 0.06);
   --accent-rgb: 236, 237, 239;
-  --lg-surface-bg: rgba(18,20,26,0.30); --lg-surface-blur: 8px; --lg-surface-sat: 150%;
-  --lg-control-bg: rgba(18,20,26,0.28); --lg-control-hover: rgba(34,38,48,0.44); --lg-control-blur: 7px; --lg-control-sat: 155%;
-  --lg-lens-bg: rgba(14,16,22,0.22); --lg-lens-clear-bg: rgba(12,14,18,0.12); --lg-lens-blur: 4px; --lg-lens-sat: 150%;
-  --lg-modal-bg: rgba(20,22,28,0.46); --lg-modal-blur: 10px; --lg-modal-sat: 160%; --lg-scrim: rgba(0,0,0,0.42);
+  --lg-surface-bg: rgba(22,23,25,0.94); --lg-surface-blur: 20px; --lg-surface-sat: 135%;
+  --lg-control-bg: rgba(22,23,25,0.90); --lg-control-hover: rgba(236,237,239,0.10); --lg-control-blur: 16px; --lg-control-sat: 125%;
+  --lg-lens-bg: rgba(22,23,25,0.90); --lg-lens-clear-bg: rgba(22,23,25,0.90); --lg-lens-blur: 16px; --lg-lens-sat: 125%;
+  --lg-modal-bg: rgba(22,23,25,0.97); --lg-modal-blur: 24px; --lg-modal-sat: 135%; --lg-scrim: rgba(0,0,0,0.52);
   --lg-track-bg: rgba(255,255,255,0.085); --lg-track-border: rgba(255,255,255,0.045); --lg-seg-thumb-bg: rgba(255,255,255,0.15); --lg-seg-thumb-open: rgba(255,255,255,0.05);
   --lg-nav-lens-bg: rgba(255,255,255,0.12); --lg-tab-lens-bg: rgba(255,255,255,0.13);
   --lg-prominent-bg: var(--fv-accent-fill);
   --lg-prominent-fg: var(--fv-accent-text-on);
   --lg-prominent-open: rgba(var(--accent-rgb),0.68);
-  --lg-rim-top: rgba(255,255,255,0.34); --lg-rim-mid: rgba(255,255,255,0.03); --lg-rim-echo: rgba(255,255,255,0.14); --lg-outer-border: rgba(255,255,255,0.10);
-  --lg-well-bg: rgba(255,255,255,0.065); --lg-well-hover: rgba(255,255,255,0.11); --lg-card-bg: rgba(44,44,46,0.72);
+  --lg-rim-top: rgba(255,255,255,0.09); --lg-rim-mid: rgba(255,255,255,0.02); --lg-rim-echo: rgba(255,255,255,0.08); --lg-outer-border: rgba(255,255,255,0.14);
+  --lg-well-bg: rgba(236,237,239,0.10); --lg-well-hover: rgba(236,237,239,0.16); --lg-card-bg: rgba(22,23,25,0.94);
   --set-canvas: var(--fv-bg-canvas); --set-card: var(--fv-bg-raised); --set-divider: var(--fv-border-hair); --set-rail-bg: var(--fv-bg-raised);
   --ink-hairline: rgba(255,255,255,0.09); --ink-hairline-strong: rgba(255,255,255,0.16);
   --ink-text-primary: var(--fv-ink-primary); --ink-text-secondary: var(--fv-ink-secondary); --ink-text-muted: var(--fv-ink-muted);
@@ -161,22 +162,22 @@
   --stage-backdrop: var(--fv-bg-canvas);
 }
 
-:root.dark, [data-theme="dark"], [data-glass-tone="dark"] {
-  --workspace-glass-bg: rgba(26, 28, 34, 0.72);
-  --workspace-glass-edge: rgba(255, 255, 255, 0.12);
-  --workspace-glass-highlight: rgba(255, 255, 255, 0.09);
+:root.dark, [data-theme="dark"] {
+  --workspace-glass-bg: rgba(22, 23, 25, 0.90);
+  --workspace-glass-edge: rgba(255, 255, 255, 0.13);
+  --workspace-glass-highlight: rgba(255, 255, 255, 0.08);
   --workspace-glass-key-y: 10px;
   --workspace-glass-key-blur: 28px;
   --workspace-glass-key-color: rgba(0, 0, 0, 0.42);
   --workspace-glass-contact-color: rgba(0, 0, 0, 0.28);
-  --workspace-glass-shadow: 0 10px 28px rgba(0, 0, 0, 0.42), 0 1px 3px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.09);
+  --workspace-glass-shadow: 0 6px 18px rgba(0, 0, 0, 0.36), 0 1px 3px rgba(0, 0, 0, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.08);
   --ink-text-primary: var(--fv-ink-primary); --ink-text-secondary: var(--fv-ink-secondary); --ink-text-muted: var(--fv-ink-muted);
   --ink-hairline: rgba(255,255,255,0.09); --ink-hairline-strong: rgba(255,255,255,0.16);
   --accent-rgb: 236, 237, 239;
-  --lg-surface-bg: rgba(18,20,26,0.30); --lg-surface-blur: 8px; --lg-surface-sat: 150%;
-  --lg-control-bg: rgba(18,20,26,0.28); --lg-control-hover: rgba(34,38,48,0.44); --lg-control-blur: 7px; --lg-control-sat: 155%;
-  --lg-lens-bg: rgba(14,16,22,0.22); --lg-lens-clear-bg: rgba(12,14,18,0.12); --lg-lens-blur: 4px; --lg-lens-sat: 150%;
-  --lg-modal-bg: rgba(20,22,28,0.46); --lg-modal-blur: 10px; --lg-modal-sat: 160%; --lg-scrim: rgba(0,0,0,0.42);
+  --lg-surface-bg: rgba(22,23,25,0.94); --lg-surface-blur: 20px; --lg-surface-sat: 135%;
+  --lg-control-bg: rgba(22,23,25,0.90); --lg-control-hover: rgba(236,237,239,0.10); --lg-control-blur: 16px; --lg-control-sat: 125%;
+  --lg-lens-bg: rgba(22,23,25,0.90); --lg-lens-clear-bg: rgba(22,23,25,0.90); --lg-lens-blur: 16px; --lg-lens-sat: 125%;
+  --lg-modal-bg: rgba(22,23,25,0.97); --lg-modal-blur: 24px; --lg-modal-sat: 135%; --lg-scrim: rgba(0,0,0,0.52);
   --lg-track-bg: rgba(255,255,255,0.085); --lg-track-border: rgba(255,255,255,0.045); --lg-seg-thumb-bg: rgba(255,255,255,0.15); --lg-seg-thumb-open: rgba(255,255,255,0.05);
   --lg-nav-lens-bg: rgba(255,255,255,0.12); --lg-tab-lens-bg: rgba(255,255,255,0.13); --lg-prominent-open: rgba(var(--accent-rgb),0.68);
   --lg-well-bg: rgba(255,255,255,0.065); --lg-well-hover: rgba(255,255,255,0.11); --lg-card-bg: rgba(44,44,46,0.72);
@@ -188,6 +189,71 @@
   --lg-shadow-lifted: 0 34px 72px -14px rgba(0,0,0,0.80), 0 12px 24px -6px rgba(0,0,0,0.54);
   --set-canvas: var(--fv-bg-canvas); --set-card: var(--fv-bg-raised); --set-divider: var(--fv-border-hair); --set-rail-bg: var(--fv-bg-raised);
   --stage-backdrop: var(--fv-bg-canvas);
+}
+
+:root {
+  --fv-fixed-dark-bg-canvas: #0F1012;
+  --fv-fixed-dark-bg-raised: #161719;
+  --fv-fixed-dark-bg-subtle: #1D1E22;
+  --fv-fixed-dark-border-hair: #2E2F35;
+  --fv-fixed-dark-border-control: #6E727F;
+  --fv-fixed-dark-ink-primary: #ECEDEF;
+  --fv-fixed-dark-ink-secondary: #A0A4AE;
+  --fv-fixed-dark-ink-muted: #959AA6;
+  --fv-fixed-dark-accent-fill: #ECEDEF;
+  --fv-fixed-dark-accent-fill-hover: #FFFFFF;
+  --fv-fixed-dark-accent-text-on: #0F1012;
+  --fv-fixed-dark-accent-soft: rgba(236, 237, 239, 0.12);
+  --fv-fixed-dark-focus-ring: rgba(236, 237, 239, 0.36);
+}
+
+[data-glass-tone="dark"], :root [data-glass-tone="dark"], [data-theme] [data-glass-tone="dark"] {
+  color-scheme: dark;
+  --fv-bg-canvas: var(--fv-fixed-dark-bg-canvas);
+  --fv-bg-raised: var(--fv-fixed-dark-bg-raised);
+  --fv-bg-subtle: var(--fv-fixed-dark-bg-subtle);
+  --fv-border-hair: var(--fv-fixed-dark-border-hair);
+  --fv-border-control: var(--fv-fixed-dark-border-control);
+  --fv-ink-primary: var(--fv-fixed-dark-ink-primary);
+  --fv-ink-secondary: var(--fv-fixed-dark-ink-secondary);
+  --fv-ink-muted: var(--fv-fixed-dark-ink-muted);
+  --fv-accent-fill: var(--fv-fixed-dark-accent-fill);
+  --fv-accent-fill-hover: var(--fv-fixed-dark-accent-fill-hover);
+  --fv-accent-text-on: var(--fv-fixed-dark-accent-text-on);
+  --fv-accent-soft: var(--fv-fixed-dark-accent-soft);
+  --fv-focus-ring: var(--fv-fixed-dark-focus-ring);
+  --ink-surface: var(--fv-fixed-dark-bg-raised);
+  --ink-subtle: var(--fv-fixed-dark-bg-subtle);
+  --ink-border: var(--fv-fixed-dark-border-hair);
+  --ink-text-primary: var(--fv-fixed-dark-ink-primary);
+  --ink-text-secondary: var(--fv-fixed-dark-ink-secondary);
+  --ink-text-muted: var(--fv-fixed-dark-ink-muted);
+  --accent: var(--fv-fixed-dark-accent-fill);
+  --accent-hover: var(--fv-fixed-dark-accent-fill-hover);
+  --accent-soft: var(--fv-fixed-dark-accent-soft);
+  --accent-ring: var(--fv-fixed-dark-focus-ring);
+  --on-accent: var(--fv-fixed-dark-accent-text-on);
+  --accent-rgb: 236, 237, 239;
+  --workspace-glass-bg: rgba(22, 23, 25, 0.90);
+  --workspace-glass-edge: rgba(255, 255, 255, 0.13);
+  --workspace-glass-highlight: rgba(255, 255, 255, 0.08);
+  --workspace-glass-shadow: 0 6px 18px rgba(0, 0, 0, 0.36), 0 1px 3px rgba(0, 0, 0, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  --lg-surface-bg: rgba(22, 23, 25, 0.94);
+  --lg-control-bg: rgba(22, 23, 25, 0.90);
+  --lg-control-hover: rgba(236, 237, 239, 0.12);
+  --lg-lens-bg: rgba(22, 23, 25, 0.90);
+  --lg-modal-bg: rgba(22, 23, 25, 0.97);
+  --lg-prominent-bg: var(--fv-fixed-dark-accent-fill);
+  --lg-prominent-fg: var(--fv-fixed-dark-accent-text-on);
+  --lg-well-bg: rgba(236, 237, 239, 0.10);
+  --lg-well-hover: rgba(236, 237, 239, 0.16);
+  --lg-outer-border: rgba(255, 255, 255, 0.14);
+  --lg-rim-top: rgba(255, 255, 255, 0.09);
+  --lg-rim-mid: rgba(255, 255, 255, 0.02);
+  --lg-rim-echo: rgba(255, 255, 255, 0.08);
+  --ink-hairline: rgba(255, 255, 255, 0.10);
+  --ink-hairline-strong: rgba(255, 255, 255, 0.18);
+  color: var(--fv-fixed-dark-ink-primary);
 }
 
 /* ── 材质工具类：把上面的变量组合成可挂到元素上的层级 ────────────────────── */

@@ -22,6 +22,7 @@ import { StylusHud } from './components/StylusHud';
 import { TopBar } from './components/TopBar';
 import { VersionUpdateBanner } from './components/VersionUpdateBanner';
 import { WindowControls, WindowDragRegion } from './components/WindowControls';
+import { WorkspaceExpandOverlay } from './components/WorkspaceExpandOverlay';
 import { bindWorkspaceSidebarShortcut, hasWorkspaceFileDrag } from './components/WorkspaceExplorer';
 import { suiteConfig, useAppTheme } from './config/suiteConfig';
 import { allowsSingleKeyShortcuts, boardTarget, CanvasInteractionProvider, isEditing, isShortcutBlocked, useCanvasInteraction } from './canvas/canvasInteraction';
@@ -55,6 +56,7 @@ import { resolveBoardPaper, resolveScratchpadPaper, selectActiveLayers, subscrib
 import { collectWorkspaceDocIds, dockTabForResource, getDockResources, isTopLevelWorkspace, resolveBoardCanvasTarget, resolveDockTabTargetId,
   isDocumentResource, mediaFileKind, resolveStudyWorkspace, targetBelongsToWorkspace } from './store/workspaceModel';
 import { resolveFocusedContext, useFocusedPages } from './store/focusedContext';
+import { resolvePenWheelTarget } from './components/orbitalOrientation';
 import { multiWindowSync } from './sync/multiWindowSync';
 import { oidcCallbackPath } from './auth/oidcClient';
 import { applyVerifiedAccount, useSuiteProfile } from './sync/ssoClient';
@@ -368,6 +370,23 @@ function AppWorkspace({ onImport, prepareSource, pptxToast, onDismissPptxToast, 
   const focusedContext = useMemo(() => resolveFocusedContext(doc, documents, focusedPages), [doc, documents, focusedPages]);
   const activeReader = focusedContext?.readerDoc ?? undefined;
   const historyTarget = focusedContext?.targetId ?? boardTarget;
+  const visibleWritableTargets = useMemo(() => {
+    if (!workspace) return [] as CanvasTargetId[];
+    const targets: CanvasTargetId[] = [];
+    for (const group of listAllGroups(workspace.dockRoot)) {
+      const tab = group.tabs.find(({ id }) => id === group.activeTabId);
+      if (!tab || !['canvas', 'pdf', 'docx', 'companion-notes'].includes(tab.kind)) continue;
+      const target = resolveDockTabTargetId(tab, workspace, documents, focusedPages);
+      if (target) targets.push(target);
+    }
+    return targets;
+  }, [workspace, documents, focusedPages]);
+  const lastWritableTarget = useRef<{ docId: string | undefined; targetId?: CanvasTargetId }>({ docId });
+  if (lastWritableTarget.current.docId !== docId) lastWritableTarget.current = { docId };
+  const writableFocused = Boolean(focusedContext?.targetId && ['canvas', 'pdf', 'docx', 'companion'].includes(focusedContext.kind));
+  if (writableFocused && focusedContext?.targetId) lastWritableTarget.current.targetId = focusedContext.targetId;
+  const wheelTarget = resolvePenWheelTarget(focusedContext?.kind, focusedContext?.targetId,
+    lastWritableTarget.current.targetId, visibleWritableTargets);
   const workspaceHydrated = useInkStore((state) => Boolean(docId && state.hydratedWorkspaceIds.includes(docId)));
   useWorkspaceIndex(libraryReady);
 
@@ -948,6 +967,16 @@ function AppWorkspace({ onImport, prepareSource, pptxToast, onDismissPptxToast, 
     return file ? (await attachFiles(workspaceId, [file]))[0] : undefined;
   }, [attachFiles, notify]);
   const attachFromShelf = useCallback(async (workspaceId: string, files: File[]) => { await attachFiles(workspaceId, files); }, [attachFiles]);
+  const attachInitialFiles = useCallback(async (workspaceId: string, files: File[]) => {
+    const [first, ...rest] = await attachFiles(workspaceId, files);
+    if (!first) return;
+    try {
+      await openWorkspaceResourceInNextPane(workspaceId, first.id);
+      for (const resource of rest) await focusOrOpenDockResource(workspaceId, resource.id);
+    } catch {
+      notify('无法打开已添加的资料');
+    }
+  }, [attachFiles, notify]);
   const importWorkspaceResource = useCallback(() => docId ? attachToWorkspace(docId) : undefined, [attachToWorkspace, docId]);
   const attachToActiveWorkspace = useCallback((files: File[], groupId?: string | null, origins?: ExternalFileOrigin[]) =>
     docId ? attachFiles(docId, files, groupId, origins) : Promise.resolve([]), [attachFiles, docId]);
@@ -1322,14 +1351,14 @@ function AppWorkspace({ onImport, prepareSource, pptxToast, onDismissPptxToast, 
         onExportAll={openBackupExport}
         onSettings={() => setModal('settings')} onAbout={() => setModal('about')} onCommand={() => setModal('command')}
         onCloudAuth={showCloudAuth} onCancelSync={cancelSync}
-        onAttach={(id) => void attachToWorkspace(id)} onAttachFiles={attachFromShelf}
+        onAttach={(id) => void attachToWorkspace(id)} onAttachFiles={attachFromShelf} onAttachInitialFiles={attachInitialFiles}
         onAttachFolders={importFolders} onImportFolders={importFoldersOnShelf} />}
       {doc && <StudyWorkspaceView key={doc.id} doc={doc} documents={documents} onImport={importWorkspaceResource} onAttachFiles={attachToActiveWorkspace}
         onImportFolders={importFoldersInActiveWorkspace} enablePopout incomingNavigation={incomingNavigation}
         onClipSource={clipSource} registerFit={registerFit} onAuthExpired={showCloudAuth}
         onExportPages={exportPages} onCanvasZoom={setCanvasZoom}
         pptxToast={pptxToast} onDismissPptxToast={onDismissPptxToast} />}
-      {doc && focusedContext?.targetId && <FloatingPenBox historyTarget={historyTarget} clipAvailable={clipAvailable} />}
+      {doc && wheelTarget && <FloatingPenBox historyTarget={wheelTarget} clipAvailable={clipAvailable} />}
       {stylusHudOpen && <StylusHud />}
       {(status || (error && (libraryReady || !startupError))) && <LiquidSurface tier="control" bucket="lg-refract-pill-sm" className="ink-workspace-status" role="status">
         {status || `无法保存工作区 · ${error}`}
@@ -1434,10 +1463,13 @@ export function App({ pathname = typeof window === 'undefined' ? '' : window.loc
   // Keep the destination across the account guard's sign-out screen.
   const [switchLoginServer, setSwitchLoginServer] = useState<string>();
   const route = parsePathname(pathname);
-  if (route.kind === 'share') return <PublicShare token={route.token} />;
+  if (route.kind === 'share') return <><PublicShare token={route.token} /><WorkspaceExpandOverlay /></>;
   const popout = typeof window !== 'undefined' ? parsePopoutParams(window.location.search) : null;
-  return <AccountSessionBoundary>{popout ? <PopoutWindowView params={popout} /> : <PersonalApp initialPathname={pathname}
-    switchLoginServer={switchLoginServer} setSwitchLoginServer={setSwitchLoginServer} />}</AccountSessionBoundary>;
+  return <>
+    <AccountSessionBoundary>{popout ? <PopoutWindowView params={popout} /> : <PersonalApp initialPathname={pathname}
+      switchLoginServer={switchLoginServer} setSwitchLoginServer={setSwitchLoginServer} />}</AccountSessionBoundary>
+    <WorkspaceExpandOverlay />
+  </>;
 }
 
 function PublicShare({ token }: { token: string }) {

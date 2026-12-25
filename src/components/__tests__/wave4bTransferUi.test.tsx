@@ -124,6 +124,25 @@ describe('Wave 4B transfer UI', () => {
     expect(queue()!.textContent).not.toContain('Failed to fetch');
   });
 
+  it('sanitizes 503 HTML maintenance pages and captive-portal errors in the transfer queue', async () => {
+    setTransfers(
+      transfer('maintenance', {
+        status: 'error',
+        error: '503 Service Unavailable <!doctype html><html><body>nginx maintenance</body></html>',
+      }),
+      transfer('portal', {
+        status: 'error',
+        error: 'captive_portal: redirect mode is set to error',
+      }),
+    );
+    await render(<TransferStatusPill />);
+    await act(() => pill().click());
+    const text = queue()!.textContent ?? '';
+    expect(text).toContain('服务器短暂维护中，笔记已安全留在本地，稍后将自动重试');
+    expect(text).toContain('当前网络需要网页认证（如校园网或酒店 Wi-Fi），笔记已安全留在本地');
+    expect(text).not.toMatch(/<!doctype|<html|<body|nginx|captive_portal/i);
+  });
+
   it('prioritizes uploads and distinguishes background cache from direct downloads', async () => {
     const range = transfer('cache', { channel: 'range', direction: 'download', backgroundCache: true });
     setTransfers(transfer('upload'), range);

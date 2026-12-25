@@ -184,8 +184,7 @@ export function mountRefractionFilters(): void {
   svg.replaceChildren(defs);
 }
 export function detectDefaultTier(): 'full' | 'specular' {
-  const chromium = typeof window !== 'undefined' && (!!(window as Window & { chrome?: unknown }).chrome || /Edg|Chrome|Chromium/.test(navigator.userAgent));
-  return typeof navigator !== 'undefined' && /Safari/.test(navigator.userAgent) && !chromium ? 'specular' : 'full';
+  return 'specular';
 }
 export type OpticalTier = 'full' | 'specular' | 'satin';
 function applyOpticalTier(tier: OpticalTier): void {

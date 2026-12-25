@@ -9,6 +9,7 @@ import { decodeStrokeFromWire, encodeStrokeForWire } from './strokeCompactCodec'
 import { getAbortReason, REQUEST_TIMEOUT_MS, UPLOAD_TIMEOUT_MESSAGE, withRequestTimeout } from './requestTimeout';
 import { emitCloudQuotaNotice, type CloudQuotaDetails } from './cloudQuotaNotice';
 import { normalizeSyncUrl } from './syncConfig';
+import { assertApiResponseOrigin, isHtmlPayload, parseApiJsonResponse, validateAuthConfigResponse, validateCursorWindowResponse, validateSyncOpsPullResponse, validateSyncOpsPushResponse } from './networkGuard';
 export { normalizeSyncUrl } from './syncConfig';
 
 export const SYNC_IDLE_TIMEOUT_MS = 45_000;
@@ -721,7 +722,11 @@ export function createSyncClient(config: SyncConfig, { notifyQuota = true, repor
     });
     signal?.throwIfAborted();
     if (!response.ok) {
-      const body: unknown = await response.json().catch(() => undefined);
+      const errorText = await response.clone().text().catch(() => '');
+      if ([407, 502, 503, 504, 520, 521, 522, 523, 524, 525, 526].includes(response.status) || isHtmlPayload(errorText, response.headers.get('content-type'))) {
+        await parseApiJsonResponse(response, `${base}${path}`);
+      }
+      const body: unknown = await response.clone().json().catch(() => undefined);
       const error = responseError(response.status, body, headers.get('X-Client-Request-Id') ?? undefined, notifyQuota,
         response.headers.get('X-InkOS-Error-Code') ?? undefined, response.headers.get('Retry-After'));
       if (headers.has('Authorization') && !response.redirected && !isTransientAuthResponse(response) && isSameTrustedOrigin(response.url || base, base)) {
@@ -776,7 +781,7 @@ export function createSyncClient(config: SyncConfig, { notifyQuota = true, repor
       if (path.startsWith('/api/sync/')) headers.set('X-Client-Request-Id', randomUuid());
       const response = await request(path, { method, signal: requestSignal, headers,
         ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
-      return response.json() as Promise<Result>;
+      return parseApiJsonResponse<Result>(response, `${base}${path}`);
     }, timeoutMs);
     const requestId = randomUuid();
     const startedAt = Date.now();
@@ -805,8 +810,9 @@ export function createSyncClient(config: SyncConfig, { notifyQuota = true, repor
       const response = await request(path, { method, signal: controller.signal, headers,
         ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
       reset();
+      assertApiResponseOrigin(response, `${base}${path}`);
       const reader = response.body?.getReader();
-      if (!reader) return response.json() as Promise<Result>;
+      if (!reader) return parseApiJsonResponse<Result>(response, `${base}${path}`);
       activeReader = reader;
       const chunks: Uint8Array[] = [];
       try {
@@ -821,7 +827,7 @@ export function createSyncClient(config: SyncConfig, { notifyQuota = true, repor
       const bytes = new Uint8Array(size);
       let offset = 0;
       for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
-      return JSON.parse(new TextDecoder().decode(bytes)) as Result;
+      return parseApiJsonResponse<Result>(new Response(bytes, { status: response.status, headers: response.headers }), `${base}${path}`);
     };
     return fetchJson().catch((error: unknown) => {
       if (stalled) throw controller.signal.reason;
@@ -837,7 +843,7 @@ export function createSyncClient(config: SyncConfig, { notifyQuota = true, repor
     const headers = new Headers(body === undefined ? undefined : { 'Content-Type': 'application/json' });
     const response = await request(path, { method, signal, headers, credentials: 'include',
       ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
-    return response.json() as Promise<Result>;
+    return parseApiJsonResponse<Result>(response, `${base}${path}`);
   }
 
   async function headBlob(sha256: string, signal?: AbortSignal): Promise<BlobHead> {
@@ -862,7 +868,7 @@ export function createSyncClient(config: SyncConfig, { notifyQuota = true, repor
     try {
       return await withRequestTimeout(signal, async (requestSignal) => {
         const response = await request(path, { method: 'GET', signal: requestSignal }, true);
-        const plan: BlobDownloadUrl = await response.json();
+        const plan: BlobDownloadUrl = await parseApiJsonResponse<BlobDownloadUrl>(response, `${base}${path}`);
         return plan.direct && plan.url && plan.expires_at * 1000 > Date.now() ? plan : null;
       });
     } catch (error) {
@@ -880,7 +886,9 @@ export function createSyncClient(config: SyncConfig, { notifyQuota = true, repor
     });
     signal?.throwIfAborted();
     if (!response.ok) {
-      const body: unknown = await response.json().catch(() => undefined);
+      const errorText = await response.clone().text().catch(() => '');
+      if ([407, 502, 503, 504, 520, 521, 522, 523, 524, 525, 526].includes(response.status) || isHtmlPayload(errorText, response.headers.get('content-type'))) await parseApiJsonResponse(response, url);
+      const body: unknown = await response.clone().json().catch(() => undefined);
       throw responseError(response.status, body, undefined, notifyQuota, undefined, response.headers.get('Retry-After'));
     }
     return response;
@@ -1131,7 +1139,7 @@ export function createSyncClient(config: SyncConfig, { notifyQuota = true, repor
       json<AuthSession>('/api/auth/login', 'POST', { username, password }),
     registerPassword: (username: string, password: string) =>
       json<AuthSession>('/api/auth/register', 'POST', { username, password }),
-    getAuthConfig: () => json<StandaloneAuthConfig>('/api/auth/config'),
+    getAuthConfig: async () => validateAuthConfigResponse(await json<unknown>('/api/auth/config')) as StandaloneAuthConfig,
     changePassword: (currentPassword: string, newPassword: string) =>
       json<{ ok: boolean }>('/api/auth/change-password', 'POST', { currentPassword, newPassword }),
     listMcpTokens: () => json<{ tokens: McpTokenSummary[] }>('/api/mcp/tokens'),
@@ -1182,8 +1190,9 @@ export function createSyncClient(config: SyncConfig, { notifyQuota = true, repor
       json<BlobUploadSession>('/api/blobs/uploads', 'POST', body, signal),
     putBlobChunk: async (uploadId: string, index: number, chunk: Blob,
       onProgress?: (loaded: number, total: number) => void, signal?: AbortSignal) => {
-      const response = await putBlobBytes(`/api/blobs/uploads/${encodeURIComponent(uploadId)}/chunks/${index}`, chunk, onProgress, signal);
-      return response.json() as Promise<{ uploadId: string; index: number; size: number; uploadedChunks: number[] }>;
+      const path = `/api/blobs/uploads/${encodeURIComponent(uploadId)}/chunks/${index}`;
+      const response = await putBlobBytes(path, chunk, onProgress, signal);
+      return parseApiJsonResponse<{ uploadId: string; index: number; size: number; uploadedChunks: number[] }>(response, `${base}${path}`);
     },
     completeBlobUpload: (uploadId: string, signal?: AbortSignal) =>
       // Completion can assemble and hash the entire large upload on the server.
@@ -1194,18 +1203,19 @@ export function createSyncClient(config: SyncConfig, { notifyQuota = true, repor
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body, keepalive: true,
     }),
     pushOperations: (operations: SyncOperation[], sessionState?: RemoteSessionState, signal?: AbortSignal) =>
-      json<{ cursors: number[]; sessionState?: RemoteSessionState }>('/api/sync/ops', 'POST', { operations, sessionState }, signal, null, 'push'),
+      json<unknown>('/api/sync/ops', 'POST', { operations, sessionState }, signal, null, 'push').then((value) =>
+        validateSyncOpsPushResponse<{ cursors: number[]; sessionState?: RemoteSessionState }>(value)),
     pullOperations: (since: number, signal?: AbortSignal, until?: number, workspaceId?: string) => {
       const params = new URLSearchParams({ since: String(since), limit: '1000' });
       if (until !== undefined) params.set('until', String(until));
       if (workspaceId !== undefined) params.set('workspaceId', workspaceId);
       return json<{ operations: RemoteOperation[]; cursor: number; hasMore: boolean; sessionState?: RemoteSessionState }>(
         `/api/sync/ops?${params}`, 'GET', undefined, signal, null,
-      ).then((response) => Array.isArray(response.operations)
+      ).then((value) => validateSyncOpsPullResponse<{ operations: RemoteOperation[]; cursor: number; hasMore: boolean; sessionState?: RemoteSessionState }>(value)).then((response) => Array.isArray(response.operations)
         ? { ...response, operations: response.operations.map(decodeRemoteOperation) } : response);
     },
     cursorWindow: (signal?: AbortSignal) =>
-      json<SyncCursorWindow>('/api/sync/cursor-window', 'GET', undefined, signal, null),
+      json<unknown>('/api/sync/cursor-window', 'GET', undefined, signal, null).then(validateCursorWindowResponse),
     bootstrapMetadata: (signal?: AbortSignal) =>
       json<MetadataBootstrapResponse>('/api/sync/bootstrap-metadata', 'GET', undefined, signal, null),
     async pullWorkspaceBaseline(workspaceId: string, signal?: AbortSignal): Promise<WorkspaceSnapshotBootstrap | undefined> {
@@ -1332,11 +1342,12 @@ export function createSyncClient(config: SyncConfig, { notifyQuota = true, repor
     saveSnapshot: async <State>(documentId: string, snapshot: { id?: string; createdAt?: number; state: State }, signal?: AbortSignal) => {
       const encoded = await encodeSnapshotBody(snapshot);
       return withRequestTimeout(signal, async (requestSignal) => {
+        const path = `/api/documents/${encodeURIComponent(documentId)}/snapshots`;
         const response = await request(
-          `/api/documents/${encodeURIComponent(documentId)}/snapshots`,
+          path,
           { method: 'POST', headers: encoded.headers, body: encoded.body, signal: requestSignal },
         );
-        return response.json() as Promise<SyncSnapshot<State>>;
+        return parseApiJsonResponse<SyncSnapshot<State>>(response, `${base}${path}`);
       }, SNAPSHOT_UPLOAD_TIMEOUT_MS);
     },
     listSnapshots: <State>(documentId: string) =>

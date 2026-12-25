@@ -528,7 +528,7 @@ button.pdf-center-cursor-pill:is(:hover, :focus-visible) { color: var(--accent);
 .pdf-spinner { animation: pdf-spin 0.9s linear infinite; }
 @keyframes pdf-spin { to { transform: rotate(360deg); } }
 
-.pdf-clip-overlay { z-index: 20; cursor: crosshair; }
+.pdf-clip-overlay { z-index: 20; cursor: var(--fv-cursor-crosshair); }
 .pdf-clip-selection.lg-control {
   position: absolute;
   pointer-events: none;

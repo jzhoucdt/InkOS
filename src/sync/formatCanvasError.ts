@@ -1,3 +1,4 @@
+import { formatNetworkError, isNetworkResilienceError } from './networkGuard';
 import { CloudQuotaError, SyncAbortError, SyncHttpError, SyncStallError } from './syncClient';
 
 const DEFAULT_FALLBACK = '操作未能完成，请稍后重试';
@@ -69,6 +70,7 @@ function mapRawErrorMessage(message: string, fallback: string): string {
 }
 
 export function formatCanvasError(error: unknown, fallback = DEFAULT_FALLBACK): string {
+  if (isNetworkResilienceError(error)) return formatNetworkError(error);
   if (error instanceof SyncAbortError) return '同步已取消';
   if (error instanceof SyncStallError) return '同步连接超时，请检查网络后重试';
   if (error instanceof CloudQuotaError) return formatSyncHttpStatus(error.status, error.code);

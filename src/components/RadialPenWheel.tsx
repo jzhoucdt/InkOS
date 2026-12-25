@@ -968,6 +968,12 @@ export const RadialPenWheel = memo(function RadialPenWheel({ historyTarget, clip
     selectionBadgeCount: isEditingSelection ? controller.selectionCount : undefined,
   }), [selectionKindVisible, isEditingSelection, controller.selectionCount]);
   const layout = useOrbitalLayout(root, popover === 'detail', { isWriting, subscribeWriting }, selectionKindVisible);
+  const [positionTransitionReady, setPositionTransitionReady] = useState(false);
+  useLayoutEffect(() => {
+    setPositionTransitionReady(false);
+    const frame = requestAnimationFrame(() => setPositionTransitionReady(true));
+    return () => cancelAnimationFrame(frame);
+  }, [layout.viewportLeft, layout.viewportTop, layout.width, layout.height, layout.left, layout.right, layout.top, layout.bottom]);
   const { left, right, top, bottom, width, height, viewportLeft, viewportTop, safeLeft, safeRight, safeBottom, dockScale, narrow } = layout;
   const safeBounds = {
     left: viewportLeft + safeLeft, right: viewportLeft + Math.max(safeLeft, width - safeRight),
@@ -1291,6 +1297,7 @@ export const RadialPenWheel = memo(function RadialPenWheel({ historyTarget, clip
     data-ink-pen-ui="wheel" data-wheel-zone="pen-wheel" data-glass-tone={darkSurface ? 'dark' : undefined}
     data-editing-selection={isEditingSelection || undefined} data-mirrored={mirrored}
     data-orientation={orientation} data-positioned={isCustomPositioned ? 'true' : undefined}
+    data-position-transition-ready={positionTransitionReady ? 'true' : undefined}
     data-repositioned={isCustomPositioned ? 'true' : undefined} data-dragging={isDragging ? 'true' : undefined}
     style={{ '--orb-origin': `${spec.originX}px ${spec.originY}px` } as React.CSSProperties}>
     <div ref={stage} className="rpw-stage" data-positioned={isCustomPositioned ? 'true' : undefined}

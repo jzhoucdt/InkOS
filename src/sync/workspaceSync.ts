@@ -41,6 +41,7 @@ import { blockedSyncDocumentIds, cleanDocumentForSync, cloudDocumentSources, has
   isCoverBlobHash, isLocalOnlyDocument, isTrashedDocument, localOnlyDocumentIds, retainLocalCover, retainLocalDocumentSources,
   trashedDocumentIds, entityImageBlobHashes, type BlobUploadOwner } from './workspaceBlobReferences';
 import { emitCloudQuotaNotice } from './cloudQuotaNotice';
+import { classifyNetworkError, formatNetworkError } from './networkGuard';
 import { isCloudQuotaError } from './syncClient';
 import { evictOnDemandCacheLru, recordOnDemandCacheAccess, touchWorkspaceOnDemandCache } from './onDemandCache';
 import { decodeStrokeFromWire, encodeStrokeForWire } from './strokeCompactCodec';
@@ -114,6 +115,7 @@ const FAILURE_LABELS: Record<SyncFailureCode, string> = {
 
 /** 把同步错误分型，供 SyncPanel 按原因展示，不再统一显示"同步失败"。 */
 export function classifySyncFailure(error: unknown): { code: SyncFailureCode; label: string } {
+  if (classifyNetworkError(error)) return { code: 'network', label: formatNetworkError(error) };
   if (error instanceof BlobUploadError) return { code: 'blob_upload', label: FAILURE_LABELS.blob_upload };
   if (error instanceof SyncHttpError) {
     if (isCursorGapError(error)) {
@@ -1958,9 +1960,11 @@ export async function snapshotIfDue(config: SyncConfig, client: Client, scope: s
     } catch (error) {
       signal?.throwIfAborted();
       if (isCloudQuotaError(error)) emitCloudQuotaNotice(error, docId);
-      const message = error instanceof SyncHttpError && error.detail
-        ? `${error.message} (${error.detail})`
-        : error instanceof Error ? error.message : String(error);
+      const message = classifyNetworkError(error)
+        ? formatNetworkError(error)
+        : error instanceof SyncHttpError && error.detail
+          ? `${error.message} (${error.detail})`
+          : error instanceof Error ? error.message : String(error);
       console.warn(`[sync] snapshot for ${docId} failed, kept dirty for retry: ${message}`);
       try {
         await inkDb.transaction('rw', inkDb.kv, async () => {

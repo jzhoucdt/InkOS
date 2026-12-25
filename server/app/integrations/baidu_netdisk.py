@@ -20,7 +20,7 @@ from .crypto import IntegrationCryptoError, decrypt_json, encrypt_json, sign_tok
 
 BAIDU_TOKEN_URL = "https://openapi.baidu.com/oauth/2.0/token"
 BAIDU_API_BASE = "https://pan.baidu.com/rest/2.0/xpan"
-_DLINK_CACHE: dict[tuple[str, str], tuple[float, str, str, int | None, str]] = {}
+_DLINK_CACHE: dict[tuple[str, str], tuple[int, str, str, int | None, str]] = {}
 _DLINK_LOCK = threading.Lock()
 _CACHE_TTL = 300
 BAIDU_TIMEOUT = httpx.Timeout(connect=10.0, read=30.0, write=10.0, pool=10.0)
@@ -28,6 +28,7 @@ BAIDU_TIMEOUT = httpx.Timeout(connect=10.0, read=30.0, write=10.0, pool=10.0)
 
 class DirectLinkRequest(BaseModel):
     fs_id: str | int
+    force_refresh: bool = False
 
 
 class BaiduTreeRequest(BaseModel):
@@ -126,17 +127,39 @@ class _BaiduClient:
 
 
 async def _streaming_response(client: _BaiduClient, url: str, filename: str, request: Request,
-                              access_token: str, *, download: bool = False):
+                              access_token: str, *, download: bool = False, size: int | None = None,
+                              refresh_dlink=None):
     upstream_url = _append_access_token(url, access_token)
     request_headers = {"User-Agent": "pan.baidu.com"}
     if request.headers.get("Range"):
-        request_headers["Range"] = request.headers["Range"]
+        range_header = request.headers["Range"]
+        if range_header.startswith("bytes=") and "," not in range_header:
+            start_end = range_header[6:].split("-", 1)
+            if len(start_end) == 2 and start_end[0].isdigit() and not start_end[1]:
+                start = int(start_end[0])
+                end = start + 4 * 1024 * 1024 - 1
+                if size is not None:
+                    end = min(end, size - 1)
+                range_header = f"bytes={start}-{end}"
+        request_headers["Range"] = range_header
     try:
         (upstream_client, upstream), is_async = await client.open_stream(upstream_url, request_headers)
     except BaiduError:
         raise
     except httpx.HTTPError as exc:
         raise BaiduError(502, "Unable to open Baidu Netdisk file stream") from exc
+    if upstream.status_code in (401, 403, 410) and refresh_dlink is not None:
+        await upstream.aclose()
+        if is_async:
+            await upstream_client.aclose()
+        else:
+            await run_in_threadpool(upstream_client.close)
+        refreshed_url, filename, size = await refresh_dlink()
+        return await _streaming_response(
+            client, refreshed_url, filename, request, access_token, download=download,
+            size=size,
+        )
+
     headers = {"Cache-Control": "private, max-age=300", "Accept-Ranges": upstream.headers.get("Accept-Ranges", "bytes")}
     for header in ("Content-Range", "Content-Length"):
         if header in upstream.headers:
@@ -296,13 +319,13 @@ def register_baidu_routes(app, *, db, owner, authenticated, access_guard, transp
             })
         return record, tokens
 
-    async def get_dlink(account, fs_id, tokens):
+    async def get_dlink(account, fs_id, tokens, *, force_refresh: bool = False):
         key = (account, str(fs_id))
-        now = time.monotonic()
+        now = int(time.time())
         with _DLINK_LOCK:
             cached = _DLINK_CACHE.get(key)
-            if cached and cached[0] > now:
-                return cached[1:]
+            if not force_refresh and cached and cached[0] > now:
+                return (*cached[1:], cached[0])
             _DLINK_CACHE.pop(key, None)
         data = await client.json("GET", f"{BAIDU_API_BASE}/multimedia", params={
             "method": "filemetas", "fsids": json.dumps([int(fs_id)]), "dlink": 1,
@@ -321,10 +344,11 @@ def register_baidu_routes(app, *, db, owner, authenticated, access_guard, transp
         except (TypeError, ValueError):
             size = None
         content_type = guess_content_type(filename, item.get("mime_type"))
+        expires_at = int(time.time()) + _CACHE_TTL
         value = (dlink, filename, size, content_type)
         with _DLINK_LOCK:
-            _DLINK_CACHE[key] = (now + _CACHE_TTL, *value)
-        return value
+            _DLINK_CACHE[key] = (expires_at, *value)
+        return (*value, expires_at)
 
     @app.get("/api/integrations/baidu/auth-url")
     async def baidu_auth_url(request: Request, account: str = Depends(owner)):
@@ -470,7 +494,9 @@ def register_baidu_routes(app, *, db, owner, authenticated, access_guard, transp
         if not fs_id.isdigit():
             raise HTTPException(400, "Invalid Baidu file id")
         _record, tokens = await get_credentials(account, request)
-        dlink, filename, size, content_type = await get_dlink(account, fs_id, tokens)
+        dlink, filename, size, content_type, expires_at = await get_dlink(
+            account, fs_id, tokens, force_refresh=body.force_refresh,
+        )
         dlink = _trusted_baidu_dlink(dlink)
         return JSONResponse({
             "dlink": dlink,
@@ -479,7 +505,7 @@ def register_baidu_routes(app, *, db, owner, authenticated, access_guard, transp
             "filename": filename,
             "size": size,
             "content_type": content_type,
-            "expires_at": int(time.time()) + _CACHE_TTL,
+            "expires_at": expires_at,
         }, headers={"Cache-Control": "private, no-store"})
 
     @app.post("/api/integrations/baidu/stream-ticket/{fs_id}")
@@ -516,9 +542,17 @@ def register_baidu_routes(app, *, db, owner, authenticated, access_guard, transp
             return desktop_required()
         await require_allowed(account, request)
         _record, tokens = await get_credentials(account, request)
-        dlink, filename, _size, _content_type = await get_dlink(account, fs_id, tokens)
+        dlink, filename, size, _content_type, _expires_at = await get_dlink(account, fs_id, tokens)
+
+        async def refresh_dlink():
+            fresh_dlink, fresh_filename, fresh_size, _fresh_type, _fresh_expiry = await get_dlink(
+                account, fs_id, tokens, force_refresh=True,
+            )
+            return fresh_dlink, fresh_filename, fresh_size
+
         return await _streaming_response(client, dlink, filename, request,
-                                         tokens["access_token"], download=download)
+                                         tokens["access_token"], download=download, size=size,
+                                         refresh_dlink=refresh_dlink)
 
     @app.get("/api/integrations/baidu/stream/{fs_id}")
     async def baidu_stream(fs_id: str, request: Request, ticket: str | None = None):

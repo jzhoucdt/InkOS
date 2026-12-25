@@ -156,7 +156,7 @@ describe('plain-language settings, progressive disclosure, error mapping, and br
     fireEvent.click(document.querySelector<HTMLButtonElement>('[data-transfer-pill]')!);
 
     // Mapped initial error message should not leak 502
-    expect(screen.getByText('云端服务暂时不可用，请稍后重试')).toBeTruthy();
+    expect(screen.getByText('服务器短暂维护中，笔记已安全留在本地，稍后将自动重试')).toBeTruthy();
     expect(document.body.textContent).not.toContain('502');
 
     // Click "改为仅本地" -> loading state -> rejects with IndexedDB checkpoint error -> inline alert
@@ -205,7 +205,7 @@ describe('plain-language settings, progressive disclosure, error mapping, and br
 
     render(<CloudAuthModal onClose={vi.fn()} onSuccess={vi.fn()} serverUrl="https://cloud.example.test" />);
     const alert = await screen.findByRole('alert');
-    expect(alert.textContent).toContain('云端服务暂时不可用，请稍后重试');
+    expect(alert.textContent).toContain('服务器短暂维护中，笔记已安全留在本地，稍后将自动重试');
     expect(alert.textContent).not.toContain('502');
 
     fireEvent.click(screen.getByRole('button', { name: '重试' }));
@@ -221,7 +221,7 @@ describe('plain-language settings, progressive disclosure, error mapping, and br
     await waitFor(() => {
       expect(screen.getByRole('button', { name: '重试' }).hasAttribute('disabled')).toBe(false);
     });
-    expect(screen.getByRole('alert').textContent).toContain('云端服务暂时不可用，请稍后重试');
+    expect(screen.getByRole('alert').textContent).toContain('服务器短暂维护中，笔记已安全留在本地，稍后将自动重试');
     expect(screen.getByRole('alert').textContent).not.toContain('503');
   });
 
