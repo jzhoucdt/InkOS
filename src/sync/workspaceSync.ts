@@ -25,7 +25,7 @@ import {
 } from './sessionHandoff';
 import {
   createSyncClient, createSyncOperation, documentIdForTarget, isCursorGapError, isMissingSyncEndpoint,
-  normalizeSyncUrl, SyncHttpError,
+  normalizeSyncUrl, resolveFreshSyncConfig, SyncHttpError,
   type BlobDownloadProgress, type MetadataBootstrapResponse, type SyncCollection, type SyncConfig,
   type SyncEntityVersionMeta, type SyncOperation, type SyncSnapshot, type SyncVersion,
   type SyncProgress,
@@ -678,7 +678,7 @@ export async function downloadDocumentBlob(config: SyncConfig, hash: string, onP
             ...(progress.total !== null ? { totalBytes: progress.total } : {}) });
           for (const listener of listeners) notifyBlobProgress(listener, progress);
         };
-        let length = options.pdf ? await cachedPdfLength(inkDb, hash) : undefined;
+        let length = options.pdf ? (options.totalBytes ?? await cachedPdfLength(inkDb, hash)) : undefined;
         if (options.pdf && !length) {
           const head = await client.headBlob(hash, controller.signal).catch(() => undefined);
           if (head?.acceptRanges && head.contentLength) length = head.contentLength;
@@ -721,7 +721,7 @@ export async function downloadDocumentBlob(config: SyncConfig, hash: string, onP
       }, (error: unknown) => {
         if (controller.signal.aborted) transfers.removeTransfer(id);
         else transfers.failTransfer(id, error instanceof Error ? error.message : String(error), async () => {
-          await downloadDocumentBlob(config, hash, onProgress, { ...options, signal: undefined });
+          await downloadDocumentBlob(resolveFreshSyncConfig(config), hash, onProgress, { ...options, signal: undefined });
           if (useTransferStore.getState().items[id]?.status === 'error') transfers.removeTransfer(id);
         });
         throw error;

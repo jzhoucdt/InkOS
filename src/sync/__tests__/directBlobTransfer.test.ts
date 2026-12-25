@@ -129,6 +129,21 @@ describe('signed upload', () => {
     expect(server.mock.calls[2][1].headers.get('Authorization')).toBe('Bearer owner');
   });
 
+  it('falls back to the authenticated proxy after a direct OSS network failure', async () => {
+    const server = vi.fn(async (path: string, init?: RequestInit) => {
+      if (path === endpoint && init?.method === 'HEAD') return missing();
+      if (path === `${endpoint}/presign-upload`) return Response.json(single);
+      if (path === url) throw new TypeError('Failed to fetch');
+      if (path === endpoint && init?.method === 'PUT') return success();
+      throw new Error(`Unexpected request ${path}`);
+    });
+    vi.stubGlobal('fetch', server);
+    await expect(uploadBlobSmart(config, { sha256, blob })).resolves.toEqual({ deduplicated: false, chunked: false });
+    expect(server.mock.calls.map(([path, init]) => [path, init?.method])).toEqual([
+      [endpoint, 'HEAD'], [`${endpoint}/presign-upload`, 'POST'], [url, 'PUT'], [endpoint, 'PUT'],
+    ]);
+  });
+
   it('falls back to chunked upload for a blob above the threshold when presign returns proxy mode', async () => {
     const bytes = new Blob([new Uint8Array(CHUNKED_UPLOAD_THRESHOLD + 1)], { type: blob.type });
     const init = `${config.serverUrl}/api/blobs/uploads`;

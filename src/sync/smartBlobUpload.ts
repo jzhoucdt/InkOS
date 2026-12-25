@@ -2,7 +2,7 @@ import { md5 } from '@noble/hashes/legacy.js';
 import { inkDb } from '../db/inkDb';
 import { formatTransferBytes, useTransferStore, type TransferErrorCode } from '../store/transferStore';
 import { getAbortReason } from './requestTimeout';
-import { createSyncClient, isCloudQuotaError, isMissingSyncEndpoint, SyncHttpError, type BlobUploadSession, type SyncConfig } from './syncClient';
+import { createSyncClient, isCloudQuotaError, isMissingSyncEndpoint, resolveFreshSyncConfig, SyncHttpError, type BlobUploadSession, type SyncConfig } from './syncClient';
 import { isBlobUploadBlocked, type BlobUploadOwner } from './workspaceBlobReferences';
 import { CHUNKED_UPLOAD_THRESHOLD, MAX_CLOUD_BLOB_BYTES, UPLOAD_CHUNK_SIZE } from './transferConstants';
 
@@ -30,6 +30,11 @@ function terminalUploadFailure(error: unknown): TerminalUploadFailure | undefine
   }
   const limit = isCloudQuotaError(error) ? error.max_file_bytes : undefined;
   return { code: 'FILE_TOO_LARGE', message: `超过单文件 ${formatTransferBytes(limit ?? MAX_CLOUD_BLOB_BYTES)} 上限` };
+}
+
+function isDirectNetworkFailure(error: unknown): boolean {
+  if (error instanceof TypeError) return true;
+  return error instanceof Error && /failed to fetch|network|offline|load failed/i.test(error.message);
 }
 
 export function isTerminalBlobUploadError(error: unknown): boolean {
@@ -139,7 +144,8 @@ export function uploadBlobSmart(config: SyncConfig, options: SmartUploadOptions)
 
 function retryUpload(config: SyncConfig, metadata: UploadMetadata, id: string) {
   return async function retry() {
-    await scheduleUpload(config, metadata, async () => {
+    const freshConfig = resolveFreshSyncConfig(config);
+    await scheduleUpload(freshConfig, metadata, async () => {
       try {
         const source = await inkDb.blobs.get(metadata.sha256);
         if (!source) throw new Error('本地未找到该文献缓存，请重新导入');
@@ -210,7 +216,9 @@ async function upload(config: SyncConfig, options: SmartUploadOptions, requested
       if (direct) return finish(direct.deduplicated, direct.chunked);
     } catch (error) {
       signal?.throwIfAborted();
-      if (!isMissingSyncEndpoint(error) && !(error instanceof SyntaxError)) throw error;
+      // A signed OSS request can fail independently from the sync API. Continue through
+      // the server proxy/chunk path for transient browser network failures.
+      if (!isMissingSyncEndpoint(error) && !(error instanceof SyntaxError) && !isDirectNetworkFailure(error)) throw error;
     }
 
     let session: BlobUploadSession | undefined;
