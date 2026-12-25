@@ -1,7 +1,6 @@
 .ink-dialog.ink-cloud-auth-dialog {
   --lg-modal-bg: light-dark(#FFFFFF, #161719);
   --accent: var(--fv-accent-fill, #0a0a0a);
-  --accent-ring: color-mix(in srgb, var(--fv-accent-fill, #0a0a0a) 20%, transparent);
   border: 1px solid var(--fv-border-hair, #eaeaea);
   background: var(--fv-bg-canvas, #fff);
   --ink-text-secondary: light-dark(#484b53, #e0e2e9);
@@ -189,4 +188,4 @@ body:has(.ink-cloud-auth-dialog[data-cloud-captcha])::after {
   background: var(--fv-accent-fill);
   color: var(--fv-accent-text-on) !important;
 }
-.ink-cloud-auth-dialog :focus-visible { outline-color: var(--fv-focus-ring); }
+.ink-cloud-auth-dialog :focus-visible { outline-color: var(--fv-focus-outer); }

@@ -347,12 +347,6 @@ export function installGlassMotionListeners(): () => void {
     window.removeEventListener('wheel', onWheel, true);
   };
 }
-export function installKeyboardFocusGuard(): () => void {
-  const key = (event: KeyboardEvent) => { if (event.key === 'Tab' || event.key.startsWith('Arrow')) document.documentElement.classList.add('is-kbd-nav'); };
-  const pointer = () => document.documentElement.classList.remove('is-kbd-nav');
-  window.addEventListener('keydown', key, true); window.addEventListener('pointerdown', pointer, true);
-  return () => { window.removeEventListener('keydown', key, true); window.removeEventListener('pointerdown', pointer, true); document.documentElement.classList.remove('is-kbd-nav'); };
-}
 export function installCursorLight(): () => void {
   const move = (event: PointerEvent) => {
     if (telemetry.writing || !(event.target instanceof Element)) return;

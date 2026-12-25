@@ -104,7 +104,7 @@ header:has(> .folven-window-drag-region) > :not(.folven-window-drag-region, .fol
 }
 
 .folven-window-controls > button:hover { background: var(--fv-accent-soft); }
-.folven-window-controls > button:focus-visible { outline: 2px solid var(--fv-focus-ring); outline-offset: -2px; }
+.folven-window-controls > button:focus-visible { outline: 2px solid var(--fv-focus-outer); outline-offset: -2px; box-shadow: inset 0 0 0 2px var(--fv-focus-inner); }
 .folven-window-controls > .folven-window-close:hover { background: #c42b1c; color: #fff; }
 
 header.ink-top-bar:has(> .ws-window-controls) {

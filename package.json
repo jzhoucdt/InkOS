@@ -15,7 +15,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
-    "lint": "tsc --noEmit && biome lint src",
+    "lint": "tsc --noEmit && biome lint src && node scripts/check-focus-rings.mjs",
     "test": "vitest run",
     "tauri": "tauri",
     "tauri:dev": "tauri dev",

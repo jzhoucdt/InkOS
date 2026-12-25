@@ -87,6 +87,7 @@
   min-width: 0;
   padding: 0;
   border: 0;
+  /* focus-guard-allow: inline block document editor uses caret focus */
   outline: none;
   background: none;
   resize: none;

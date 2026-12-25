@@ -79,7 +79,7 @@ function useDocumentLists<Item>(byTarget: Record<CanvasTargetId, Item[]>, ownerD
 function LayerNameInput({ layer, ownerDocId, close }: { layer: LayerMeta; ownerDocId: string; close(): void }) {
   const cancelled = useRef(false);
   return <input aria-label={`重命名 ${layer.name}`} defaultValue={layer.name} autoFocus
-    className="h-6 w-full min-w-0 rounded-[4px] border border-[var(--accent)] bg-[var(--ink-surface)] px-1 text-[12px] outline-none"
+    className="h-6 w-full min-w-0 rounded-[4px] border border-[var(--accent)] bg-[var(--ink-surface)] px-1 text-[12px]"
     onFocus={(event) => event.currentTarget.select()}
     onBlur={(event) => {
       if (!cancelled.current) useInkStore.getState().renameLayer(layer.id, event.currentTarget.value, ownerDocId);

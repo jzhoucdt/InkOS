@@ -221,6 +221,7 @@
 .orb-knob { width: 10px; height: 10px; background: #fff; box-shadow: 0 0 0 .5px #0f172a13, 0 1px 4px #0f172a38; }
 .orb-track { position: absolute; inset: 0; pointer-events: none; touch-action: none; }
 .orb-rail-hit { stroke: transparent; stroke-width: 24px; pointer-events: stroke; cursor: pointer; touch-action: none; }
+/* focus-guard-allow: SVG path uses stroke focus indicator */
 .orb-rail-hit:focus-visible { outline: none; stroke: var(--orb-tint); }
 .orb-rail-hit[aria-disabled="true"] { pointer-events: none; }
 .orb-plane .is-disabled { opacity: .38; }
@@ -360,7 +361,6 @@
   border: 1px solid transparent;
   border-radius: 7px;
   background: transparent;
-  outline: none;
 }
 .rpw-slot-title-input:hover, .rpw-slot-title-input:focus {
   border-color: var(--ink-border);

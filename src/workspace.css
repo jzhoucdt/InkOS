@@ -1042,9 +1042,16 @@ html[data-optical-tier='satin'] .lib-screen .lg-control:is(.lib-search-pill, .li
 }
 html[data-optical-tier='satin'] .lib-glass-primary-btn.lg-btn-prominent.lg-control { background: var(--lg-prominent-bg); }
 
-html.is-kbd-nav .lib-screen :is(.lib-nav-item, .lg-pill-button, input[type='search']):focus-visible {
-  outline: 1px solid var(--accent);
+.lib-screen :is(.lg-pill-button, input[type='search']):focus-visible {
+  outline: 2px solid var(--fv-focus-outer);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 2px var(--fv-focus-inner);
+}
+
+.lib-screen .lib-nav-item:focus-visible {
+  outline: 2px solid var(--fv-focus-outer);
   outline-offset: -2px;
+  box-shadow: inset 0 0 0 4px var(--fv-focus-inner);
 }
 
 @container shelf-search (width >= 220px) {
@@ -1271,7 +1278,6 @@ html.is-kbd-nav .lib-screen :is(.lib-nav-item, .lg-pill-button, input[type='sear
   flex: 1;
   min-width: 0;
   border: 0;
-  outline: none;
   background: transparent;
   color: var(--ink-text-primary);
   font-size: 15px;

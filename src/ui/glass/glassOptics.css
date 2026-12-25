@@ -9,17 +9,23 @@
  *  - Keyboard-only focus rings + Visually-Silent InkWritingLock
  * ============================================================================ */
 
-button:focus,
-input:focus,
-select:focus,
-[tabindex]:focus {
-  outline: none;
+:is(a, button, input, select, textarea, summary, [tabindex]):focus-visible {
+  outline: 2px solid var(--fv-focus-outer);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 2px var(--fv-focus-inner);
 }
-html.is-kbd-nav button:focus-visible,
-html.is-kbd-nav input:focus-visible,
-html.is-kbd-nav select:focus-visible {
-  outline: none;
-  box-shadow: 0 0 0 2.5px var(--accent-ring);
+.lg-control:focus-visible {
+  box-shadow:
+    0 0 0 2px var(--fv-focus-inner),
+    inset 0 0.5px 0 0 var(--lg-rim-top),
+    var(--lg-shadow-md);
+}
+.lg-lens:focus-visible {
+  box-shadow:
+    0 0 0 2px var(--fv-focus-inner),
+    inset 0 0.75px 0.75px 0 var(--lg-rim-top),
+    inset 0 -0.5px 1px 0 rgba(0, 0, 0, 0.04),
+    var(--lg-shadow-compass);
 }
 
 .ink-material-l2 {
@@ -649,9 +655,10 @@ html.dark .lg-switch:is([aria-checked="true"], [data-checked="true"]) {
 .lg-switch-input:disabled {
   cursor: not-allowed;
 }
-html.is-kbd-nav .lg-switch:has(> .lg-switch-input:focus-visible) {
-  outline: 2px solid var(--accent-ring);
+.lg-switch:has(> .lg-switch-input:focus-visible) {
+  outline: 2px solid var(--fv-focus-outer);
   outline-offset: 2px;
+  box-shadow: 0 0 0 2px var(--fv-focus-inner);
 }
 .lg-switch-thumb {
   position: relative;
@@ -791,9 +798,19 @@ html.dark .lg-slider-track,
   width: 100%;
   height: 100%;
   margin: 0;
-  opacity: 0;
   cursor: pointer;
   z-index: 4;
+}
+@supports selector(:has(*)) {
+  .lg-glass-slider input[type="range"] {
+    opacity: 0;
+  }
+}
+.lg-glass-slider:has(> input[type="range"]:focus-visible) {
+  border-radius: var(--r-pill);
+  outline: 2px solid var(--fv-focus-outer);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 2px var(--fv-focus-inner);
 }
 
 .lg-segmented-lens.is-liquid-open::before,
@@ -927,10 +944,10 @@ body:has(.ink-cloud-auth-dialog[data-cloud-captcha])::after {
   color: var(--ink-text-primary);
 }
 
-html.is-kbd-nav :is(.ink-dialog-close-btn, .ink-glass-input):focus-visible {
-  outline: 2px solid var(--accent-ring);
+:is(.ink-dialog-close-btn, .ink-glass-input):focus-visible {
+  outline: 2px solid var(--fv-focus-outer);
   outline-offset: 2px;
-  box-shadow: none;
+  box-shadow: 0 0 0 2px var(--fv-focus-inner);
 }
 
 .lg-select-trigger {
@@ -1067,5 +1084,16 @@ html.dark[data-optical-tier="satin"] .lg-select-menu {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
+  }
+}
+
+@media (forced-colors: active) {
+  :focus-visible,
+  :is(a, button, input, select, textarea, summary, [tabindex]):focus-visible,
+  .lg-switch:has(> .lg-switch-input:focus-visible),
+  .lg-glass-slider:has(> input[type="range"]:focus-visible) {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+    forced-color-adjust: auto;
   }
 }

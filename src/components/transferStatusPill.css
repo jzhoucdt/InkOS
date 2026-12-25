@@ -98,8 +98,10 @@
   color: var(--ink-text-primary);
 }
 
-html.is-kbd-nav .transfer-pill-anchor > button[data-transfer-pill].dynamic-status-pill:focus-visible {
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 35%, transparent);
+.transfer-pill-anchor > button[data-transfer-pill].dynamic-status-pill:focus-visible {
+  outline: 2px solid var(--fv-focus-outer);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 2px var(--fv-focus-inner), var(--lg-shadow-sm);
 }
 
 .transfer-pill-anchor > button[data-transfer-pill] > :is(.lg-refract-backdrop, .sr-only, .transfer-pill-error-dot) {

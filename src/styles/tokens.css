@@ -16,6 +16,9 @@
 
 :root {
   --fv-ink-tertiary: #696972;
+  --fv-focus-outer: #0A0A0A;
+  --fv-focus-inner: #FFFFFF;
+  --fv-focus-ring: #0A0A0A;
   --fv-cursor-crosshair: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24'%3E%3Cpath d='M12 1v8M12 15v8M1 12h8M15 12h8' stroke='%23fff' stroke-width='4' stroke-linecap='round'/%3E%3Cpath d='M12 1v8M12 15v8M1 12h8M15 12h8' stroke='%23111' stroke-width='1.5' stroke-linecap='round'/%3E%3Ccircle cx='12' cy='12' r='1' fill='%23111'/%3E%3C/svg%3E") 12 12, crosshair;
   --structural-sidebar-bg: #FAFAFA;
   --structural-sidebar-border: #EAEAEA;
@@ -121,6 +124,9 @@
 }
 
 :root.dark, [data-theme="dark"] {
+  --fv-focus-outer: #ECEDEF;
+  --fv-focus-inner: #0F1012;
+  --fv-focus-ring: #ECEDEF;
   --structural-sidebar-bg: #141518;
   --structural-sidebar-border: #26282E;
   /* ── L0 纸面（暗） ─────────────────────────────────────────────────── */
@@ -205,7 +211,9 @@
   --fv-fixed-dark-accent-fill-hover: #FFFFFF;
   --fv-fixed-dark-accent-text-on: #0F1012;
   --fv-fixed-dark-accent-soft: rgba(236, 237, 239, 0.12);
-  --fv-fixed-dark-focus-ring: rgba(236, 237, 239, 0.36);
+  --fv-fixed-dark-focus-outer: #ECEDEF;
+  --fv-fixed-dark-focus-inner: #0F1012;
+  --fv-fixed-dark-focus-ring: #ECEDEF;
 }
 
 [data-glass-tone="dark"], :root [data-glass-tone="dark"], [data-theme] [data-glass-tone="dark"] {
@@ -222,6 +230,8 @@
   --fv-accent-fill-hover: var(--fv-fixed-dark-accent-fill-hover);
   --fv-accent-text-on: var(--fv-fixed-dark-accent-text-on);
   --fv-accent-soft: var(--fv-fixed-dark-accent-soft);
+  --fv-focus-outer: var(--fv-fixed-dark-focus-outer);
+  --fv-focus-inner: var(--fv-fixed-dark-focus-inner);
   --fv-focus-ring: var(--fv-fixed-dark-focus-ring);
   --ink-surface: var(--fv-fixed-dark-bg-raised);
   --ink-subtle: var(--fv-fixed-dark-bg-subtle);

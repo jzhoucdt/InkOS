@@ -14,7 +14,6 @@ import {
   exitWritingLock,
   getOpticalTier,
   getRefractScales,
-  installKeyboardFocusGuard,
   mountRefractionFilters,
   pulseGlassMotion,
   recordInkFrame,
@@ -43,7 +42,6 @@ afterEach(() => {
   vi.useRealTimers();
   document.body.innerHTML = '';
   delete document.documentElement.dataset.inkLock;
-  document.documentElement.classList.remove('is-kbd-nav');
 });
 
 describe('Liquid Glass optical primitives', () => {
@@ -377,12 +375,17 @@ describe('Liquid Glass optical primitives', () => {
     vi.advanceTimersByTime(210);
   });
 
-  it('adds keyboard navigation focus state on Tab and removes it on pointer input', () => {
-    const removeGuard = installKeyboardFocusGuard();
-    fireEvent.keyDown(window, { key: 'Tab' });
-    expect(document.documentElement.classList.contains('is-kbd-nav')).toBe(true);
-    fireEvent.pointerDown(window);
+  it('uses standard :focus-visible styling without html.is-kbd-nav gating and keeps LiquidSlider focusable', () => {
+    expect(opticsSource).not.toContain('is-kbd-nav');
+    expect(transferPillSource).not.toContain('is-kbd-nav');
+    expect(opticsSource).toContain('.lg-glass-slider:has(> input[type="range"]:focus-visible)');
+    expect(opticsSource).toContain('@media (forced-colors: active)');
+
+    const onChange = vi.fn();
+    render(<LiquidSlider value={50} min={0} max={100} ariaLabel="Opacity" onChange={onChange} />);
+    const slider = screen.getByRole('slider', { name: 'Opacity' });
+    slider.focus();
+    expect(document.activeElement).toBe(slider);
     expect(document.documentElement.classList.contains('is-kbd-nav')).toBe(false);
-    removeGuard();
   });
 });

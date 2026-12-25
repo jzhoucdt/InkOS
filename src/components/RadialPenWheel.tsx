@@ -1395,7 +1395,7 @@ export function ToolSetsSection() {
     useInkStore.getState().renameToolSet(id, renameValue);
     setRenamingId(null);
   };
-  const inputClass = 'h-6 min-w-0 flex-1 rounded-[6px] border border-[var(--ink-border)] bg-[var(--ink-surface)] px-1.5 text-[12px] text-[var(--ink-text-primary)] outline-none focus:border-[var(--accent)]';
+  const inputClass = 'h-6 min-w-0 flex-1 rounded-[6px] border border-[var(--ink-border)] bg-[var(--ink-surface)] px-1.5 text-[12px] text-[var(--ink-text-primary)] focus:border-[var(--accent)]';
   return <div data-ink-pen-ui="tool-sets-section" className="grid gap-0.5">
     <div className="px-2 pt-1 pb-0.5 text-[10.5px] font-medium text-[var(--ink-text-muted)]">笔袋预设</div>
     {toolSets.map((set) => {

@@ -37,8 +37,9 @@
 }
 
 .lib-folder-card:focus-visible {
-  outline: 2px solid var(--accent-ring);
+  outline: 2px solid var(--fv-focus-outer);
   outline-offset: 2px;
+  box-shadow: 0 0 0 2px var(--fv-focus-inner), inset 0 0.5px 0 var(--lg-rim-top), var(--lib-card-shadow);
 }
 
 html[data-optical-tier='satin'] .lib-folder-card {
@@ -170,8 +171,9 @@ html[data-optical-tier='satin'] .lib-folder-card {
 }
 
 .lib-folder-context-menu > button:focus-visible {
-  outline: 2px solid var(--accent-ring);
+  outline: 2px solid var(--fv-focus-outer);
   outline-offset: 1px;
+  box-shadow: 0 0 0 2px var(--fv-focus-inner);
 }
 
 .lib-cloud-state-badge {
@@ -543,8 +545,9 @@ html[data-optical-tier='satin'] .lib-folder-card {
   }
 
   :is(.lib-mobile-icon, .lib-mobile-create, .lib-mobile-global-search, .lib-mobile-more button, .lib-mobile-filters > button):focus-visible {
-    outline: 2px solid var(--fv-focus-ring);
+    outline: 2px solid var(--fv-focus-outer);
     outline-offset: 1px;
+    box-shadow: 0 0 0 2px var(--fv-focus-inner);
   }
 
   .lib-mobile-drawer-utilities {

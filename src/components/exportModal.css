@@ -5,7 +5,6 @@
   --accent: var(--fv-accent-fill);
   --accent-hover: var(--fv-accent-fill-hover);
   --accent-soft: color-mix(in srgb, var(--accent) 12%, transparent);
-  --accent-ring: color-mix(in srgb, var(--accent) 32%, transparent);
   --export-pad: 22px;
   width: min(560px, calc(100vw - 32px));
 }
@@ -117,14 +116,14 @@
   cursor: default;
 }
 
-html.is-kbd-nav .export-mode-card:focus-visible {
-  outline: 2px solid var(--accent-ring);
+.export-mode-card:focus-visible {
+  outline: 2px solid var(--fv-focus-outer);
   outline-offset: 2px;
-  box-shadow: none;
+  box-shadow: 0 0 0 2px var(--fv-focus-inner);
 }
 
-html.is-kbd-nav .export-mode-card[aria-pressed="true"]:focus-visible {
-  box-shadow: inset 0 0 0 1.5px var(--accent);
+.export-mode-card[aria-pressed="true"]:focus-visible {
+  box-shadow: 0 0 0 2px var(--fv-focus-inner), inset 0 0 0 1.5px var(--accent);
 }
 
 .export-mode-top {
