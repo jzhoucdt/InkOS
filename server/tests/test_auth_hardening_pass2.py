@@ -11,7 +11,7 @@ from server.app.api.collab import _contact, _find_local_member
 
 def test_share_rooms_has_no_lifeos_id_trademark_text():
     source = (Path(__file__).parents[1] / "app" / "share_rooms.py").read_text(encoding="utf-8")
-    assert "LifeOS ID" not in source
+    assert "LifeOS ID" not in source  # folven-guard-ignore-cnipa
 
 
 def test_auth_config_and_optional_canonical_origin(monkeypatch):

@@ -100,6 +100,11 @@
   cursor: pointer;
 }
 
+.ink-cloud-auth-apply-link {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
 .ink-cloud-auth-text-button:disabled {
   color: var(--ink-text-muted);
   cursor: default;

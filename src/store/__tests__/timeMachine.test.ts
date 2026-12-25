@@ -1,6 +1,7 @@
 import 'fake-indexeddb/auto';
+import Dexie from 'dexie';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { inkDb } from '../../db/inkDb';
+import { inkDb, openGuestInkDb, personalInkDb } from '../../db/inkDb';
 import { collectSnapshotMediaGarbage, encodeStoredWorkspaceSnapshot } from '../snapshotMedia';
 import * as snapshotMedia from '../snapshotMedia';
 import { enterWritingFreeze, exitWritingFreeze, resetWritingFreezeForTest } from '../../runtime/writingFreeze';
@@ -477,5 +478,207 @@ describe('workspace Time Machine', () => {
       const snapshots = await listWorkspaceSnapshots(workspace.id);
       expect(snapshots.map(({ kind }) => kind)).toEqual(['auto', 'manual']);
     });
+  });
+
+  it('allows concurrent stroke writes while snapshot encoding is in flight', async () => {
+    await inkDb.strokes.put(stroke('before-capture', target));
+    const originalEncode = snapshotMedia.encodeStoredWorkspaceSnapshot;
+    let signalEncodingStarted!: () => void;
+    let releaseEncoding!: () => void;
+    const encodingStarted = new Promise<void>((resolve) => { signalEncodingStarted = resolve; });
+    const encodingGate = new Promise<void>((resolve) => { releaseEncoding = resolve; });
+    let txDuringEncode: unknown = 'not-called';
+
+    vi.spyOn(snapshotMedia, 'encodeStoredWorkspaceSnapshot').mockImplementation(async (snapshot, json) => {
+      txDuringEncode = Dexie.currentTransaction;
+      signalEncodingStarted();
+      await encodingGate;
+      return originalEncode(snapshot, json);
+    });
+
+    const capturePromise = captureWorkspaceSnapshot(root.id, 'manual', 'Concurrent');
+    await encodingStarted;
+    expect(txDuringEncode).toBeNull();
+
+    // If capture still held a 10-table rw transaction across encoding, this write would block
+    // waiting for encodingGate and deadlock until the timeout fires.
+    const liveWrite = stroke('during-encode', target);
+    await Promise.race([
+      inkDb.strokes.put(liveWrite),
+      new Promise<never>((_, reject) => setTimeout(() => reject(new Error('inkDb.strokes write blocked by snapshot transaction')), 500)),
+    ]);
+    expect(await inkDb.strokes.get(liveWrite.id)).toEqual(liveWrite);
+
+    releaseEncoding();
+    const snapshot = await capturePromise;
+    expect(snapshot.payload.strokesByTarget[target]?.map(({ id }) => id)).toEqual(['before-capture']);
+    expect(await inkDb.strokes.get(liveWrite.id)).toEqual(liveWrite);
+    expect((await listWorkspaceSnapshots(root.id)).map(({ id }) => id)).toEqual([snapshot.id]);
+  });
+
+  it('uses the v9 parentWorkspaceId index, avoids rw locks on live tables, and runs hashing/encoding off-lock', async () => {
+    const liveTables = new Set(['documents', 'strokes', 'notes', 'clips', 'images', 'docRefs', 'pageFrames', 'spatialLinks']);
+    const rwTablesSeen: string[][] = [];
+    const originalTransaction = inkDb.transaction.bind(inkDb);
+    vi.spyOn(inkDb, 'transaction').mockImplementation(((...args: unknown[]) => {
+      const mode = args[0];
+      const tables = args[1];
+      if (mode === 'rw' || mode === 'rw!' || mode === 'rw?') {
+        const names = (Array.isArray(tables) ? tables : [tables]).map((table) =>
+          typeof table === 'string' ? table : (table as { name: string }).name,
+        );
+        rwTablesSeen.push(names);
+      }
+      return (originalTransaction as (...callArgs: unknown[]) => unknown)(...args);
+    }) as typeof inkDb.transaction);
+
+    const waitForSpy = vi.spyOn(Dexie, 'waitFor');
+    const filterSpy = vi.spyOn(inkDb.documents, 'filter');
+    const whereSpy = vi.spyOn(inkDb.documents, 'where');
+    const txStates: Array<unknown> = [];
+    const originalHash = snapshotMedia.snapshotContentHash;
+    vi.spyOn(snapshotMedia, 'snapshotContentHash').mockImplementation((json) => {
+      txStates.push(Dexie.currentTransaction);
+      return originalHash(json);
+    });
+    const originalEncode = snapshotMedia.encodeStoredWorkspaceSnapshot;
+    vi.spyOn(snapshotMedia, 'encodeStoredWorkspaceSnapshot').mockImplementation((snapshot, json) => {
+      txStates.push(Dexie.currentTransaction);
+      return originalEncode(snapshot, json);
+    });
+
+    await inkDb.images.put({ ...image('inline-img', canvas), imageDataUrl: 'data:image/png;base64,AAEC' });
+    await captureWorkspaceSnapshot(root.id, 'manual');
+    await inkDb.strokes.put(stroke('changed-for-auto', target));
+    await captureWorkspaceSnapshot(root.id, 'auto');
+
+    const now = 8_000_000;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    const autoWs = newDocument('board', 'AutoIndexed', 'auto-indexed');
+    await inkDb.documents.put(autoWs);
+    for (let edit = 0; edit < AUTO_SNAPSHOT_MIN_EDITS; edit++) recordWorkspaceEditForAutoSnapshot(autoWs.id);
+    await vi.waitFor(async () => {
+      expect(await inkDb.workspaceSnapshots.where('workspaceId').equals(autoWs.id).count()).toBe(1);
+    });
+    clock.mockRestore();
+
+    expect(rwTablesSeen.length).toBeGreaterThan(0);
+    for (const names of rwTablesSeen) {
+      expect(names.some((name) => liveTables.has(name))).toBe(false);
+    }
+    expect(waitForSpy).not.toHaveBeenCalled();
+    expect(txStates.length).toBeGreaterThan(0);
+    expect(txStates.every((tx) => tx === null)).toBe(true);
+    expect(whereSpy).toHaveBeenCalledWith('parentWorkspaceId');
+    expect(filterSpy).not.toHaveBeenCalled();
+  });
+
+  it('preserves monotonic timestamps, content-hash deduplication, and interval throttling when captures race', async () => {
+    const originalEncode = snapshotMedia.encodeStoredWorkspaceSnapshot;
+
+    // 1. Overlapping manual captures preserve strictly monotonic createdAt.
+    let started!: () => void;
+    let release!: () => void;
+    let firstPaused = true;
+    const manualStarted = new Promise<void>((resolve) => { started = resolve; });
+    const manualGate = new Promise<void>((resolve) => { release = resolve; });
+    const encodeSpy = vi.spyOn(snapshotMedia, 'encodeStoredWorkspaceSnapshot').mockImplementation(async (snapshot, json) => {
+      if (firstPaused) {
+        firstPaused = false;
+        started();
+        await manualGate;
+      }
+      return originalEncode(snapshot, json);
+    });
+
+    const firstCapture = captureWorkspaceSnapshot(root.id, 'manual', 'First');
+    await manualStarted;
+    const secondCapture = await captureWorkspaceSnapshot(root.id, 'manual', 'Second');
+    release();
+    const finishedFirst = await firstCapture;
+    expect(finishedFirst.createdAt).toBeGreaterThan(secondCapture.createdAt);
+    expect((await listWorkspaceSnapshots(root.id)).map(({ id }) => id)).toEqual([finishedFirst.id, secondCapture.id]);
+
+    // 2. Overlapping auto captures with identical content deduplicate in Phase 3.
+    await inkDb.strokes.put(stroke('auto-race-stroke', target));
+    let autoStartedResolve!: () => void;
+    let autoRelease!: () => void;
+    let pauseFirstAuto = true;
+    const autoStarted = new Promise<void>((resolve) => { autoStartedResolve = resolve; });
+    const autoGate = new Promise<void>((resolve) => { autoRelease = resolve; });
+    encodeSpy.mockImplementation(async (snapshot, json) => {
+      if (pauseFirstAuto) {
+        pauseFirstAuto = false;
+        autoStartedResolve();
+        await autoGate;
+      }
+      return originalEncode(snapshot, json);
+    });
+
+    const autoA = captureWorkspaceSnapshot(root.id, 'auto');
+    await autoStarted;
+    const autoB = await captureWorkspaceSnapshot(root.id, 'auto');
+    autoRelease();
+    const resolvedAutoA = await autoA;
+    expect(resolvedAutoA.id).toBe(autoB.id);
+    expect((await listWorkspaceSnapshots(root.id)).filter(({ kind }) => kind === 'auto')).toHaveLength(1);
+
+    // 3. Background captureAutomatically aborts commit if another snapshot lands within AUTO_SNAPSHOT_MIN_INTERVAL_MS.
+    const now = 12_000_000;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    const racedWs = newDocument('board', 'RacedAuto', 'raced-auto');
+    await inkDb.documents.put(racedWs);
+    let bgStartedResolve!: () => void;
+    let bgRelease!: () => void;
+    let pauseBg = true;
+    const bgStarted = new Promise<void>((resolve) => { bgStartedResolve = resolve; });
+    const bgGate = new Promise<void>((resolve) => { bgRelease = resolve; });
+    encodeSpy.mockImplementation(async (snapshot, json) => {
+      if (pauseBg && snapshot.workspaceId === racedWs.id && snapshot.kind === 'auto') {
+        pauseBg = false;
+        bgStartedResolve();
+        await bgGate;
+      }
+      return originalEncode(snapshot, json);
+    });
+
+    for (let edit = 0; edit < AUTO_SNAPSHOT_MIN_EDITS; edit++) recordWorkspaceEditForAutoSnapshot(racedWs.id);
+    await bgStarted;
+    const manualDuringBg = await captureWorkspaceSnapshot(racedWs.id, 'manual', 'Interleaved');
+    bgRelease();
+    await new Promise<void>((resolve) => setTimeout(resolve, 30));
+    expect((await listWorkspaceSnapshots(racedWs.id)).map(({ id }) => id)).toEqual([manualDuringBg.id]);
+    clock.mockRestore();
+  });
+
+  it('aborts snapshot commit cleanly without writing if inkDb switches between read and write phases', async () => {
+    await inkDb.images.put({ ...image('switch-img', canvas), imageDataUrl: 'data:image/png;base64,AAEC' });
+    const originalEncode = snapshotMedia.encodeStoredWorkspaceSnapshot;
+    let started!: () => void;
+    let release!: () => void;
+    const encodingStarted = new Promise<void>((resolve) => { started = resolve; });
+    const encodingGate = new Promise<void>((resolve) => { release = resolve; });
+    vi.spyOn(snapshotMedia, 'encodeStoredWorkspaceSnapshot').mockImplementation(async (snapshot, json) => {
+      started();
+      await encodingGate;
+      return originalEncode(snapshot, json);
+    });
+
+    const guest = openGuestInkDb();
+    try {
+      const capturePromise = captureWorkspaceSnapshot(root.id, 'manual', 'ShouldAbort');
+      await encodingStarted;
+      await guest.db.open();
+      guest.activate();
+      release();
+
+      await expect(capturePromise).rejects.toThrow('快照保存期间工作区数据库已切换');
+      expect(await personalInkDb.workspaceSnapshots.count()).toBe(0);
+      expect(await personalInkDb.kv.where('key').startsWith('snapshot-media:').count()).toBe(0);
+      expect(await guest.db.workspaceSnapshots.count()).toBe(0);
+      expect(await guest.db.kv.where('key').startsWith('snapshot-media:').count()).toBe(0);
+    } finally {
+      await guest.dispose();
+    }
   });
 });

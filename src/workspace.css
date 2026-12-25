@@ -28,6 +28,8 @@
   gap: 14px;
 }
 
+.ink-top-bar[data-workspace-stage="true"]:has(> .folven-window-drag-region) { top: 14px; }
+
 .ink-top-bar > dialog { pointer-events: auto; }
 
 .workspace-glass,
@@ -219,6 +221,27 @@
   max-width: 100%;
 }
 
+.zen-window-shell:has(> .folven-window-drag-region) {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  pointer-events: none;
+}
+.zen-window-shell:has(> .zen-window-controls) {
+  --folven-native-controls-space: 110px;
+}
+@media (max-width: 767px) {
+  .zen-window-shell:has(> .zen-window-controls) {
+    --folven-native-controls-space: 90px;
+  }
+}
+.zen-window-shell:has(> .folven-window-drag-region) .zen-exit-pill {
+  pointer-events: auto;
+  top: 14px;
+}
+.zen-window-shell:has(> .zen-window-controls) .zen-exit-pill {
+  right: 122px;
+}
 .zen-exit-pill {
   position: fixed;
   top: 10px;
@@ -231,7 +254,7 @@
 
 html.dark .zen-exit-pill.lg-control {
   background: var(--fv-bg-raised);
-  border-color: var(--fv-border-hair);
+  border-color: var(--lg-outer-border);
   color: var(--fv-ink-primary);
 }
 
@@ -1072,6 +1095,8 @@ html[data-optical-tier='satin'] .lib-glass-primary-btn.lg-btn-prominent.lg-contr
   .lib-search-pill .lib-search-command { height: 24px !important; }
   .lib-utility-capsule .dynamic-status-pill .transfer-pill-bytes { display: none; }
 }
+
+.lib-floating-topbar:has(> .folven-window-drag-region) { top: 14px; }
 
 @media (width < 768px) {
   .lib-content { padding-inline: 16px; }

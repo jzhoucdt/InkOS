@@ -346,3 +346,93 @@ it('allows permanent deletion to clear a formerly pinned workspace without reviv
   expect(state().hydratingWorkspaceIds).toEqual([]);
   expect(state().strokesByTarget).toEqual({});
 });
+
+it('invalidates previewBitmapCache for evicted workspace documents while preserving shared hydrated documents', async () => {
+  const { pdfRasterPool, PdfRasterPriority } = await import('../../pdf/pdfRasterPool');
+  const { pageFrameBitmapKey, previewBitmapCache } = await import('../../pdf/previewBitmapCache');
+
+  const exclusivePdf = newDocument('pdf', 'Exclusive.pdf', 'pdf-exclusive');
+  const sharedPdf = newDocument('pdf', 'Shared.pdf', 'pdf-shared');
+  const ratios = { 'split-2': [0.5, 0.5] as [number, number], 'split-3-t': { leftWidth: 0.5, leftTopHeight: 0.5 }, 'split-3-col': [0.33, 0.34, 0.33] as [number, number, number] };
+  const wsEvicted = {
+    ...newDocument('board', 'Evicted WS', 'ws-evicted'),
+    workspace: {
+      version: 1 as const,
+      isStudyWorkspace: true as const,
+      layout: 'single' as const,
+      ratios,
+      panes: [],
+      focusedPaneId: 'pane-1',
+      focusedDocId: null,
+      resources: [
+        { id: 'res-ex', kind: 'pdf' as const, title: 'Exclusive', label: 'Exclusive', createdAt: 1, docId: exclusivePdf.id },
+        { id: 'res-sh', kind: 'pdf' as const, title: 'Shared', label: 'Shared', createdAt: 1, docId: sharedPdf.id },
+      ],
+    },
+  };
+  const wsKept = {
+    ...newDocument('board', 'Kept WS', 'ws-kept'),
+    workspace: {
+      version: 1 as const,
+      isStudyWorkspace: true as const,
+      layout: 'single' as const,
+      ratios,
+      panes: [],
+      focusedPaneId: 'pane-2',
+      focusedDocId: null,
+      resources: [
+        { id: 'res-sh-2', kind: 'pdf' as const, title: 'Shared', label: 'Shared', createdAt: 1, docId: sharedPdf.id },
+      ],
+    },
+  };
+  const docs = [wsEvicted, wsKept, exclusivePdf, sharedPdf];
+  useInkStore.setState({ documents: docs });
+  await state().hydrateWorkspace(wsEvicted.id);
+  await state().hydrateWorkspace(wsKept.id);
+
+  const registerCached = async (cacheDocId: string, page: number, pixels: number) => {
+    const surface = { priority: PdfRasterPriority.CachedPreview };
+    const canvas = { width: pixels, height: 1 } as unknown as HTMLCanvasElement;
+    await pdfRasterPool.schedule({
+      pixels,
+      priority: PdfRasterPriority.Visible,
+      surface,
+      signal: new AbortController().signal,
+      run: (_, retain) => retain(() => {
+        previewBitmapCache.delete(cacheDocId, page, canvas);
+        canvas.width = 0;
+        canvas.height = 0;
+      }),
+    }).promise;
+    previewBitmapCache.set(cacheDocId, {
+      canvas,
+      metadata: { page, zoom: 1, revision: 1 },
+      borrowed: true,
+      surface,
+      releasePool: () => pdfRasterPool.release(surface),
+    });
+    return canvas;
+  };
+
+  try {
+    const exCanvas = await registerCached(exclusivePdf.id, 1, 1000);
+    const exFrameCanvas = await registerCached(pageFrameBitmapKey(exclusivePdf.id), 1, 2000);
+    const shCanvas = await registerCached(sharedPdf.id, 1, 3000);
+    const shFrameCanvas = await registerCached(pageFrameBitmapKey(sharedPdf.id), 1, 4000);
+    expect(pdfRasterPool.usage.retainedPixels).toBe(10000);
+
+    await state().evictWorkspaceFromMemory(wsEvicted.id);
+
+    expect(previewBitmapCache.get(exclusivePdf.id, 1)).toBeUndefined();
+    expect(previewBitmapCache.get(pageFrameBitmapKey(exclusivePdf.id), 1)).toBeUndefined();
+    expect([exCanvas.width, exCanvas.height]).toEqual([0, 0]);
+    expect([exFrameCanvas.width, exFrameCanvas.height]).toEqual([0, 0]);
+
+    expect(previewBitmapCache.get(sharedPdf.id, 1)?.canvas).toBe(shCanvas);
+    expect(previewBitmapCache.get(pageFrameBitmapKey(sharedPdf.id), 1)?.canvas).toBe(shFrameCanvas);
+    expect(pdfRasterPool.usage.retainedPixels).toBe(7000);
+  } finally {
+    previewBitmapCache.clear();
+  }
+  expect(pdfRasterPool.usage.totalPixels).toBe(0);
+});

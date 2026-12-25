@@ -75,6 +75,11 @@ function seek(video: HTMLVideoElement, seconds: number) {
 }
 
 describe('VideoWorkspace', () => {
+  it('keeps prominent video controls paired with their token foreground', () => {
+    expect(videoWorkspaceCss).not.toMatch(/background:\s*var\(--lg-prominent-bg\)[\s\S]{0,160}color:\s*(?:white|#fff)\b/i);
+    expect(videoWorkspaceCss).toContain('color: var(--lg-prominent-fg)');
+  });
+
   it('keeps the video full-bleed and overlays the controls', () => {
     expect(videoWorkspaceCss).toMatch(/\.video-workspace\s*\{[^}]*grid-template-rows:\s*minmax\(0,\s*1fr\);/s);
     expect(videoWorkspaceCss).not.toMatch(/grid-template-rows:\s*minmax\(0,\s*1fr\)\s+auto/);
@@ -127,6 +132,60 @@ describe('VideoWorkspace', () => {
     expect(request).toHaveBeenCalledTimes(2);
     fireEvent.keyDown(window, { key: 'Escape' });
     await waitFor(() => expect(exit).toHaveBeenCalledTimes(2));
+    Object.defineProperty(document, 'fullscreenElement', { configurable: true, value: null });
+  });
+
+  it('blocks F fullscreen toggle when single-key shortcuts are disabled, a modal is open, or focus is in a textbox', async () => {
+    const { container } = show();
+    const section = container.querySelector('.video-workspace') as HTMLElement & { requestFullscreen: () => Promise<void> };
+    const request = vi.fn(async () => {
+      Object.defineProperty(document, 'fullscreenElement', { configurable: true, value: section });
+      document.dispatchEvent(new Event('fullscreenchange'));
+    });
+    const exit = vi.fn(async () => {
+      Object.defineProperty(document, 'fullscreenElement', { configurable: true, value: null });
+      document.dispatchEvent(new Event('fullscreenchange'));
+    });
+    section.requestFullscreen = request;
+    document.exitFullscreen = exit;
+
+    useInkStore.setState((state) => ({
+      workspaceSettings: { ...state.workspaceSettings, singleKeyShortcutsEnabled: false },
+    }));
+    expect(fireEvent.keyDown(window, { key: 'f' })).toBe(true);
+    expect(request).not.toHaveBeenCalled();
+
+    // Entering fullscreen via button and exiting with Escape still works when single-key shortcuts are off.
+    fireEvent.click(screen.getByRole('button', { name: '全屏' }));
+    await waitFor(() => expect(request).toHaveBeenCalledOnce());
+    fireEvent.keyDown(window, { key: 'Escape' });
+    await waitFor(() => expect(exit).toHaveBeenCalledOnce());
+
+    useInkStore.setState((state) => ({
+      workspaceSettings: { ...state.workspaceSettings, singleKeyShortcutsEnabled: true },
+    }));
+
+    const dialog = document.createElement('dialog');
+    dialog.setAttribute('open', '');
+    document.body.append(dialog);
+    expect(fireEvent.keyDown(window, { key: 'f' })).toBe(true);
+    expect(request).toHaveBeenCalledOnce();
+    dialog.remove();
+
+    const ariaModal = document.createElement('div');
+    ariaModal.setAttribute('aria-modal', 'true');
+    document.body.append(ariaModal);
+    expect(fireEvent.keyDown(window, { key: 'f' })).toBe(true);
+    expect(request).toHaveBeenCalledOnce();
+    ariaModal.remove();
+
+    const textbox = document.createElement('div');
+    textbox.setAttribute('role', 'textbox');
+    document.body.append(textbox);
+    expect(fireEvent.keyDown(textbox, { key: 'f' })).toBe(true);
+    expect(request).toHaveBeenCalledOnce();
+    textbox.remove();
+
     Object.defineProperty(document, 'fullscreenElement', { configurable: true, value: null });
   });
 

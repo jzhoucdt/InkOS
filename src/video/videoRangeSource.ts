@@ -18,10 +18,12 @@ interface StreamUrl {
   url: string;
   expiresAt?: number;
   renew?: () => Promise<StreamUrl>;
+  forceRenew?: () => Promise<StreamUrl>;
 }
 
 interface StreamResolver {
   open(): Promise<StreamUrl>;
+  forceRenew?(): Promise<StreamUrl>;
   dispose?(): void;
   checkDesktopRequired?(url: string): Promise<boolean>;
 }
@@ -51,10 +53,27 @@ function createStreamEntry(makeResolver: ResolverFactory, external: boolean, rem
   }>();
   let stream: StreamUrl | undefined;
   let pending: Promise<void> | undefined;
+  let forcedRenewal: Promise<void> | undefined;
   let renewalAt: number | undefined;
   let renewalTimer: ReturnType<typeof setTimeout> | undefined;
   let disposeTimer: ReturnType<typeof setTimeout> | undefined;
   let blocked: ExternalDriveError | undefined;
+  let renewalFailureCount = 0;
+
+  function detachNetworkListeners() {
+    if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibilityChange);
+    globalThis.removeEventListener?.('online', onOnline);
+  }
+
+  function renewIfDue() {
+    if (subscribers.size && renewalAt !== undefined && Date.now() >= renewalAt) void renew();
+  }
+
+  function onVisibilityChange() {
+    if (document.visibilityState === 'visible') renewIfDue();
+  }
+
+  function onOnline() { renewIfDue(); }
 
   function scheduleRenewal() {
     clearTimeout(renewalTimer);
@@ -70,6 +89,7 @@ function createStreamEntry(makeResolver: ResolverFactory, external: boolean, rem
       signal.throwIfAborted();
       if (blocked) throw blocked;
       stream = next;
+      renewalFailureCount = 0;
       const now = Date.now();
       const ttl = (next.expiresAt ?? now) - now;
       renewalAt = next.renew && next.expiresAt !== undefined
@@ -102,15 +122,16 @@ function createStreamEntry(makeResolver: ResolverFactory, external: boolean, rem
         blockPlayback(error);
         return;
       }
-      const remaining = (stream?.expiresAt ?? 0) - Date.now();
       const accessLost = error instanceof ExternalDriveError && [401, 403, 404].includes(error.status);
-      if (external && (accessLost || remaining <= 0)) {
+      if (external && accessLost) {
         renewalAt = undefined;
         for (const subscriber of subscribers) subscriber.onRenewalError?.(error);
         return;
       }
       // Keep the active decoder on its existing source while signing recovers.
-      renewalAt = Date.now() + (remaining > 0 ? Math.min(30_000, Math.max(1000, remaining / 2)) : 30_000);
+      const delays = [2_000, 5_000, 15_000, 30_000];
+      renewalAt = Date.now() + delays[Math.min(renewalFailureCount, delays.length - 1)];
+      renewalFailureCount += 1;
       scheduleRenewal();
     }
   }
@@ -118,6 +139,7 @@ function createStreamEntry(makeResolver: ResolverFactory, external: boolean, rem
   function destroy() {
     clearTimeout(disposeTimer);
     clearTimeout(renewalTimer);
+    detachNetworkListeners();
     removeFromCache();
     controller.abort();
     resolver.dispose?.();
@@ -133,6 +155,10 @@ function createStreamEntry(makeResolver: ResolverFactory, external: boolean, rem
         onUrl(url);
       } };
       subscribers.add(subscriber);
+      if (subscribers.size === 1) {
+        if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisibilityChange);
+        globalThis.addEventListener?.('online', onOnline);
+      }
       let ready: Promise<void>;
       if (blocked) {
         ready = Promise.reject(blocked);
@@ -146,6 +172,21 @@ function createStreamEntry(makeResolver: ResolverFactory, external: boolean, rem
       return {
         ready,
         get expiresAt() { return stream?.expiresAt; },
+        async forceRenew() {
+          if (blocked) throw blocked;
+          if (forcedRenewal) return forcedRenewal;
+          const task = (async () => {
+            if (pending) await pending;
+            if (blocked) throw blocked;
+            const current = stream;
+            const force = current?.forceRenew ?? resolver.forceRenew ?? current?.renew ?? resolver.open;
+            await begin(force);
+          })();
+          forcedRenewal = task;
+          const clear = () => { if (forcedRenewal === task) forcedRenewal = undefined; };
+          void task.then(clear, clear);
+          return task;
+        },
         async checkDesktopRequired(url: string) {
           if (blocked) return true;
           if (!subscribers.has(subscriber) || !await resolver.checkDesktopRequired?.(url)) return false;
@@ -156,6 +197,7 @@ function createStreamEntry(makeResolver: ResolverFactory, external: boolean, rem
         dispose(immediate = false) {
           if (!subscribers.delete(subscriber) || subscribers.size) return;
           clearTimeout(renewalTimer);
+          detachNetworkListeners();
           if (immediate || !keepAlive) destroy();
           else disposeTimer = setTimeout(destroy, KEEP_ALIVE_MS);
         },
@@ -257,6 +299,15 @@ function integrationScope(config: IntegrationsConfig): CacheScope {
   return [config.serverUrl, config.authToken, config.accountId];
 }
 
+function freshIntegrationConfig(fallback: IntegrationsConfig): IntegrationsConfig {
+  const live = resolveIntegrationsConfig();
+  if (!live.serverUrl?.trim() && !live.authToken?.trim()) return fallback;
+  return { ...fallback, ...live,
+    serverUrl: live.serverUrl?.trim() ? live.serverUrl : fallback.serverUrl,
+    authToken: live.authToken?.trim() ? live.authToken : undefined,
+    accountId: live.accountId ?? fallback.accountId };
+}
+
 let baiduStatus: { scope: CacheScope; allowed: boolean; expiresAt: number } | undefined;
 
 function rememberBaiduStatus(scope: CacheScope, allowed: boolean) {
@@ -268,7 +319,7 @@ async function checkBaiduStatus(config: IntegrationsConfig, scope: CacheScope, s
     if (!baiduStatus.allowed) throw desktopRequiredError();
     return;
   }
-  const status = await getBaiduStatus(config, AbortSignal.any([signal, AbortSignal.timeout(5000)])).catch((error: unknown) => {
+  const status = await getBaiduStatus(freshIntegrationConfig(config), AbortSignal.any([signal, AbortSignal.timeout(5000)])).catch((error: unknown) => {
     signal.throwIfAborted();
     if (isDesktopRequired(error)) throw error;
     // Older servers may not have a separate Baidu status endpoint.
@@ -314,13 +365,15 @@ export function createExternalVideoRangeSource(
     const direct = desktop ? createDesktopDirectStream(config, source, `${docId ?? key}:${randomUuid()}`, signal) : undefined;
 
     async function openTicket(): Promise<StreamUrl> {
-      if (baidu && !desktop) await checkBaiduStatus(config, account, signal);
+      const fresh = freshIntegrationConfig(config);
+      const freshScope = integrationScope(fresh);
+      if (baidu && !desktop) await checkBaiduStatus(fresh, freshScope, signal);
       const requestedAt = Date.now();
       const ticket = await (baidu
-        ? createBaiduStreamTicket(config, source.fsId!, signal)
-        : createWebDavStreamTicket(config, source.connectionId!, source.path, signal)
+        ? createBaiduStreamTicket(fresh, source.fsId!, signal)
+        : createWebDavStreamTicket(fresh, source.connectionId!, source.path, signal)
       ).catch((error: unknown) => {
-        if (baidu && !desktop && isDesktopRequired(error)) rememberBaiduStatus(account, false);
+        if (baidu && !desktop && isDesktopRequired(error)) rememberBaiduStatus(freshScope, false);
         throw error;
       });
       signal.throwIfAborted();
@@ -328,7 +381,8 @@ export function createExternalVideoRangeSource(
       if (!['http:', 'https:'].includes(url.protocol) || !(ticket.expires_in > 0) || !Number.isFinite(ticket.expires_in)) {
         throw new Error('云盘视频票据无效');
       }
-      return { url: ticket.stream_url, expiresAt: requestedAt + ticket.expires_in * 1000, renew: openTicket };
+      return { url: ticket.stream_url, expiresAt: requestedAt + ticket.expires_in * 1000,
+        renew: openTicket, forceRenew: openTicket };
     }
 
     return {

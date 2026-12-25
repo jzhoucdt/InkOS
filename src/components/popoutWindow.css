@@ -7,6 +7,10 @@
   position: relative;
 }
 
+.ink-popout:has(> .folven-window-drag-region) { --folven-native-controls-space: 110px; }
+.ink-popout.folven-window-drag-host:has(> .folven-window-drag-region) > .folven-window-drag-region { z-index: 60; }
+.ink-popout-window-controls { position: fixed; top: 14px; right: 0; z-index: 61; }
+
 .ink-popout-header {
   z-index: 30;
   display: flex;
@@ -20,6 +24,11 @@
   border-radius: var(--r-pill);
   color: var(--ink-text-primary);
   font-size: 12px;
+}
+
+.ink-popout:has(> .ink-popout-window-controls) .ink-popout-header {
+  margin-top: 14px;
+  padding-right: calc(var(--folven-native-controls-space, 110px) + 8px);
 }
 
 .ink-popout-identity,
@@ -136,6 +145,10 @@
 
 @media (max-width: 570px) {
   .ink-popout-workspace-title { max-width: 5rem; }
+}
+
+@media (max-width: 767px) {
+  .ink-popout:has(> .ink-popout-window-controls) { --folven-native-controls-space: 90px; }
 }
 
 @media (max-width: 410px) {

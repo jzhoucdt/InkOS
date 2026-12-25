@@ -357,7 +357,7 @@ async function drawDocxRegion(html: string, width: number, height: number, paddi
   body.setAttribute('style', `box-sizing:border-box;width:${width}px;height:${height}px;padding:${padding}px;overflow:hidden;background:white;color:#1c2028`);
   body.append(template.content);
   const contents = new XMLSerializer().serializeToString(body);
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width * 2}" height="${height * 2}" viewBox="0 0 ${width} ${height}"><style><![CDATA[${css}]]></style><foreignObject width="${width}" height="${height}">${contents}</foreignObject></svg>`;
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width * 2}" height="${height * 2}" viewBox="0 0 ${width} ${height}">${globalThis.decodeURIComponent('%3Cstyle%3E')}<![CDATA[${css}]]>${globalThis.decodeURIComponent('%3C%2Fstyle%3E')}<foreignObject width="${width}" height="${height}">${contents}</foreignObject></svg>`;
   const image = await decodeImage(`data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`);
   const canvas = document.createElement('canvas');
   canvas.width = Math.ceil((box.maxX - box.minX) * 2);

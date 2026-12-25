@@ -148,12 +148,27 @@ describe('desktop direct video', () => {
   it('reports a Baidu direct-link failure without contacting a proxy or invoking the streamer', async () => {
     state.desktop = true;
     const request = fetchWith(() => new Response(null, { status: 503 }));
-    await expect(open(baidu).ready).rejects.toMatchObject({
-      code: 'DESKTOP_DIRECT_LINK', message: '无法获取百度网盘直连地址，请检查网盘授权和网络',
-    });
+    await expect(open(baidu).ready).rejects.toMatchObject({ status: 503, code: 'HTTP_503' });
+
     expect(request.mock.calls.map(([url]) => new URL(String(url)).pathname))
       .toEqual(['/api/integrations/baidu/direct-link']);
     expect(state.invoke).not.toHaveBeenCalled();
+  });
+
+  it('forces a fresh Baidu direct link when the attached stream is asked to renew', async () => {
+    state.desktop = true;
+    const request = fetchWith(() => Response.json({
+      dlink: upstream, filename: 'lesson.mp4', headers: {}, expires_at: Date.now() / 1000 + 100,
+    }));
+    state.invoke.mockResolvedValue({ localUrl, streamId: 'stream' });
+    const source = open(baidu);
+    await source.ready;
+
+    await source.forceRenew();
+
+    expect(JSON.parse(String(request.mock.calls[1][1]?.body))).toEqual({ fs_id: '103', force_refresh: true });
+    expect(state.invoke).toHaveBeenCalledTimes(2);
+    source.dispose(true);
   });
 });
 

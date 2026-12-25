@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import folvenTokensCss from '../folven-tokens.css?raw';
+import tokensCss from '../tokens.css?raw';
 import indexCss from '../../index.css?raw';
 import glassOpticsCss from '../../ui/glass/glassOptics.css?raw';
 import cloudAuthModalCss from '../../components/cloudAuthModal.css?raw';
@@ -49,8 +49,8 @@ function extractToken(block: string, tokenName: string): string | null {
 
 describe('Two-color focus ring system (WCAG 2.2 SC 2.4.7 / 1.4.11 / C40)', () => {
   it('defines light and dark two-color focus tokens achieving >= 3.0:1 contrast on all backdrops', () => {
-    const lightBlock = extractBlock(folvenTokensCss, ':root {');
-    const darkBlock = extractBlock(folvenTokensCss, ':root.dark, [data-theme="dark"] {');
+    const lightBlock = extractBlock(tokensCss, ':root {');
+    const darkBlock = extractBlock(tokensCss, ':root.dark, [data-theme="dark"] {');
 
     const lightOuter = extractToken(lightBlock, '--fv-focus-outer');
     const lightInner = extractToken(lightBlock, '--fv-focus-inner');

@@ -29,16 +29,19 @@ class ConflictError(ValueError):
         self.conflicting_author = conflicting_author
 
 
-def resolve_target(db, run, op):
-    """Only a registered resource path can select a shared namespace."""
+def target_identity(op):
+    """Canonical (res_kind, res_id) lookup key for ACL target resolution."""
     collection = op["collection"]
     if collection == "folders":
-        kind, key = "folder", op["entityId"]
-    elif collection == "workspaces":
-        kind, key = "workspace", op["entityId"]
-    else:
-        kind = "document"
-        key = op["entityId"] if collection == "documents" else op["documentId"]
+        return "folder", op["entityId"]
+    if collection == "workspaces":
+        return "workspace", op["entityId"]
+    return "document", op["entityId"] if collection == "documents" else op["documentId"]
+
+
+def resolve_target(db, run, op):
+    """Only a registered resource path can select a shared namespace."""
+    kind, key = target_identity(op)
     node = db.get_acl_node(kind, key, run=run)
     if not node and kind == "document":
         for candidate in ("canvas", "workspace"):
@@ -88,14 +91,14 @@ class SyncService(WorkspaceOperations):
                     or session["user_id"] != actor.user_id or session["workspace_id"] != actor.workspace_id):
                 raise PermissionDeniedError("MCP session expired or changed")
 
-    def _authorize_target(self, run, actor, op):
-        kind, key, workspace = resolve_target(self.db, run, op)
+    def _authorize_target(self, run, actor, op, *, target=None):
+        kind, key, workspace = target if target is not None else resolve_target(self.db, run, op)
         if actor.workspace_id and workspace != actor.workspace_id:
             raise PermissionDeniedError("Outside token workspace")
         self.acl.assert_can_write(actor, kind, key, run=run)
         return workspace
 
-    def _check_layers(self, run, actor, op, previous, workspace):
+    def _check_layers(self, run, actor, op, previous, workspace, *, workspace_owner=None):
         ai_layer = f"ai-{actor.user_id}"
         restricted = "write_any_layer" not in actor.scopes
         value = op.get("value") or {}
@@ -138,7 +141,7 @@ class SyncService(WorkspaceOperations):
         if not layers:
             return
         document = self.db.entity_history(run, actor.user_id, "documents", op["documentId"], workspace,
-                                          document_id=op["documentId"])
+                                          document_id=op["documentId"], workspace_owner=workspace_owner)
         if document:
             metadata = json.loads(document["payload"]).get("value") or {}
             for layer in metadata.get("layers") or []:
@@ -186,15 +189,37 @@ class SyncService(WorkspaceOperations):
         storage_owner = room_owner if legacy_room else actor.user_id
         owner = storage_owner
         initial_versions = {}
+        targets = {}
+        authorized_targets = {}
+        documents = {}
+        workspace_owners = {}
         contexts = {}
         policy_cache = {}
         names = {}
         inserted_layers = set()
 
+        def resolved_target(run, op):
+            key = target_identity(op)
+            if key not in targets:
+                targets[key] = resolve_target(self.db, run, op)
+            return targets[key]
+
+        def authorize_target(run, op):
+            key = target_identity(op)
+            if key not in authorized_targets:
+                authorized_targets[key] = self._authorize_target(run, actor, op, target=resolved_target(run, op))
+            return authorized_targets[key]
+
+        def resolve_workspace_owner(run, workspace_id, fallback):
+            if workspace_id not in workspace_owners:
+                workspace_owners[workspace_id] = self.db.workspace_owner(run, workspace_id, None)
+            resolved = workspace_owners[workspace_id]
+            return resolved if resolved is not None else fallback
+
         def context(run, op):
             key = op["collection"], op["entityId"] if op["collection"] in {"documents", "workspaces", "folders"} else op["documentId"]
             if key not in contexts:
-                _, _, workspace = resolve_target(self.db, run, op)
+                _, _, workspace = resolved_target(run, op)
                 if room_share and not legacy_room:
                     workspace = room_share["workspace_id"]
                 elif workspace is None and op["collection"] in SHARE_ANNOTATIONS + ("documents",):
@@ -206,7 +231,7 @@ class SyncService(WorkspaceOperations):
                     candidate = candidate or op["documentId"]
                     if self.db.current_workspace_share(physical_owner, candidate, run=run):
                         workspace = candidate
-                canvas_owner = self.db.workspace_owner(run, workspace, room_owner or actor.user_id) if workspace else (
+                canvas_owner = resolve_workspace_owner(run, workspace, room_owner or actor.user_id) if workspace else (
                     room_owner or actor.user_id
                 )
                 policy_key = canvas_owner, workspace
@@ -216,13 +241,21 @@ class SyncService(WorkspaceOperations):
             return contexts[key]
 
         def document_at(run, owner, document_id, workspace):
-            existing = self.db.entity_history(run, owner, "documents", document_id, workspace, document_id=document_id)
-            if existing:
-                head = json.loads(existing["payload"])
-                return head.get("value"), head["timestamp"]
-            row = run("SELECT payload FROM metadata WHERE owner = ? AND kind = 'documents' AND id = ?",
-                      (owner, document_id)).fetchone()
-            return (json.loads(row["payload"]) if row else None), 0
+            doc_key = (owner, document_id, workspace)
+            if doc_key not in documents:
+                ws_owner = resolve_workspace_owner(run, workspace, owner) if workspace else None
+                existing = self.db.entity_history(
+                    run, owner, "documents", document_id, workspace,
+                    document_id=document_id, workspace_owner=ws_owner,
+                )
+                if existing:
+                    head = json.loads(existing["payload"])
+                    documents[doc_key] = (head.get("value"), head["timestamp"])
+                else:
+                    row = run("SELECT payload FROM metadata WHERE owner = ? AND kind = 'documents' AND id = ?",
+                              (owner, document_id)).fetchone()
+                    documents[doc_key] = ((json.loads(row["payload"]) if row else None), 0)
+            return documents[doc_key]
 
         def author_name(run, workspace):
             if workspace not in names:
@@ -244,16 +277,18 @@ class SyncService(WorkspaceOperations):
             parent = self.db.get_acl_node("workspace", parent_id, run=run)
             if parent is None:
                 return
-            _, _, workspace = resolve_target(self.db, run, op)
+            _, _, workspace = resolved_target(run, op)
             if workspace == parent_id:
                 return
             if workspace is not None:
                 raise CanvasRuleError("WORKSPACE_SCOPE_FORBIDDEN", "A document cannot move between workspaces")
-            actual_owner = self.db.workspace_owner(run, parent_id, None)
+            actual_owner = resolve_workspace_owner(run, parent_id, None)
             if actor.user_id != actual_owner:
                 raise CanvasRuleError("WORKSPACE_SCOPE_FORBIDDEN", "Only the workspace owner can attach new documents")
             self.db.upsert_acl_node("document", key, parent["id"], run=run)
             contexts.clear()
+            targets.clear()
+            authorized_targets.clear()
 
         def plan(run):
             requested = _plan(run) if _plan else operations[:]
@@ -292,11 +327,12 @@ class SyncService(WorkspaceOperations):
             bind_child(run, op)
             workspace, canvas_owner, policy = context(run, op)
             if not room_share:
-                self._authorize_target(run, actor, op)
+                authorize_target(run, op)
             if workspace or room_share:
                 owner = canvas_owner
             old = self.db.entity_history(run, canvas_owner, op["collection"], op["entityId"], workspace,
-                                         document_id=op["documentId"])
+                                         document_id=op["documentId"],
+                                         workspace_owner=canvas_owner if workspace else None)
             previous = None
             winner = None
             if old:
@@ -304,7 +340,7 @@ class SyncService(WorkspaceOperations):
                 if winner["documentId"] != op["documentId"] and op["collection"] != "documents":
                     if room_share:
                         raise CanvasRuleError("WORKSPACE_SCOPE_FORBIDDEN", "Entity belongs to a different document")
-                    self._authorize_target(run, actor, winner)
+                    authorize_target(run, winner)
                 previous = winner.get("value")
             base = op.get("baseVersion")
             # Multiple operations on one entity share a pre-transaction base
@@ -322,11 +358,14 @@ class SyncService(WorkspaceOperations):
             if stale and not retry:
                 raise ConflictError(op["entityId"], base, cursor, author)
             if actor.via == "mcp":
-                self._check_layers(run, actor, op, previous, workspace)
+                mcp_ws_owner = resolve_workspace_owner(run, workspace, actor.user_id) if workspace else None
+                self._check_layers(run, actor, op, previous, workspace, workspace_owner=mcp_ws_owner)
             protect = bool(policy and policy.get("protect_owner_layer"))
             governed = bool(policy and policy.get("link_access") is not None)
             nickname = None
             if op["collection"] == "documents":
+                for doc_key in [k for k in documents if k[1] == op["entityId"]]:
+                    del documents[doc_key]
                 if op["action"] == "put" and op["opId"] not in inserted_layers:
                     value = op["value"]
                     parent = (previous or {}).get("parentWorkspaceId")

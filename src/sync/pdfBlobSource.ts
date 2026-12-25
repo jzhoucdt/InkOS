@@ -1,7 +1,7 @@
 import { inkDb } from '../db/inkDb';
 import { InkPdfRangeTransport } from '../pdf/inkPdfRangeTransport';
 import { useCollabStore } from '../store/collabStore';
-import { cachedPdfReader } from './pdfChunkCache';
+import { cachedPdfLength, cachedPdfReader } from './pdfChunkCache';
 import { sha256Bytes } from '../utils/folderDropImport';
 import { getRoomBlobCache } from './roomBlobCache';
 import { createSyncClient, SyncHttpError, type BlobDownloadProgress, type ShareAuthHeaders, type SyncConfig } from './syncClient';
@@ -9,6 +9,7 @@ import { RANGE_STREAM_THRESHOLD } from './transferConstants';
 import { assertWorkspaceSyncAccount, downloadDocumentBlob } from './workspaceSync';
 import { recordOnDemandCacheAccess, touchWorkspaceOnDemandCache, evictOnDemandCacheLru } from './onDemandCache';
 import { useInkStore } from '../store/useInkStore';
+import { useTransferStore } from '../store/transferStore';
 
 export { InkPdfRangeTransport } from '../pdf/inkPdfRangeTransport';
 
@@ -27,6 +28,20 @@ export type PdfBlobSource =
   | { mode: 'range'; rangeTransport: InkPdfRangeTransport; totalLength: number; channel: 'range';
     fallbackDownload: (signal?: AbortSignal) => Promise<Uint8Array> };
 
+function isNetworkFailure(error: unknown): boolean {
+  if (error instanceof TypeError) return true;
+  return error instanceof Error && /failed to fetch|network|offline|load failed/i.test(error.message);
+}
+
+function clearZombieDownload(sha256: string): void {
+  const transfers = useTransferStore.getState();
+  for (const item of Object.values(transfers.items)) {
+    if (item.sha256 === sha256 && item.direction === 'download' && item.status === 'error') {
+      transfers.removeTransfer(item.id);
+    }
+  }
+}
+
 export async function openPdfSourceWithWaterfall(sync: SyncConfig, options: OpenPdfSourceOptions): Promise<PdfBlobSource> {
   const { docId, workspaceId, name, sha256, onProgress, signal } = options;
   const config = options.shareHeaders ? { ...sync, shareHeaders: options.shareHeaders } : sync;
@@ -43,6 +58,7 @@ export async function openPdfSourceWithWaterfall(sync: SyncConfig, options: Open
   if (cloudOnly) await touchWorkspaceOnDemandCache(workspaceId ?? docId);
   if (cached) {
     roomCache?.markSource('local', name);
+    clearZombieDownload(sha256);
     return { mode: 'bytes', bytes: new Uint8Array(await cached.arrayBuffer()), channel: 'local' };
   }
 
@@ -50,11 +66,18 @@ export async function openPdfSourceWithWaterfall(sync: SyncConfig, options: Open
   signal?.throwIfAborted();
   const requestSignal = roomCache && signal ? AbortSignal.any([signal, roomCache.signal]) : roomCache?.signal ?? signal;
   const client = createSyncClient(config);
-  const head = await client.headBlob(sha256, requestSignal).catch((error: unknown) => {
+  let head: Awaited<ReturnType<typeof client.headBlob>> | undefined;
+  let headNetworkFailure = false;
+  try {
+    head = await client.headBlob(sha256, requestSignal);
+  } catch (error: unknown) {
     requestSignal?.throwIfAborted();
     if (error instanceof SyncHttpError && (error.status === 401 || (shared && [403, 429].includes(error.status)))) throw error;
-    return undefined;
-  });
+    if (isNetworkFailure(error)) headNetworkFailure = true;
+  }
+  const cachedLengthDb = shared ? roomCache?.db : inkDb;
+  const cachedLength = headNetworkFailure && cachedLengthDb ? await cachedPdfLength(cachedLengthDb, sha256) : undefined;
+  const totalLength = head?.contentLength ?? cachedLength;
   const fallbackDownload = async (fallbackSignal?: AbortSignal) => {
     const downloadSignal = requestSignal && fallbackSignal
       ? AbortSignal.any([requestSignal, fallbackSignal]) : requestSignal ?? fallbackSignal;
@@ -63,7 +86,9 @@ export async function openPdfSourceWithWaterfall(sync: SyncConfig, options: Open
     if (saved) return new Uint8Array(await saved.arrayBuffer());
     const blob = shared || roomCache
       ? await client.downloadBlob(sha256, onProgress, { signal: downloadSignal })
-      : await downloadDocumentBlob(config, sha256, onProgress, { documentId: docId, name, signal: downloadSignal });
+      : await downloadDocumentBlob(config, sha256, onProgress, {
+        documentId: docId, name, signal: downloadSignal, pdf: true, totalBytes: totalLength,
+      });
     const bytes = new Uint8Array(await blob.arrayBuffer());
     if (cloudOnly) {
       const id = workspaceId ?? docId;
@@ -81,8 +106,10 @@ export async function openPdfSourceWithWaterfall(sync: SyncConfig, options: Open
     return bytes;
   };
 
-  const totalLength = head?.contentLength;
-  if (!cloudOnly && head?.exists && head.acceptRanges && totalLength != null && totalLength > (shared || roomCache ? 0 : RANGE_STREAM_THRESHOLD)) {
+  const canUseCachedRange = headNetworkFailure && cachedLength != null;
+  if ((!cloudOnly || canUseCachedRange) && totalLength != null &&
+      (totalLength > (shared || roomCache ? 0 : RANGE_STREAM_THRESHOLD) || canUseCachedRange) &&
+      ((head?.exists && head.acceptRanges) || canUseCachedRange)) {
     const fetchBytes = client.createBlobRangeReader(sha256, 'pdf_range', totalLength);
     const db = shared ? roomCache?.db : inkDb;
     const read = db ? cachedPdfReader(db, sha256, totalLength, fetchBytes) : fetchBytes;
@@ -91,8 +118,11 @@ export async function openPdfSourceWithWaterfall(sync: SyncConfig, options: Open
       return read(begin, end, chunkSignal, priority);
     });
     roomCache?.markSource('range', name);
+    clearZombieDownload(sha256);
     return { mode: 'range', rangeTransport, totalLength, channel: 'range', fallbackDownload };
   }
 
-  return { mode: 'bytes', bytes: await fallbackDownload(), channel: 'direct' };
+  const bytes = await fallbackDownload();
+  clearZombieDownload(sha256);
+  return { mode: 'bytes', bytes, channel: 'direct' };
 }

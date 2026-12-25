@@ -393,6 +393,7 @@ export interface InkDocument {
   workspace?: StudyWorkspaceConfig;
   toolWheel?: WorkspaceToolWheel;
   title: string;
+  description?: string;
   kind: WorkspaceMode;
   folderId: string | null;
   tags: string[];
@@ -701,11 +702,13 @@ export interface WorkspaceSettings {
   handedness: 'left' | 'right';
   wheelZoomSensitivity?: WheelZoomSensitivity;
   copyWithPaperBackground?: boolean;
+  singleKeyShortcutsEnabled?: boolean;
   thumbnailConcurrency: number;
   syncEnabled: boolean;
   minimizeToTray?: boolean;
   serverUrl: string;
   authToken: string;
+  refreshToken?: string;
   accountId?: string;
   accountProfile?: { name?: string; username?: string; avatarUrl?: string };
   snapshotInterval: number;

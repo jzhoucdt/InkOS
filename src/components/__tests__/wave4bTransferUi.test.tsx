@@ -97,7 +97,7 @@ describe('Wave 4B transfer UI', () => {
     expect(popover.textContent).toContain('3 项进行中');
     expect([...popover.querySelectorAll('[data-transfer-channel]')].map((row) => row.getAttribute('data-transfer-channel')))
       .toEqual(['range', 'direct', 'edge']);
-    for (const label of ['云端加速', '云端直连', '正在从云端下载 PDF…', '2 MB/s', '1 MB/s', '512 KB/s']) {
+    for (const label of ['云端加速', '云端下载', '正在从云端下载 PDF…', '2 MB/s', '1 MB/s', '512 KB/s']) {
       expect(popover.textContent).toContain(label);
     }
     const bars = [...popover.querySelectorAll('[role="progressbar"]')];
@@ -108,6 +108,39 @@ describe('Wave 4B transfer UI', () => {
     await act(() => pill().click());
     await act(() => pill().dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
     expect(queue()).toBeNull();
+  });
+
+  it('labels direct uploads and downloads directionally and translates fetch failures', async () => {
+    setTransfers(
+      transfer('upload', { channel: 'direct', direction: 'upload' }),
+      transfer('download', { channel: 'direct', direction: 'download', status: 'error', error: 'TypeError: Failed to fetch' }),
+    );
+    await render(<TransferStatusPill />);
+    await act(() => pill().click());
+    const rows = [...queue()!.querySelectorAll<HTMLElement>('[data-transfer-row-status]')];
+    expect(rows.map((row) => row.querySelector('.transfer-queue-channel')?.textContent)).toContain('云端上传');
+    expect(rows.map((row) => row.querySelector('.transfer-queue-channel')?.textContent)).toContain('云端下载');
+    expect(queue()!.textContent).toContain('网络连接中断，请检查网络后重试');
+    expect(queue()!.textContent).not.toContain('Failed to fetch');
+  });
+
+  it('sanitizes 503 HTML maintenance pages and captive-portal errors in the transfer queue', async () => {
+    setTransfers(
+      transfer('maintenance', {
+        status: 'error',
+        error: '503 Service Unavailable <!doctype html><html><body>nginx maintenance</body></html>',
+      }),
+      transfer('portal', {
+        status: 'error',
+        error: 'captive_portal: redirect mode is set to error',
+      }),
+    );
+    await render(<TransferStatusPill />);
+    await act(() => pill().click());
+    const text = queue()!.textContent ?? '';
+    expect(text).toContain('服务器短暂维护中，笔记已安全留在本地，稍后将自动重试');
+    expect(text).toContain('当前网络需要网页认证（如校园网或酒店 Wi-Fi），笔记已安全留在本地');
+    expect(text).not.toMatch(/<!doctype|<html|<body|nginx|captive_portal/i);
   });
 
   it('prioritizes uploads and distinguishes background cache from direct downloads', async () => {

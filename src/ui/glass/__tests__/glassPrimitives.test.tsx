@@ -9,6 +9,7 @@ import {
   REFRACT_BUCKETS,
   computeGlisseDisplacementField,
   createGlisseRefractionMap,
+  detectDefaultTier,
   enterWritingLock,
   exitWritingLock,
   getOpticalTier,
@@ -22,6 +23,7 @@ import {
   updateProximity,
 } from '../glassEngine';
 import opticsSource from '../glassOptics.css?raw';
+import tokenStyles from '../../../styles/tokens.css?raw';
 import transferPillSource from '../../../components/transferStatusPill.css?raw';
 import { LiquidNavRail } from '../LiquidNavRail';
 import { LiquidPillButton } from '../LiquidPillButton';
@@ -43,6 +45,21 @@ afterEach(() => {
 });
 
 describe('Liquid Glass optical primitives', () => {
+  it('uses specular as the universal default optical tier', () => {
+    expect(detectDefaultTier()).toBe('specular');
+  });
+
+  it('locks dark glass tones to frozen Obsidian tokens after theme declarations', () => {
+    const darkThemeIndex = tokenStyles.indexOf(':root.dark, [data-theme="dark"]');
+    const toneIndex = tokenStyles.lastIndexOf('[data-glass-tone="dark"]');
+    expect(darkThemeIndex).toBeGreaterThanOrEqual(0);
+    expect(toneIndex).toBeGreaterThan(darkThemeIndex);
+    expect(tokenStyles).toContain('--fv-fixed-dark-ink-primary: #ECEDEF');
+    expect(tokenStyles).toMatch(/--fv-ink-primary:\s*var\(--fv-fixed-dark-ink-primary\)/);
+    expect(tokenStyles).not.toMatch(/--fv-ink-primary:\s*var\(--fv-ink-primary\)/);
+    expect(opticsSource).toContain('blur(6px) var(--lg-refract-image)');
+  });
+
   it('unlocks glass at 200 ms but holds background work for 500 ms from lift', () => {
     vi.useFakeTimers();
     enterWritingLock();
@@ -288,6 +305,11 @@ describe('Liquid Glass optical primitives', () => {
     expect(opticsSource).not.toMatch(/data-ink-lock="writing"[^}]*\.lg-refract-backdrop/s);
     expect(opticsSource).not.toMatch(/data-glass-motion="active"[^}]*\.lg-refract-backdrop/s);
     expect(opticsSource).not.toMatch(/data-glass-motion="active"[^}]*rgba\(252,\s*252,\s*254/s);
+  });
+
+  it('fades capsules without changing hit testing for them or their descendants', () => {
+    expect(opticsSource).toMatch(/\.is-proximity-faded\s*\{\s*opacity:\s*0\.14\s*!important;\s*\}/);
+    expect(opticsSource).not.toMatch(/\.is-proximity-faded\b[^}]*pointer-events\s*:/i);
   });
 
   it('keeps syncing transfer pill glass backdrop-filter and refraction intact', () => {

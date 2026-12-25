@@ -140,6 +140,10 @@ interface RoomState {
   followers: string[];
   spotlight: SpotlightEvent | null;
   followedViewport: RemoteViewportEvent | null;
+  presentationMode: boolean;
+  presenterClientId: string | null;
+  presentationDetached: boolean;
+  followStatesByClient: Record<string, string>;
   mathServiceNotice: { message: string; retryAt: number } | null;
   operationNotice: string | null;
   hydration: { phase: 'idle' | 'loading' | 'hydrating' | 'synced'; percent: number; loadedBytes: number;
@@ -158,6 +162,10 @@ interface CollabStore extends RoomState {
   clearCommittedStrokes(targetId: string): void;
   setHydration(progress: RoomState['hydration']): void;
   setHydrationPriorityTarget(targetId: string | null): void;
+  startPresentation(): void;
+  stopPresentation(): void;
+  detachPresentation(): void;
+  rejoinPresentation(): void;
 }
 
 function emptyRoom(): RoomState {
@@ -168,6 +176,7 @@ function emptyRoom(): RoomState {
     remoteCursorsByTarget: {}, remoteLiveStrokesByTarget: {}, remoteLasersByTarget: {},
     committedStrokeIdsByTarget: {}, targetDocumentIds: {}, followingClientId: null, followedViewport: null,
     followPaused: false, followers: [], spotlight: null,
+    presentationMode: false, presenterClientId: null, presentationDetached: false, followStatesByClient: {},
     mathServiceNotice: null, operationNotice: null, lastBlobSource: null,
     hydration: { phase: 'idle', percent: 0, loadedBytes: 0, totalBytes: 0, loadedTargets: 0, totalTargets: 0 },
     hydrationPriorityTargetId: null,
@@ -185,6 +194,8 @@ export const useCollabStore = create<CollabStore>()((set, get) => ({
   setFollowingClientId: (clientId) => {
     const { followingClientId, selfClientId, followPaused, followers, spotlight } = get();
     if ((clientId && clientId === selfClientId) || (followingClientId === clientId && !followPaused)) return;
+    desiredFollowingClientId = clientId;
+    staleFollowClearBudget = 1;
     currentClient?.sendFollowState(clientId);
     set({ followingClientId: clientId, followPaused: false,
       followedViewport: clientId ? lastViewports.get(clientId) ?? null : null,
@@ -193,13 +204,37 @@ export const useCollabStore = create<CollabStore>()((set, get) => ({
     if (clientId) currentClient?.requestViewport(clientId);
   },
   pauseFollow: () => {
-    if (!get().followingClientId || get().followPaused) return;
+    const followingClientId = get().followingClientId;
+    if (!followingClientId || get().followPaused) return;
+    desiredFollowingClientId = followingClientId;
+    staleFollowClearBudget = 1;
     currentClient?.sendFollowState(null);
     set({ followPaused: true, followedViewport: null });
   },
   resumeFollow: () => {
     const { followingClientId, setFollowingClientId } = get();
     if (followingClientId) setFollowingClientId(followingClientId);
+  },
+  startPresentation: () => {
+    captureLiveViewport();
+    currentClient?.sendPresentationState(true);
+    const self = get().selfClientId;
+    set({ presentationMode: true, presenterClientId: self, presentationDetached: false });
+  },
+  stopPresentation: () => {
+    currentClient?.sendPresentationState(false);
+    set({ presentationMode: false, presenterClientId: null, presentationDetached: false });
+  },
+  detachPresentation: () => {
+    if (!get().presentationMode) return;
+    currentClient?.sendFollowState(null);
+    set({ presentationDetached: true, followPaused: true, followedViewport: null });
+  },
+  rejoinPresentation: () => {
+    const presenter = get().presenterClientId;
+    if (!get().presentationMode || !presenter) return;
+    set({ presentationDetached: false });
+    get().setFollowingClientId(presenter);
   },
   setLastBlobSource: (source) => set({ lastBlobSource: source ? { ...source, updatedAt: Date.now() } : null }),
   setCommittedStrokes: (targetId, documentId, strokeIds) => set((state) => ({
@@ -221,6 +256,25 @@ export const useCollabStore = create<CollabStore>()((set, get) => ({
 let currentClient: CollabRoomClient | undefined;
 let detachCurrent: (() => void) | undefined;
 const lastViewports = new Map<string, RemoteViewportEvent>();
+let desiredFollowingClientId: string | null = null;
+let staleFollowClearBudget = 0;
+type LiveViewportCapture = Omit<RemoteViewportEvent, 'type' | 'clientId' | 'ts'>;
+const liveViewportCapturers = new Set<() => LiveViewportCapture | null | undefined>();
+
+export function registerLiveViewportCapturer(capturer: () => LiveViewportCapture | null | undefined): () => void {
+  liveViewportCapturers.add(capturer);
+  return () => liveViewportCapturers.delete(capturer);
+}
+
+function captureLiveViewport(): void {
+  if (!currentClient) return;
+  for (const capturer of liveViewportCapturers) {
+    const viewport = capturer();
+    if (viewport) currentClient.sendViewport(viewport);
+  }
+}
+
+export function captureCurrentViewport(): void { captureLiveViewport(); }
 
 export function getCollabRoomClient(): CollabRoomClient | undefined { return currentClient; }
 
@@ -240,6 +294,8 @@ export function getGuestShareAuthHeaders(): ShareAuthHeaders | null {
 export function bindCollabRoom(client: CollabRoomClient, serverUrl: string, room: RoomIdentity): () => void {
   detachCurrent?.();
   currentClient = client;
+  desiredFollowingClientId = null;
+  staleFollowClearBudget = 0;
   const { share } = room;
   const state = useCollabStore;
   state.setState({ ...emptyRoom(), mode: room.mode, serverUrl, shareId: share.id, workspaceId: share.workspaceId,
@@ -249,7 +305,6 @@ export function bindCollabRoom(client: CollabRoomClient, serverUrl: string, room
   });
 
   const cursors = new PreviewBuckets<RemoteCursorState>();
-  let pendingFollowClears = 0;
   const strokes = new PreviewBuckets<StrokeDraft>();
   const lasers = new PreviewBuckets<RemoteLaserTrail>();
   let cancelFrame: (() => void) | undefined;
@@ -282,10 +337,14 @@ export function bindCollabRoom(client: CollabRoomClient, serverUrl: string, room
     const current = state.getState();
     const following = current.followingClientId && connected.has(current.followingClientId);
     if (!following && current.followingClientId && !current.followPaused) client.sendFollowState(null);
-    state.setState({ participants,
+    const followStatesByClient = { ...current.followStatesByClient };
+    for (const clientId of Object.keys(followStatesByClient)) if (!connected.has(clientId)) delete followStatesByClient[clientId];
+    state.setState({ participants, followStatesByClient,
       followers: current.followers.filter((id) => connected.has(id)),
       spotlight: current.spotlight && keep(current.spotlight) ? current.spotlight : null,
-      ...(following ? {} : { followingClientId: null, followPaused: false, followedViewport: null }) });
+      ...(following ? {} : { followingClientId: null, followPaused: false, followedViewport: null,
+        ...(current.presentationMode && current.presenterClientId && current.presenterClientId === current.followingClientId
+          ? { presentationMode: false, presenterClientId: null, presentationDetached: false } : {}) }) });
     const activeShare = current.activeShareByWorkspace[share.workspaceId];
     if (room.mode === 'owner' && activeShare?.id === share.id) {
       current.setActiveShare(share.workspaceId, { ...activeShare, participants, activeCount: participants.length,
@@ -324,11 +383,6 @@ export function bindCollabRoom(client: CollabRoomClient, serverUrl: string, room
     if (!current.followPaused && current.followingClientId === event.clientId) state.setState({ followedViewport: event });
   }
   const unsubscribes = [
-    state.subscribe((next, previous) => {
-      if (previous.followingClientId && !previous.followPaused && (!next.followingClientId || next.followPaused)) {
-        pendingFollowClears++;
-      }
-    }),
     // A room op can arrive before the canvas applies it. Hand off only once that target has the ink.
     state.subscribe(({ committedStrokeIdsByTarget }, previous) => {
       if (committedStrokeIdsByTarget === previous.committedStrokeIdsByTarget) return;
@@ -336,18 +390,35 @@ export function bindCollabRoom(client: CollabRoomClient, serverUrl: string, room
     }),
     client.on('welcome', (event) => {
       lastViewports.clear();
-      pendingFollowClears = 0;
+      const followStatesByClient = { ...(event.followStates ?? {}) };
+      desiredFollowingClientId = state.getState().followingClientId;
       state.setState({ selfClientId: event.clientId, selfNickname: event.nickname, selfColor: event.color,
-        followers: Object.keys(event.followStates ?? {}).filter((id) => event.followStates?.[id] === event.clientId),
+        followers: Object.keys(followStatesByClient).filter((id) => followStatesByClient[id] === event.clientId),
+        followStatesByClient,
+        presentationMode: Boolean(event.presentationMode), presenterClientId: event.presenterClientId ?? null,
         permission: event.permission, allowMathOcr: event.allowMathOcr, expiresAt: event.expiresAt });
       for (const viewport of Object.values(event.viewports ?? {})) receiveViewport(viewport);
       setRoomPresence(event.participants);
+      const current = state.getState();
+      if (current.followingClientId && current.followingClientId !== current.selfClientId &&
+        current.participants.some((peer) => peer.clientId === current.followingClientId) && !current.followPaused) {
+        client.sendFollowState(current.followingClientId);
+        client.requestViewport(current.followingClientId);
+      } else if (event.presentationMode && event.presenterClientId && event.presenterClientId !== event.clientId && !current.presentationDetached) {
+        current.setFollowingClientId(event.presenterClientId);
+      } else {
+        captureLiveViewport();
+        client.refreshViewport();
+      }
     }),
     client.on('presence', ({ participants }) => setRoomPresence(participants)),
     client.on('status', ({ status, reason }) => {
-      const wasConnected = state.getState().connectionStatus === 'connected';
       state.setState({ connectionStatus: status, closedReason: reason ?? null });
-      if (status === 'closed' || status === 'disconnected' || (wasConnected && status === 'connecting')) setRoomPresence([]);
+      if (status === 'closed' || status === 'disconnected') setRoomPresence([]);
+      else if (status === 'connecting') {
+        cursors.retain(() => false); strokes.retain(() => false); lasers.retain(() => false); scheduleFrame();
+        state.setState({ participants: [], followers: [], spotlight: null });
+      }
     }),
     client.on('room-config', ({ permission, allowMathOcr, expiresAt }) => {
       const current = state.getState();
@@ -410,7 +481,10 @@ export function bindCollabRoom(client: CollabRoomClient, serverUrl: string, room
     }),
     client.on('viewport', receiveViewport),
     client.on('viewport_request', ({ targetClientId }) => {
-      if (!targetClientId || targetClientId === state.getState().selfClientId) client.refreshViewport();
+      if (!targetClientId || targetClientId === state.getState().selfClientId) {
+        captureLiveViewport();
+        client.refreshViewport();
+      }
     }),
     client.on('spotlight', (event) => {
       const current = state.getState();
@@ -420,11 +494,15 @@ export function bindCollabRoom(client: CollabRoomClient, serverUrl: string, room
     }),
     client.on('follow_state', ({ clientId, followingClientId }) => {
       const current = state.getState();
+      state.setState({ followStatesByClient: { ...current.followStatesByClient, [clientId]: followingClientId ?? '' } });
       if (clientId === current.selfClientId) {
-        // A local pause/exit can be acknowledged after the user has already resumed.
-        if (followingClientId) return;
-        if (pendingFollowClears) pendingFollowClears--;
-        else if (!current.followPaused) current.setFollowingClientId(null);
+        // Ignore stale server echoes that contradict the newest local action.
+        if (followingClientId && followingClientId !== desiredFollowingClientId) return;
+        if (!followingClientId && desiredFollowingClientId && !current.followPaused && staleFollowClearBudget > 0) {
+          staleFollowClearBudget -= 1;
+          return;
+        }
+        if (!followingClientId && !current.followPaused) current.setFollowingClientId(null);
         return;
       }
       const followers = current.followers.filter((id) => id !== clientId);
@@ -433,6 +511,24 @@ export function bindCollabRoom(client: CollabRoomClient, serverUrl: string, room
         if (current.followingClientId === clientId && !current.followPaused) current.setFollowingClientId(null);
       }
       state.setState({ followers });
+    }),
+    client.on('presentation_state', (event) => {
+      const current = state.getState();
+      if (event.active) {
+        const presenterClientId = event.presenterClientId;
+        if (!presenterClientId || presenterClientId === current.selfClientId) {
+          state.setState({ presentationMode: true, presenterClientId: presenterClientId ?? current.selfClientId, presentationDetached: false });
+          return;
+        }
+        state.setState({ presentationMode: true, presenterClientId, presentationDetached: false, followPaused: false });
+        current.setFollowingClientId(presenterClientId);
+        if (event.viewport) receiveViewport(event.viewport);
+        else client.requestViewport(presenterClientId);
+      } else {
+        const wasPresenter = current.presenterClientId;
+        state.setState({ presentationMode: false, presenterClientId: null, presentationDetached: false });
+        if (wasPresenter && current.followingClientId === wasPresenter) state.getState().setFollowingClientId(null);
+      }
     }),
   ];
   const detach = () => {

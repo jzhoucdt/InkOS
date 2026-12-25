@@ -448,7 +448,7 @@ html.dark .spatial-badge[data-spatial-link-badge]:hover {
   position: absolute;
   inset: 0;
   z-index: 30;
-  cursor: crosshair;
+  cursor: var(--fv-cursor-crosshair);
   touch-action: none;
 }
 
@@ -466,7 +466,7 @@ html.dark .spatial-badge[data-spatial-link-badge]:hover {
 }
 
 .pdf-clip-overlay.pdf-link-overlay {
-  cursor: crosshair;
+  cursor: var(--fv-cursor-crosshair);
   outline: 1.5px dashed color-mix(in srgb, var(--accent) 38%, transparent);
   outline-offset: -1.5px;
 }
