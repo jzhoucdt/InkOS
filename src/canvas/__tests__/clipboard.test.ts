@@ -3,7 +3,7 @@ import { createCanvas, Image, loadImage, Path2D, type Canvas } from '@napi-rs/ca
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDefaultLayers } from '../../store/layers';
 import type { InkSelection, PaperConfig } from '../../types/ink';
-import { copySelection, readClipboard, selectionPng, validateSelection } from '../clipboard';
+import { copySelection, readClipboard, renderSelectionCopyPng, selectionPng, validateSelection } from '../clipboard';
 import { emptySelection } from '../geometry';
 
 const selection: InkSelection = {
@@ -41,6 +41,15 @@ async function rasterize(png: Blob) {
 }
 
 describe('PNG and native clipboard selection', () => {
+  it('uses the copy-selection PNG defaults for the reusable drag renderer', async () => {
+    const options = { layers: createDefaultLayers(), paper: kokuyo, darkPaper: false, docRefCover: () => undefined };
+    const [copyPng, directPng] = await Promise.all([
+      renderSelectionCopyPng(selection, options),
+      selectionPng(selection, { ...options, includePaperBackground: true, padding: 18 }),
+    ]);
+    expect(Array.from(new Uint8Array(await readBlob(copyPng)))).toEqual(Array.from(new Uint8Array(await readBlob(directPng))));
+  });
+
   let write: ReturnType<typeof vi.fn<(items: TestClipboardItem[]) => Promise<void>>>;
 
   beforeEach(() => {

@@ -42,7 +42,8 @@ import { useInkWritingLock } from '../ui/glass/useInkWritingLock';
 import { acquireActiveLasso, getActiveLassoOwner, isOtherLassoActive, releaseActiveLasso } from './activeLassoLock';
 import { CanvasStrokeIndex } from './canvasStrokeIndex';
 import { createNibLocateState, resetNibLocate, shouldLocateNib } from './nibLocate';
-import { createCanvasImage, copySelection, readClipboard } from './clipboard';
+import { createCanvasImage, copySelection, readClipboard, renderSelectionCopyPng } from './clipboard';
+import { startSelectionNativeDrag } from './selectionNativeDrag';
 import { isEditing, useCanvasTargetInteraction, type CanvasCommands } from './canvasInteraction';
 import { CollabOverlay } from './CollabOverlay';
 import { canvasViewport, fitCanvasViewport, isPresentationLocked, pauseFollowingViewport, publishRoomViewport, useFollowCamera } from './collabViewport';
@@ -113,7 +114,8 @@ type Gesture =
   | { kind: 'erase'; last: Point; brush: BrushPreset }
   | { kind: 'pan'; startClient: Point; lastClient: Point; startOrigin: Point }
   | { kind: 'select'; points: Point[]; zoom: number; rect: boolean; buttonLasso: boolean }
-  | { kind: 'transform'; handle: Handle; start: Point; box: BBox; moved: boolean; preview: SelectionTransform }
+  | { kind: 'transform'; handle: Handle; start: Point; box: BBox; moved: boolean; preview: SelectionTransform;
+      startClient?: Point; lifted?: boolean; dragRequested?: boolean; nativeStarted?: boolean }
   | { kind: 'selection-outside'; startClient: Point; startWorld: Point; moved: boolean; preview: SelectionTransform };
 
 interface SelectionTransform { matrix: Matrix; angle: number | null; scale: number | null }
@@ -382,6 +384,15 @@ function InkCanvasTarget({ targetId, paper: configuredPaper, artboard, initialOr
     writingLock.exitWritingLock();
   }, [writingLock]);
   const gesture = useRef<Gesture | null>(null);
+  const liftTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const liftSequence = useRef(0);
+  const liftCapture = useRef<Element | null>(null);
+  const liftPng = useRef<Promise<Blob> | null>(null);
+  const [selectionLifted, setSelectionLifted] = useState(false);
+  useEffect(() => () => {
+    if (liftTimer.current) clearTimeout(liftTimer.current);
+    liftSequence.current += 1;
+  }, []);
   const pointerId = useRef<number | null>(null);
   const lassoOwner = useRef(Symbol(targetId)).current;
   const selectionTracking = useRef<AbortController | null>(null);
@@ -1593,10 +1604,14 @@ function InkCanvasTarget({ targetId, paper: configuredPaper, artboard, initialOr
 
   const cutting = useRef(false);
 
-  function writeSelection(requireSystem: boolean) {
+  function selectionCopyOptions() {
     const { documents } = useInkStore.getState();
-    return copySelection(selection, { layers, paper, darkPaper, includePaperBackground,
-      docRefCover: (id) => documents.find((doc) => doc.id === id && doc.trashedAt === null)?.coverDataUrl }, requireSystem);
+    return { layers, paper, darkPaper, includePaperBackground,
+      docRefCover: (id: string) => documents.find((doc) => doc.id === id && doc.trashedAt === null)?.coverDataUrl };
+  }
+
+  function writeSelection(requireSystem: boolean) {
+    return copySelection(selection, selectionCopyOptions(), requireSystem);
   }
 
   function copy(): boolean {
@@ -1994,6 +2009,14 @@ function InkCanvasTarget({ targetId, paper: configuredPaper, artboard, initialOr
     flushCameraFrame();
     flushTransformFrame();
     const current = gesture.current;
+    if (liftTimer.current) clearTimeout(liftTimer.current);
+    liftTimer.current = null;
+    if (current?.kind !== 'transform' || !current.dragRequested || !current.nativeStarted) {
+      liftSequence.current += 1;
+      liftPng.current = null;
+      liftCapture.current = null;
+      setSelectionLifted(false);
+    }
     predicted.current = [];
     const previousIds = current?.kind === 'select' && current.buttonLasso ? buttonLassoPreviousIds.current : undefined;
     gesture.current = null;
@@ -2495,6 +2518,53 @@ function InkCanvasTarget({ targetId, paper: configuredPaper, artboard, initialOr
       extendErase(current, samples, offset);
       return;
     } else if (current?.kind === 'transform') {
+      if (current.handle === 'move' && current.startClient) {
+        const clientDistance = Math.hypot(event.clientX - current.startClient.x, event.clientY - current.startClient.y);
+        if (current.lifted) {
+          if (clientDistance > 6 && !current.dragRequested) {
+            current.dragRequested = true;
+            const sequence = liftSequence.current;
+            void liftPng.current?.then(async (blob) => {
+              if (sequence !== liftSequence.current || gesture.current !== current || pointerId.current !== e.pointerId || !current.dragRequested) return;
+              const captured = liftCapture.current;
+              const captureTarget = captured as (Element & { hasPointerCapture?: (id: number) => boolean; releasePointerCapture?: (id: number) => void }) | null;
+              if (captureTarget?.hasPointerCapture?.(e.pointerId)) captureTarget.releasePointerCapture?.(e.pointerId);
+              liftCapture.current = null;
+              current.nativeStarted = true;
+              const result = await startSelectionNativeDrag(blob);
+              if (result === 'copied') notify('已复制选区图片，可直接粘贴');
+              if (sequence === liftSequence.current) {
+                if (gesture.current === current) {
+                  gesture.current = null;
+                  if (pointerId.current === e.pointerId) pointerId.current = null;
+                  setTransform(null);
+                }
+                setSelectionLifted(false);
+                liftPng.current = null;
+              }
+            }).catch(() => {
+              if (sequence === liftSequence.current) {
+                notify('无法分享选区图片');
+                if (gesture.current === current) {
+                  gesture.current = null;
+                  if (pointerId.current === e.pointerId) pointerId.current = null;
+                  setTransform(null);
+                }
+                setSelectionLifted(false);
+                liftPng.current = null;
+              }
+            });
+          }
+          return;
+        }
+        if (!current.moved && clientDistance <= 6) return;
+        if (clientDistance > 6 && liftTimer.current) {
+          clearTimeout(liftTimer.current);
+          liftTimer.current = null;
+          liftSequence.current += 1;
+          liftPng.current = null;
+        }
+      }
       current.preview = current.handle === 'move' ? moveSelection(current.start, at) : getTransform(current, at, e.shiftKey);
       current.moved = true;
       scheduleTransform(current.preview);
@@ -2581,9 +2651,31 @@ function InkCanvasTarget({ targetId, paper: configuredPaper, artboard, initialOr
     pointerId.current = e.pointerId;
     // Keep clicks on the selection interior so it can receive a double-click.
     e.currentTarget.setPointerCapture(e.pointerId);
-    gesture.current = { kind: 'transform', handle, start: world(local(e), liveCamera.current), box: currentBox, preview: initialTransform, moved: false };
+    liftSequence.current += 1;
+    if (liftTimer.current) clearTimeout(liftTimer.current);
+    liftTimer.current = null;
+    liftPng.current = null;
+    liftCapture.current = null;
+    setSelectionLifted(false);
+    const current: Gesture = { kind: 'transform', handle, start: world(local(e), liveCamera.current), box: currentBox,
+      preview: initialTransform, moved: false, ...(handle === 'move' && { startClient: { x: e.clientX, y: e.clientY } }) };
+    gesture.current = current;
     cancelTransformFrame();
     setTransform(initialTransform);
+    if (handle === 'move' && current.kind === 'transform') {
+      const sequence = liftSequence.current;
+      const captured = e.currentTarget;
+      liftCapture.current = captured;
+      liftTimer.current = setTimeout(() => {
+        const active = gesture.current;
+        if (sequence !== liftSequence.current || active !== current || active.kind !== 'transform' || active.moved || pointerId.current !== e.pointerId) return;
+        active.lifted = true;
+        setSelectionLifted(true);
+        const png = renderSelectionCopyPng(selection, selectionCopyOptions());
+        void png.catch(() => undefined);
+        liftPng.current = png;
+      }, 380);
+    }
   }
 
   function flipSelection(axis: 'horizontal' | 'vertical'): void {
@@ -2994,6 +3086,7 @@ function InkCanvasTarget({ targetId, paper: configuredPaper, artboard, initialOr
       }}
       onCrop={() => setCrop({ image: selection.images[0], region: fullCrop })} onDuplicate={duplicate} onCopy={copy}
       onCut={selectedAnchors.length ? undefined : cut} onDelete={remove}
+      lifted={selectionLifted}
       onEditNote={(id) => { setSelectionIds([], { recordHistory: false }); setNoteId(id); }}
       onDocRefUpdate={(id, patch) => useInkStore.getState().updateDocRefCard(targetId, id, patch)}
       onKeepForeground={() => {

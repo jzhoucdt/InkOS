@@ -222,6 +222,15 @@ export async function selectionPng(selection: InkSelection, options: SelectionRe
   }
 }
 
+/** Renders the exact PNG payload used by Copy selection. */
+export function renderSelectionCopyPng(selection: InkSelection, options: CopyOptions = {}): Promise<Blob> {
+  return selectionPng(selection, {
+    ...options,
+    includePaperBackground: options.includePaperBackground ?? true,
+    padding: options.padding ?? 18,
+  });
+}
+
 function selectionBounds(selection: InkSelection, layers?: readonly LayerMeta[]) {
   const visible = layers ? visibleLayerContent(selection, layers) : selection;
   return getSelectionBounds({ ...visible, notes: visible.notes.map((note) => note.collapsed ? { ...note, height: 32 } : note) });
@@ -486,11 +495,7 @@ export async function copySelection(selection: InkSelection, options: CopyOption
   }
   pendingCopy = selection;
   try {
-    const png = await selectionPng(selection, {
-      ...options,
-      includePaperBackground: options.includePaperBackground ?? true,
-      padding: options.padding ?? 18,
-    });
+    const png = await renderSelectionCopyPng(selection, options);
     const [bytes, pixels] = await Promise.all([blobHash(png), decodedFingerprint(png)]);
     if (pendingCopy !== selection) return false;
     await navigator.clipboard.write([new ClipboardItem({
