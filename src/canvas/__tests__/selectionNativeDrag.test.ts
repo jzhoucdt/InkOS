@@ -1,0 +1,51 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const { invoke, isTauri } = vi.hoisted(() => ({ invoke: vi.fn(), isTauri: vi.fn() }));
+vi.mock('@tauri-apps/api/core', () => ({ isTauri, invoke }));
+
+import { startSelectionNativeDrag } from '../selectionNativeDrag';
+
+describe('selection native drag payload', () => {
+  let clipboardDescriptor: PropertyDescriptor | undefined;
+  beforeEach(() => {
+    clipboardDescriptor = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+    invoke.mockReset().mockResolvedValue({ status: 'dropped' });
+    isTauri.mockReturnValue(true);
+  });
+  afterEach(() => {
+    if (clipboardDescriptor) Object.defineProperty(navigator, 'clipboard', clipboardDescriptor);
+    else Reflect.deleteProperty(navigator, 'clipboard');
+    vi.unstubAllGlobals();
+  });
+
+  it('sends valid base64 for large PNG blobs without internal chunk padding', async () => {
+    const bytes = Uint8Array.from({ length: 100_003 }, (_, index) => index % 251);
+    const blob = new Blob([bytes], { type: 'image/png' });
+    Object.defineProperty(blob, 'arrayBuffer', { value: async () => bytes.buffer });
+    await startSelectionNativeDrag(blob);
+
+    const pngBase64 = invoke.mock.calls[0][1].pngBase64 as string;
+    const decoded = Uint8Array.from(atob(pngBase64), (character) => character.charCodeAt(0));
+    expect([...decoded]).toEqual([...bytes]);
+  });
+
+  it.each([
+    { name: 'outside Tauri', tauri: false, status: 'dropped' },
+    { name: 'when native drag is unsupported', tauri: true, status: 'unsupported' },
+  ] as const)('copies the PNG to the clipboard $name', async ({ tauri, status }) => {
+    isTauri.mockReturnValue(tauri);
+    invoke.mockResolvedValue({ status });
+    const write = vi.fn().mockResolvedValue(undefined);
+    class TestClipboardItem {
+      constructor(readonly entries: Record<string, Blob>) {}
+    }
+    vi.stubGlobal('ClipboardItem', TestClipboardItem);
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { write } });
+
+    const png = new Blob(['selection-png'], { type: 'image/png' });
+    await expect(startSelectionNativeDrag(png)).resolves.toBe('copied');
+    expect(write).toHaveBeenCalledOnce();
+    expect(write.mock.calls[0][0][0].entries['image/png']).toBe(png);
+  });
+});

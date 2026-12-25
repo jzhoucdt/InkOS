@@ -15,6 +15,7 @@ use tauri::{
 
 mod deep_link;
 mod local_streamer;
+mod native_drag;
 mod ocr_sidecar;
 mod updater;
 #[cfg(desktop)]
@@ -413,6 +414,7 @@ pub fn run() {
             read_local_file_chunk,
             local_streamer::register_direct_stream,
             local_streamer::unregister_direct_stream,
+            native_drag::start_native_selection_drag,
             #[cfg(desktop)]
             web_pane::web_pane_open,
             #[cfg(desktop)]
