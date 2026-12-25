@@ -967,13 +967,13 @@ async fn send_upstream_response(
             if response.status() == reqwest::StatusCode::OK
                 || response.status() == reqwest::StatusCode::PARTIAL_CONTENT =>
         {
-            return Ok(response);
+            Ok(response)
         }
         Ok(response) => {
             *entry.resolved_url.write().await = None;
             let first_error = format!("upstream returned HTTP {}", response.status());
             let fresh_client = build_fresh_upstream_client()?;
-            return send_upstream_response_using(state, entry, range, &fresh_client)
+            send_upstream_response_using(state, entry, range, &fresh_client)
                 .await
                 .and_then(|response| {
                     if response.status() == reqwest::StatusCode::OK
@@ -983,14 +983,14 @@ async fn send_upstream_response(
                     } else {
                         Err(first_error)
                     }
-                });
+                })
         }
         Err(first_error) => {
             *entry.resolved_url.write().await = None;
             let fresh_client = build_fresh_upstream_client()?;
-            return send_upstream_response_using(state, entry, range, &fresh_client)
+            send_upstream_response_using(state, entry, range, &fresh_client)
                 .await
-                .map_err(|_| first_error);
+                .map_err(|_| first_error)
         }
     }
 }
@@ -2211,11 +2211,14 @@ mod tests {
             let mut renewal = test_request(upstream, Some(MOCK_BYTES as u64));
             renewal.expires_at = Some(now_secs() + 300);
             let renewed = register_stream(&state, renewal).await.unwrap();
-            let inner = state.inner.lock().unwrap();
-            let entry = &inner.streams[&renewed.stream_id];
-            assert_eq!(entry.cache.get(&2), Some(&vec![1, 2, 3]));
-            assert_eq!(entry.cache_order, VecDeque::from([2]));
-            assert!(entry.resolved_url.read().await.is_none());
+            let renewed_resolved_url = {
+                let inner = state.inner.lock().unwrap();
+                let entry = &inner.streams[&renewed.stream_id];
+                assert_eq!(entry.cache.get(&2), Some(&vec![1, 2, 3]));
+                assert_eq!(entry.cache_order, VecDeque::from([2]));
+                Arc::clone(&entry.resolved_url)
+            };
+            assert!(renewed_resolved_url.read().await.is_none());
         });
     }
 
