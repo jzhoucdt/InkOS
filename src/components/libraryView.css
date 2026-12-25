@@ -225,6 +225,8 @@ html[data-optical-tier='satin'] .lib-folder-card {
   border-color: rgba(251, 191, 36, 0.38);
 }
 .lib-card.is-list > .lib-cloud-state-badge { position: static; flex-shrink: 0; }
+.lib-card-description { margin: 4px 0 0; color: var(--ink-text-muted); font-size: 11.5px; line-height: 1.4; overflow-wrap: anywhere; }
+.lib-card.is-list .lib-card-description { display: block; margin-top: 2px; }
 .lib-document-context-menu.lg-modal { position: fixed; right: auto; z-index: 150; width: min(300px, calc(100vw - 16px)); max-height: calc(100vh - 16px); overflow-y: auto; }
 .lib-document-context-menu .lib-card-menu-items { max-height: none; }
 .lib-card-menu.lg-modal { width: min(286px, calc(100vw - 16px)); }

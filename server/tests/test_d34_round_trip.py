@@ -14,7 +14,7 @@ SRC = Path(__file__).resolve().parents[2] / "src"
 LOCAL = {"syncState", "syncError", "lastOpenedAt", "coverDataUrl", "pinnedOffline", "onDemandCachedAt",
          "sourceLocalOnly", "externalOrigin"}
 SYNCED = {
-    "id": "doc", "kind": "board", "title": "Study", "parentWorkspaceId": None,
+    "id": "doc", "kind": "board", "title": "Study", "description": "Workspace summary", "parentWorkspaceId": None,
     "workspace": {"groups": []}, "toolWheel": {"slots": []}, "folderId": None,
     "tags": ["reading"], "starred": False, "pinned": True, "trashedAt": None,
     "sourceSha256": None, "thumbnailPacks": {"pdfSha256": "a" * 64, "batches": []},

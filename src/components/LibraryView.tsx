@@ -13,7 +13,7 @@ import { inkDb } from '../db/inkDb';
 import { cacheCoverDataUrl, coverSyncConnection, fetchCoverThumbnail, readLocalCoverThumbnail } from '../services/coverThumbnailSync';
 import { DOC_REF_MIME } from '../store/docRefCards';
 import { useInkStore } from '../store/useInkStore';
-import { closeTab, createStudyWorkspace, deleteFolder, documentOrder, duplicateWorkspace, openTab,
+import { closeTab, deleteFolder, documentOrder, duplicateWorkspace, openTab,
   removeRecent, reorderTabs, saveFolder, showLibrary, updateDocument } from '../store/library';
 import { formatTransferBytes, selectActiveUploadForWorkspace, useTransferStore } from '../store/transferStore';
 import { isDocumentResource, resolveStudyWorkspace } from '../store/workspaceModel';
@@ -44,6 +44,8 @@ import { AccountBadge, AppSwitcher, openFolvenAccountSettings } from './SuiteCon
 import { TransferStatusPill } from './TransferStatusPill';
 import { WindowControls, WindowDragRegion } from './WindowControls';
 import { getWorkspaceDropFiles, hasWorkspaceFileDrag } from './WorkspaceExplorer';
+import { WorkspaceInitMorphCard } from './WorkspaceInitMorphCard';
+import { triggerWorkspaceExpandTransition, type RectLike } from './workspaceTransitionMotion';
 import './libraryView.css';
 import './libraryWelcome.css';
 
@@ -575,7 +577,14 @@ function DocumentCard({ doc, view, selecting, selected, syncEnabled, cloudOnly, 
     const copy = await duplicateWorkspace(doc, { title: `${doc.title} 副本`, folderId: doc.folderId });
     openTab(copy.id);
   };
-  const activate = () => { if (selecting) toggle(); else if (!trashed) openTab(doc.id); };
+  const activate = (event: MouseEvent<HTMLButtonElement>) => {
+    if (selecting) { toggle(); return; }
+    if (trashed) return;
+    const rect = event.currentTarget.closest('.ink-library-workspace-card')?.getBoundingClientRect();
+    if (rect) triggerWorkspaceExpandTransition({ rect, title: doc.title, coverDataUrl: summary.cover.coverDataUrl,
+      borderRadius: view === 'list' ? 16 : 20, sourceKind: 'card' });
+    openTab(doc.id);
+  };
   const items: MenuItem[] = trashed ? [
     { label: '还原', icon: RotateCcw, run: () => void updateDocument(doc.id, { trashedAt: null }).catch(reportError) },
     { label: '导出', icon: Download, run: exportDocument },
@@ -603,6 +612,7 @@ function DocumentCard({ doc, view, selecting, selected, syncEnabled, cloudOnly, 
     { label: '移到回收站', icon: Trash2, danger: true, run: () => void updateDocument(doc.id, { trashedAt: Date.now() }).catch(reportError) },
   ];
   const subtitle = summary.category === 'pdf' ? 'PDF' : `工作区 · ${summary.paneCount} 栏`;
+  const description = doc.description?.trim();
   const updated = formatRelative(Math.max(doc.updatedAt, doc.lastOpenedAt, doc.createdAt));
   const progress = reader && reader.pageCount > 1 ? Math.round(Math.min(1, reader.readingState.page / reader.pageCount) * 100) : null;
   const meta = summary.category === 'boards' ? (artboard && artboard.preset !== 'infinite' ? artboard.preset.toUpperCase() : '无限画布')
@@ -671,6 +681,7 @@ function DocumentCard({ doc, view, selecting, selected, syncEnabled, cloudOnly, 
           {doc.pinned && <Pin className="h-3 w-3 shrink-0 text-[var(--accent)]" aria-label="已固定" strokeWidth={1.5} />}
           <span className="truncate text-[13px] font-medium text-[var(--ink-text-primary)]">{doc.title}</span>
         </div>
+        {description && <span className="lib-card-description truncate">{description}</span>}
         <div className="mt-0.5 flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5 text-[11.5px] text-[var(--ink-text-muted)]">
           <span className="shrink-0">{subtitle}</span><span>{workspaceBadge || meta}</span><span>{updated}</span>
           {doc.tags.slice(0, 3).map((tag) => <span key={tag} className="lib-card-meta-pill px-1.5 py-px text-[10.5px]">#{tag}</span>)}
@@ -705,6 +716,7 @@ function DocumentCard({ doc, view, selecting, selected, syncEnabled, cloudOnly, 
         <div className="-mt-0.5 -mr-1 flex shrink-0 items-center">
           {attachAction}{favorite}{!selecting && <CardMenu label={`文档操作 ${doc.title}`} items={items} contextPoint={contextPoint} closeContext={closeContext} />}</div>
       </div>
+      {description && <p className="lib-card-description line-clamp-2">{description}</p>}
       <div className="mt-3">
         <div className="flex items-baseline justify-between gap-2 text-[11.5px] text-[var(--ink-text-muted)]">
           <div className="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
@@ -842,7 +854,7 @@ type FolderDropFactory = (folderId: string | null, folderName: string) => {
   onDrop(event: DragEvent<HTMLButtonElement>): void;
 };
 export function LibraryView({ filter, onFilter, onOpen, onExport, onExportAll, onSync, onCancelSync, syncStatus, syncDiagnostic, syncProgress, onSettings, onCloudAuth, onAbout, onCommand,
-  onAttach, onAttachFiles, onAttachFolders, onImportFolders, onResetPdfMode, onJoinCollab, onOpenSharedWorkspace, isInitialCloudHydrating }: {
+  onAttach, onAttachFiles, onAttachInitialFiles, onAttachFolders, onImportFolders, onResetPdfMode, onJoinCollab, onOpenSharedWorkspace, isInitialCloudHydrating }: {
   filter: LibraryFilter; onFilter(filter: LibraryFilter): void; onOpen(): void;
   onResetPdfMode?(): void;
   onJoinCollab?(): void;
@@ -854,6 +866,7 @@ export function LibraryView({ filter, onFilter, onOpen, onExport, onExportAll, o
   /** Attach a resource file to the given top-level workspace document. */
   onAttach?(workspaceId: string): void;
   onAttachFiles?(workspaceId: string, files: File[]): Promise<void>;
+  onAttachInitialFiles?(workspaceId: string, files: File[]): Promise<void>;
   onAttachFolders?: AttachFolders;
   onImportFolders?: ImportFolders;
   onSettings?(): void; onCloudAuth(): void; onAbout?(): void; onCommand?(): void;
@@ -982,6 +995,7 @@ export function LibraryView({ filter, onFilter, onOpen, onExport, onExportAll, o
   const navLensRef = useRef<HTMLSpanElement>(null);
   const springLensRef = useRef<ReturnType<typeof mountSpringLens>>(null);
   const [edit, setEdit] = useState<Edit | null>(null);
+  const [workspaceInit, setWorkspaceInit] = useState<{ originRect: RectLike; activeFolderId?: string } | null>(null);
   const [folderContextMenu, setFolderContextMenu] = useState<FolderContextMenuState | null>(null);
   const [docRefSource, setDocRefSource] = useState<InkDocument | null>(null);
   const [backlinkDocument, setBacklinkDocument] = useState<InkDocument | null>(null);
@@ -1156,7 +1170,9 @@ export function LibraryView({ filter, onFilter, onOpen, onExport, onExportAll, o
     return next;
   });
 
-  const createWorkspace = () => void createStudyWorkspace('未命名工作区', activeFolder?.id).catch(reportError);
+  const createWorkspace = (event: MouseEvent<HTMLButtonElement>) => {
+    setWorkspaceInit({ originRect: event.currentTarget.getBoundingClientRect(), activeFolderId: activeFolder?.id });
+  };
   const welcomeLocale = resolveLibraryWelcomeLocale(document.documentElement.lang || navigator.language);
   const welcome = libraryWelcomeCopy[welcomeLocale];
   const welcomeState = resolveLibraryWelcomeState({ syncEnabled, syncMode, serverUrl, isInitialCloudHydrating,
@@ -1601,6 +1617,8 @@ export function LibraryView({ filter, onFilter, onOpen, onExport, onExportAll, o
     }} />}
     {docRefSource && <DocRefDestinationDialog source={docRefSource} onClose={() => setDocRefSource(null)} />}
     {backlinkDocument && <DocumentBacklinksDialog document={backlinkDocument} onClose={() => setBacklinkDocument(null)} />}
+    {workspaceInit && <WorkspaceInitMorphCard {...workspaceInit} onClose={() => setWorkspaceInit(null)}
+      onAttachFiles={onAttachInitialFiles ?? onAttachFiles} reportError={reportError} />}
   </div>;
 }
 

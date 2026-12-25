@@ -393,6 +393,7 @@ export interface InkDocument {
   workspace?: StudyWorkspaceConfig;
   toolWheel?: WorkspaceToolWheel;
   title: string;
+  description?: string;
   kind: WorkspaceMode;
   folderId: string | null;
   tags: string[];
