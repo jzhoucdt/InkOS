@@ -84,6 +84,6 @@ it('creates a web resource from the explorer and opens its official player in th
   fireEvent.change(url, { target: { value: 'https://youtu.be/dQw4w9WgXcQ' } });
   fireEvent.keyDown(url, { key: 'Enter' });
   await waitFor(() => expect(container.querySelector('iframe')?.src).toBe('https://www.youtube.com/embed/dQw4w9WgXcQ'));
-  expect(container.querySelector('[data-dock-tab-kind="web"] [aria-selected="true"]')).toBeTruthy();
+  expect(container.querySelector('[data-dock-tab-kind="web"] [aria-current="page"]')).toBeTruthy();
   expect(await inkDb.documents.count()).toBe(1);
 });

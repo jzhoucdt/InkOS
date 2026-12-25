@@ -14,9 +14,11 @@
   },
   "scripts": {
     "dev": "vite",
+    "preview": "vite preview",
     "build": "tsc --noEmit && vite build",
     "lint": "tsc --noEmit && biome lint src",
     "test": "vitest run",
+    "test:a11y": "playwright test",
     "tauri": "tauri",
     "tauri:dev": "tauri dev",
     "tauri:build": "tauri build",
@@ -49,8 +51,10 @@
     "zustand": "^5.1.0"
   },
   "devDependencies": {
+    "@axe-core/playwright": "^4.14.1",
     "@biomejs/biome": "^2.6.11",
     "@folven/guard": "https://github.com/jzhoucdt/folven-kit/releases/download/v0.1.0/folven-guard-0.1.0.tgz",
+    "@playwright/test": "^1.66.1",
     "@tailwindcss/vite": "^4.3.5",
     "@tauri-apps/cli": "^2.13.0",
     "@testing-library/react": "^16.3.3",
@@ -64,6 +68,7 @@
     "tailwindcss": "^4.3.5",
     "typescript": "~5.9.3",
     "vite": "^8.4.1",
-    "vitest": "^5.1.2"
+    "vitest": "^5.1.2",
+    "vitest-axe": "^0.1.0"
   }
 }

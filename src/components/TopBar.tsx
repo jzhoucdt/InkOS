@@ -107,10 +107,10 @@ function LayoutPresetPopover({ doc }: { doc: InkDocument }) {
   </Popover>;
 }
 
-function IconButton({ label, active = false, children, className = '', ...rest }: ComponentProps<'button'> & {
-  label: string; active?: boolean; children: ReactNode;
+function IconButton({ label, active = false, pressed, children, className = '', ...rest }: ComponentProps<'button'> & {
+  label: string; active?: boolean; pressed?: boolean; children: ReactNode;
 }) {
-  return <button type="button" aria-label={label} title={label} aria-pressed={active}
+  return <button type="button" aria-label={label} title={label} aria-pressed={pressed}
     className={`ws-icon-button ${iconButtonClass(active)} ${className}`} {...rest}>{children}</button>;
 }
 
@@ -258,7 +258,7 @@ export function TopBar({ zoom, onZoomChange, onFit, onOpen, onSettings, onCloudA
     {focusedContext?.kind === 'companion' && focusedContext.ownerDoc &&
       <PaperSettingsPopover document={focusedContext.ownerDoc} target="scratchpad" showLabel={false} />}
     {marginDocument && <MarginControl document={marginDocument} />}
-    {paginated && <IconButton label="区域摘录" active={clipMode} className="ws-ctx-delta" onClick={() => store.setClipMode(!clipMode)}>
+    {paginated && <IconButton label="区域摘录" active={clipMode} pressed={clipMode} className="ws-ctx-delta" onClick={() => store.setClipMode(!clipMode)}>
       <ScanLine className={icon} strokeWidth={1.5} />
     </IconButton>}
     {!onConvertQuickPdf && (paginated || scratchpad) && <button type="button" aria-label="随页笔记" title="打开或关闭随页笔记" aria-pressed={scratchpad} disabled={!pageCount && !scratchpad}
@@ -345,7 +345,7 @@ export function TopBar({ zoom, onZoomChange, onFit, onOpen, onSettings, onCloudA
       {onAttachResource && <IconButton label="添加资料" title="向当前工作区添加资料" className="ws-desktop-action" onClick={onAttachResource}>
         <Plus className={icon} strokeWidth={1.5} />
       </IconButton>}
-      <IconButton label="时光机" title="时光机 — 历史快照" active={timeMachineOpen} className="ws-desktop-action"
+      <IconButton label="时光机" title="时光机 — 历史快照" active={timeMachineOpen} pressed={timeMachineOpen} className="ws-desktop-action"
         onClick={() => setTimeMachineOpen(!timeMachineOpen)}><History className={icon} strokeWidth={1.5} /></IconButton>
       <IconButton label="搜索 (Ctrl+K / Ctrl+F)" onClick={onCommand}><Search className={icon} strokeWidth={1.5} /></IconButton>
       {!onConvertQuickPdf && <WorkspaceReferencesPopover key={doc.id} doc={doc} />}

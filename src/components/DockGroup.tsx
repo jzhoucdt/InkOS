@@ -189,7 +189,7 @@ export const DockGroup = memo(function DockGroup({
   group, workspaceId, resources, tabDetails, focused, isLowerPane, browseOnly, children, toolbar, status, renderTabActions,
   onAttach, onAttachFiles, onImportFolders, onError, onPopout, renderWindowActions,
 }: DockGroupProps) {
-  const tabList = useRef<HTMLDivElement>(null);
+  const tabList = useRef<HTMLElement>(null);
   const addButton = useRef<HTMLButtonElement>(null);
   const panelId = useId();
   const [menu, setMenu] = useState(false);
@@ -227,7 +227,7 @@ export const DockGroup = memo(function DockGroup({
   }, [insertion, preview]);
 
   useLayoutEffect(() => {
-    const active = tabList.current?.querySelector('[aria-selected="true"]');
+    const active = tabList.current?.querySelector('[aria-current="page"]');
     active?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
   }, [activeIndex]);
 
@@ -238,13 +238,13 @@ export const DockGroup = memo(function DockGroup({
   function activate(index: number, focusTab = false) {
     const tab = group.tabs[index];
     if (!tab) return;
-    if (focusTab) tabList.current?.querySelectorAll<HTMLElement>('[role="tab"]')[index]?.focus();
+    if (focusTab) tabList.current?.querySelectorAll<HTMLElement>('[data-dock-tab-button]')[index]?.focus();
     run(() => activateDockTab(workspaceId, group.id, tab.id));
   }
 
   function navigateTabs(event: KeyboardEvent<HTMLElement>) {
     const count = group.tabs.length;
-    if (!count || !(event.target instanceof HTMLElement) || event.target.getAttribute('role') !== 'tab') return;
+    if (!count || !(event.target instanceof HTMLElement) || !event.target.hasAttribute('data-dock-tab-button')) return;
     if (event.key === 'ArrowLeft') activate((activeIndex + count - 1) % count, true);
     else if (event.key === 'ArrowRight') activate((activeIndex + 1) % count, true);
     else if (event.key === 'Home') activate(0, true);
@@ -327,7 +327,7 @@ export const DockGroup = memo(function DockGroup({
     <div className="study-pane-header" role="toolbar" aria-label="窗格工具栏">
       <div className={`workspace-glass pane-tab-capsule${singleTabClass}`}
         onDragOver={(event) => dragOver(event, true)} onDragLeave={dragLeave} onDrop={(event) => drop(event, true)}>
-        <div ref={tabList} className={`study-dock-tab-list pane-tab-strip${singleTabClass}`} role="tablist" aria-label="标签"
+        <nav ref={tabList} className={`study-dock-tab-list pane-tab-strip${singleTabClass}`} aria-label="标签"
           data-dock-insertion-index={insertion ?? undefined} onKeyDown={navigateTabs}
           onWheel={(event) => {
             const strip = event.currentTarget;
@@ -354,8 +354,8 @@ export const DockGroup = memo(function DockGroup({
                 if (fromTab && event.dataTransfer.dropEffect === 'none'
                   && (x < -16 || x > window.innerWidth + 16 || y < -16 || y > window.innerHeight + 16)) onPopout?.(tab);
               }}>
-              <button type="button" className="study-dock-tab-label" role="tab" id={`${panelId}-${index}`} aria-selected={selected}
-                aria-controls={panelId} tabIndex={selected ? 0 : -1} title={title} onClick={() => activate(index)}>
+              <button type="button" className="study-dock-tab-label" data-dock-tab-button="true" id={`${panelId}-${index}`}
+                aria-current={selected ? 'page' : undefined} title={title} onClick={() => activate(index)}>
                 {resourceIcon(tab.kind, sourceType)}
                 <span className="study-dock-tab-title">{title}</span>
               </button>
@@ -365,7 +365,7 @@ export const DockGroup = memo(function DockGroup({
             </div>;
           })}
           {insertion === group.tabs.length && <span className="study-dock-tab-insert-tail" aria-hidden="true" />}
-        </div>
+        </nav>
       </div>
       <div className="workspace-glass study-dock-actions">
         {onPopout && !browseOnly && activeIndex >= 0 && <button type="button" className="study-pane-icon-btn"
@@ -398,7 +398,7 @@ export const DockGroup = memo(function DockGroup({
       onAttach={onAttach ? () => { setMenu(false); run(() => openImported(onAttach)); } : undefined}
       onClose={() => setMenu(false)} />}
     {status}
-    <div id={panelId} className="study-dock-body" role="tabpanel"
+    <div id={panelId} className="study-dock-body" role="region"
       aria-labelledby={activeIndex < 0 ? undefined : `${panelId}-${activeIndex}`}
       onDragOver={(event) => dragOver(event, false)} onDragLeave={dragLeave} onDrop={(event) => drop(event, false)}>
       {children}

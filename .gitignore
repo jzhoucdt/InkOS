@@ -15,3 +15,5 @@ Thumbs.db
 /server/data/
 __pycache__/
 .pytest_cache/
+/test-results/
+/playwright-report/

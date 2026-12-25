@@ -237,8 +237,8 @@ describe('Wave 3B workspace UI', () => {
       onConvertQuickPdf={noop} onZoomChange={noop} onFit={noop} onOpen={noop} onSettings={noop}
       onCloudAuth={noop} onAbout={noop} onExport={noop} onCommand={noop} onScratchpad={noop} />);
 
-    const tabs = mount.querySelector('[role="tablist"][aria-label="工作区标签页"]')!;
-    expect(tabs.querySelector('[aria-selected="true"]')?.textContent).toContain(pdf.title);
+    const tabs = mount.querySelector('nav[aria-label="工作区标签页"]')!;
+    expect(tabs.querySelector('[aria-current="page"]')?.textContent).toContain(pdf.title);
     expect(button('新建工作区').parentElement).toBe(tabs.parentElement);
   });
 
@@ -415,7 +415,7 @@ describe('Wave 3B workspace UI', () => {
     const close = vi.fn();
     await render(<CommandPalette actions={[]} onFilter={noop} onJump={noop} onClose={close} onInsertDocRef={insert} />);
 
-    await act(() => mount.querySelector<HTMLButtonElement>('[role="option"] button')!.click());
+    await act(() => mount.querySelector<HTMLElement>('[role="option"]')!.click());
     expect(close).not.toHaveBeenCalled();
     const search = mount.querySelector<HTMLInputElement>('input[aria-label="搜索要引用的文档"]')!;
     await typeInput(search, source.title);
@@ -467,7 +467,7 @@ describe('Wave 3B workspace UI', () => {
     expect(layout().dataset.layout).toBe('split-2');
     const panes = [...layout().querySelectorAll<HTMLElement>('[data-dock-group-id]')];
     expect(panes).toHaveLength(2);
-    expect(panes[0].querySelector('[role="tab"][aria-selected="true"]')?.textContent).toContain('公式推导');
+    expect(panes[0].querySelector('[data-dock-tab-button][aria-current="page"]')?.textContent).toContain('公式推导');
 
     const rightBody = panes[1].querySelector<HTMLElement>('.study-dock-body')!;
     vi.spyOn(rightBody, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 400, 400));
@@ -477,10 +477,10 @@ describe('Wave 3B workspace UI', () => {
     expect(panes[1].querySelector('[data-dock-zone="center"]')?.textContent).toContain(file.name);
     await act(async () => {
       rightBody.dispatchEvent(dragEvent('drop', fileTransfer, 200, 200));
-      await vi.waitFor(() => expect(panes[1].querySelector('[role="tab"][aria-selected="true"]')?.textContent).toContain('公式推导'));
+      await vi.waitFor(() => expect(panes[1].querySelector('[data-dock-tab-button][aria-current="page"]')?.textContent).toContain('公式推导'));
     });
     expect(attachFiles).toHaveBeenCalledExactlyOnceWith([file]);
-    expect(panes[1].querySelectorAll('[role="tab"]')).toHaveLength(3);
+    expect(panes[1].querySelectorAll('[data-dock-tab-button]')).toHaveLength(3);
   });
 
   it('switches all five layout presets and opens a peer tab without changing split sizes', async () => {
@@ -507,8 +507,8 @@ describe('Wave 3B workspace UI', () => {
     expect(resource).toBeDefined();
     await act(async () => { resource!.click(); await flushLibrary(); });
 
-    expect(secondPane.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toContain('公式推导');
-    expect(firstPane.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toContain('讲义');
+    expect(secondPane.querySelector('[data-dock-tab-button][aria-current="page"]')?.textContent).toContain('公式推导');
+    expect(firstPane.querySelector('[data-dock-tab-button][aria-current="page"]')?.textContent).toContain('讲义');
     expect((await inkDb.documents.get(readerId))?.workspace).toMatchObject({
       dockRoot: { type: 'split', sizes: before?.type === 'split' ? before.sizes : [] },
       panes: [expect.objectContaining({ resourceId: readerId }), expect.objectContaining({ resourceId: 'derivation' })],
@@ -538,7 +538,7 @@ describe('Wave 3B workspace UI', () => {
     await act(() => pin().click());
     expect(target()).toBe(`pdf-scratch-page:${readerId}:2`);
     expect(pin().textContent).toContain('P.2');
-    await act(() => mount.querySelector<HTMLElement>('[data-dock-group-id=other-pane] [role=tab]')!.click());
+    await act(() => mount.querySelector<HTMLElement>('[data-dock-group-id=other-pane] [data-dock-tab-button]')!.click());
     expect(target()).toBe('pdf-scratch-page:other:1');
     await act(() => clickPoint(viewport, 10, 10));
     expect(target()).toBe(`pdf-scratch-page:${readerId}:2`);
@@ -553,7 +553,7 @@ describe('Wave 3B workspace UI', () => {
     });
     const companion = layout().querySelectorAll<HTMLElement>('.study-pane')[1];
     const target = () => companion.querySelector<HTMLElement>('.ink-canvas')?.dataset.targetId;
-    expect(companion.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toContain('随页笔记');
+    expect(companion.querySelector('[data-dock-tab-button][aria-current="page"]')?.textContent).toContain('随页笔记');
     expect(target()).toBe(`pdf-scratch-page:${readerId}:1`);
 
     await act(() => useInkStore.getState().requestPdfJump(2, undefined, readerId));
@@ -866,7 +866,7 @@ describe('Wave 3B workspace UI', () => {
     expect(workspace.title).toBe('导入文献');
     expect(workspace.workspace?.groups?.map(({ name }) => name)).toEqual(['精读核心', '第三批']);
 
-    const canvasTab = mount.querySelector<HTMLButtonElement>('[data-dock-tab-kind="canvas"] [role="tab"]')!;
+    const canvasTab = mount.querySelector<HTMLButtonElement>('[data-dock-tab-kind="canvas"] [data-dock-tab-button]')!;
     expect(canvasTab).toBeDefined();
     await act(() => canvasTab.click());
     const dock = mount.querySelector('.study-dock-body .ink-canvas')!;

@@ -15,7 +15,7 @@ permissions:
 
 jobs:
   frontend:
-    name: Frontend (TypeScript, Biome, Vitest)
+    name: Frontend (TypeScript, Biome, Vitest, A11y)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -27,8 +27,14 @@ jobs:
         run: npm ci
       - name: Type-check and lint
         run: npm run lint
-      - name: Run unit tests
+      - name: Run unit and vitest-axe component tests
         run: npm test
+      - name: Build production bundle
+        run: npm run build
+      - name: Install Playwright Chromium
+        run: npx playwright install --with-deps chromium
+      - name: Run Playwright axe-core accessibility smoke tests
+        run: npm run test:a11y
 
   python:
     name: Python (Ruff, pytest)

@@ -2754,7 +2754,7 @@ function InkCanvasTarget({ targetId, paper: configuredPaper, artboard, initialOr
   const linkableBounds = selection.pageFrames.length ? getSpatialSelectionBounds(linkableSelection, selectedAnchors) : box;
   return <div ref={root} className={`ink-canvas${tool === 'pan' ? ' ink-pan' : ''}${isSelect(tool) ? ' ink-select-tool' : ''}${disabled ? ' ink-canvas-disabled' : ''}${hasSelection ? ' ink-selection-focus' : ''}${pickingLinkTarget ? ' ink-link-picking' : ''}`}
     data-target-id={targetId} data-time-machine-preview={timeMachinePreview ? (timeMachinePreview.showDiff ? 'diff' : 'snapshot') : undefined}
-    tabIndex={disabled ? -1 : 0} aria-label="墨迹画布"
+    role="region" tabIndex={disabled ? -1 : 0} aria-label="墨迹画布"
     onPointerEnter={updateMaskHover}
     onPointerDownCapture={(e) => {
       resetNibLocate(nibLocate.current);

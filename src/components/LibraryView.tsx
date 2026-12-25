@@ -185,10 +185,10 @@ export function WorkspaceTabs() {
   const active = useInkStore((state) => state.activeTabId);
   const documents = useInkStore((state) => state.documents);
   const summaries = useMemo(() => shelfSummaries(documents, openIds), [documents, openIds]);
-  const strip = useRef<HTMLDivElement>(null);
+  const strip = useRef<HTMLElement>(null);
   useEffect(() => {
     const list = strip.current;
-    const selected = list?.querySelector('[aria-selected="true"]');
+    const selected = list?.querySelector('[aria-current="page"]');
     if (!list || !selected) return;
     const revealSelected = () => selected.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
     revealSelected();
@@ -197,14 +197,14 @@ export function WorkspaceTabs() {
     observer.observe(list);
     return () => observer.disconnect();
   }, [active, openIds]);
-  return <div ref={strip} className="ink-workspace-tabs flex min-w-0 items-center gap-1 overflow-x-auto" role="tablist" aria-label="工作区标签页">
+  return <nav ref={strip} className="ink-workspace-tabs flex min-w-0 items-center gap-1 overflow-x-auto" aria-label="工作区标签页">
     {openIds.map((id) => {
       const doc = documents.find((item) => item.id === id);
       if (!doc) return null;
       const selected = id === active;
       const category = summaries.get(id)?.category;
       const Icon = category === 'boards' ? Sparkles : category === 'pdf' ? FileText : Layers;
-      return <div key={id} role="tab" aria-selected={selected} draggable
+      return <div key={id} data-active={selected ? 'true' : 'false'} draggable
         onDragStart={(event) => { event.dataTransfer.setData('application/x-inkos-tab', id); event.dataTransfer.effectAllowed = 'move'; }}
         onDragOver={(event) => { if (event.dataTransfer.types.includes('application/x-inkos-tab')) event.preventDefault(); }}
         onDrop={(event) => {
@@ -225,7 +225,7 @@ export function WorkspaceTabs() {
         </button>
       </div>;
     })}
-  </div>;
+  </nav>;
 }
 
 type Edit = { kind: 'rename' | 'move' | 'tags'; doc: InkDocument }

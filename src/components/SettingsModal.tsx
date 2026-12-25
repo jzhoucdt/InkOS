@@ -190,7 +190,7 @@ function AppearanceSettings() {
       <Row label="界面缩放" desc="调整全局 UI 元素大小">
         <LiquidSegmented compact ariaLabel="界面缩放" value={theme.uiScale} onChange={(uiScale) => setTheme({ uiScale })}
           options={([[100, '标准 100%'], [110, '舒适 110%（推荐）'], [120, '大号 120%']] as const).map(([value, label]) => ({
-            value, label, dataProps: { 'data-ui-scale-option': String(value), 'aria-pressed': String(theme.uiScale === value) },
+            value, label, dataProps: { 'data-ui-scale-option': String(value) },
           }))} />
       </Row>
     </Section>

@@ -182,6 +182,7 @@ export function CommandPalette({ onClose, actions, onFilter, onJump, activePdf: 
   }, [activeTabId, availableById, folders, recentIds, actions, matches, onFilter, onJump, onInsertDocRef, query, filter, selectingDocRef]);
   const activeIndex = Math.min(index, results.length - 1);
   const current = results[activeIndex];
+  const activeRecentDoc = !selectingDocRef && current?.group === '最近打开' ? current.doc : undefined;
   const preview = current?.entry ? current : results.find((result) => result.entry);
   const hasResults = results.length > 0;
 
@@ -261,35 +262,36 @@ export function CommandPalette({ onClose, actions, onFilter, onJump, activePdf: 
             const meta = groupMeta[result.group];
             const Icon = result.doc?.kind === 'board' && result.group !== '操作' ? Sparkles : meta.icon;
             const active = position === activeIndex;
-            const doc = result.group === '最近打开' ? result.doc : undefined;
             return <div key={`${result.group}:${result.id}`} id={`ink-command-result-${position}`} role="option" aria-selected={active}
-              onMouseEnter={() => setIndex(position)}
-              className="ink-spotlight-option group flex items-start gap-1">
-              <button type="button" onClick={() => run(result)} className="flex min-w-0 flex-1 items-start gap-2.5 px-2.5 py-2 text-left">
-                <Icon strokeWidth={1.5} aria-hidden="true" className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--ink-text-secondary)]" />
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="truncate text-[12.5px] font-medium text-[var(--ink-text-primary)]">{result.label}</span>
-                    <span className="font-mono-tabular shrink-0 text-[10.5px] text-[var(--ink-text-secondary)]">{result.location ?? meta.label}</span>
-                  </div>
-                  {result.excerpt && <p className={`mt-0.5 mb-0 line-clamp-2 text-[11.5px] leading-snug text-[var(--ink-text-secondary)] ${result.group === 'handwriting' ? 'font-handwriting text-[15px]' : ''}`}>{result.excerpt}</p>}
+              onClick={() => run(result)} onMouseEnter={() => setIndex(position)}
+              className="ink-spotlight-option group flex w-full cursor-pointer items-start gap-2.5 px-2.5 py-2 text-left">
+              <Icon strokeWidth={1.5} aria-hidden="true" className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--ink-text-secondary)]" />
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="truncate text-[12.5px] font-medium text-[var(--ink-text-primary)]">{result.label}</span>
+                  <span className="font-mono-tabular shrink-0 text-[10.5px] text-[var(--ink-text-secondary)]">{result.location ?? meta.label}</span>
                 </div>
-              </button>
-              {doc && <div className="flex shrink-0 items-center self-center pr-1 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
-                <button type="button" title={doc.pinned ? '取消固定' : '固定'} aria-label={doc.pinned ? '取消固定' : '固定'} aria-pressed={doc.pinned}
-                  onClick={() => void updateDocument(doc.id, { pinned: !doc.pinned })}
-                  className={`flex h-6 w-6 items-center justify-center rounded-[6px] ${doc.pinned ? 'text-[var(--accent)]' : 'text-[var(--ink-text-secondary)] hover:text-[var(--ink-text-primary)]'}`}>
-                  <Pin className="h-3 w-3" strokeWidth={1.5} aria-hidden="true" /></button>
-                <button type="button" aria-label="移出最近打开" title="移出最近打开" onClick={() => removeRecent(doc.id)}
-                  className="flex h-6 w-6 items-center justify-center rounded-[6px] text-[var(--ink-text-secondary)] hover:text-[var(--ink-text-primary)]">
-                  <X className="h-3 w-3" strokeWidth={1.5} aria-hidden="true" /></button>
-              </div>}
+                {result.excerpt && <p className={`mt-0.5 mb-0 line-clamp-2 text-[11.5px] leading-snug text-[var(--ink-text-secondary)] ${result.group === 'handwriting' ? 'font-handwriting text-[15px]' : ''}`}>{result.excerpt}</p>}
+              </div>
             </div>;
           })}
         </div>}
-        {!selectingDocRef && recentIds.some((id) => !documents.find((doc) => doc.id === id)?.pinned) && !query && <div className="mt-3 border-t border-[var(--ink-border)] pt-2">
-          <button type="button" onClick={() => { removeRecent(); setIndex(0); }}
-            className="rounded-[7px] px-2 py-1.5 text-[11.5px] text-[var(--ink-text-secondary)] hover:bg-[var(--ink-subtle)] hover:text-[var(--ink-text-primary)]">清除未固定的最近记录</button>
+        {!selectingDocRef && (activeRecentDoc || (recentIds.some((id) => !documents.find((doc) => doc.id === id)?.pinned) && !query)) && <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--ink-border)] pt-2">
+          {activeRecentDoc ? <div className="flex items-center gap-1" role="group" aria-label={`最近打开操作：${activeRecentDoc.title}`}>
+            <button type="button" title={activeRecentDoc.pinned ? '取消固定' : '固定'} aria-label={activeRecentDoc.pinned ? '取消固定' : '固定'} aria-pressed={activeRecentDoc.pinned}
+              onClick={() => void updateDocument(activeRecentDoc.id, { pinned: !activeRecentDoc.pinned })}
+              className={`inline-flex items-center gap-1 rounded-[7px] px-2 py-1 text-[11.5px] transition-colors hover:bg-[var(--ink-subtle)] ${activeRecentDoc.pinned ? 'text-[var(--accent)]' : 'text-[var(--ink-text-secondary)] hover:text-[var(--ink-text-primary)]'}`}>
+              <Pin className="h-3 w-3" strokeWidth={1.5} aria-hidden="true" />
+              <span>{activeRecentDoc.pinned ? '取消固定' : '固定'}</span>
+            </button>
+            <button type="button" aria-label="移出最近打开" title="移出最近打开" onClick={() => removeRecent(activeRecentDoc.id)}
+              className="inline-flex items-center gap-1 rounded-[7px] px-2 py-1 text-[11.5px] text-[var(--ink-text-secondary)] transition-colors hover:bg-[var(--ink-subtle)] hover:text-[var(--ink-text-primary)]">
+              <X className="h-3 w-3" strokeWidth={1.5} aria-hidden="true" />
+              <span>移出最近打开</span>
+            </button>
+          </div> : <span />}
+          {recentIds.some((id) => !documents.find((doc) => doc.id === id)?.pinned) && !query && <button type="button" onClick={() => { removeRecent(); setIndex(0); }}
+            className="rounded-[7px] px-2 py-1.5 text-[11.5px] text-[var(--ink-text-secondary)] hover:bg-[var(--ink-subtle)] hover:text-[var(--ink-text-primary)]">清除未固定的最近记录</button>}
         </div>}
       </div>
       {!selectingDocRef && <aside className="ink-spotlight-preview">

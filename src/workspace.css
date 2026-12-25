@@ -112,7 +112,7 @@
   margin-inline: 6px 2px;
 }
 
-.ws-capsule-left > .ws-convert-quick + .ink-workspace-tabs .ink-workspace-tab[aria-selected="false"] {
+.ws-capsule-left > .ws-convert-quick + .ink-workspace-tabs .ink-workspace-tab[data-active="false"] {
   min-width: min(124px, 100%);
 }
 
@@ -123,7 +123,7 @@
   border-radius: 999px;
 }
 
-.ws-capsule .ink-workspace-tab[aria-selected="true"] {
+.ws-capsule .ink-workspace-tab[data-active="true"] {
   background: var(--lg-well-bg);
   flex-shrink: 0;
   min-width: min(116px, 100%);
@@ -270,7 +270,7 @@ html.dark .zen-exit-pill.lg-control {
   .ws-icon-button, .ws-tool-pill, .ws-view-well > button,
   .ink-popover > button:where(:not(.transfer-pill, .collab-presence-overflow))
 ):is(:enabled:hover, :enabled:active, [aria-pressed="true"], [aria-expanded="true"]),
-.dark .ink-top-bar[data-workspace-stage="true"] .ws-capsule .ink-workspace-tab:is(:hover, [aria-selected="true"]),
+.dark .ink-top-bar[data-workspace-stage="true"] .ws-capsule .ink-workspace-tab:is(:hover, [data-active="true"]),
 .dark .zen-exit-pill > button:is(:hover, :active) {
   background: rgba(255, 255, 255, 0.11);
   color: #FFFFFF;
