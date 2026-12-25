@@ -92,7 +92,7 @@ describe('External video playback', () => {
 
     expect(videoWorkspaceCss).toMatch(/\.video-workspace \.video-speed-select-trigger\s*\{[^}]*background:\s*rgba\(18,\s*20,\s*24,\s*0\.94\)[^}]*color:\s*#f4f4f6/s);
     expect(videoWorkspaceCss).toMatch(/\.lg-select-portal-host \.video-speed-select-menu\.lg-control\s*\{[^}]*background:\s*rgba\(18,\s*20,\s*24,\s*0\.94\)[^}]*color:\s*#f4f4f6/s);
-    expect(videoWorkspaceCss).toMatch(/\.video-source-badge\s*\{[^}]*background:\s*rgba\(18,\s*20,\s*24,\s*0\.94\)[^}]*color:\s*#f4f4f6/s);
+    expect(videoWorkspaceCss).toMatch(/\.video-source-badge\s*\{[^}]*background:\s*rgba\(16,\s*17,\s*20,\s*0\.88\)[^}]*color:\s*#ECEDEF/s);
     expect(container.querySelector('.video-controls')?.getAttribute('data-glass-tone')).toBe('dark');
   });
 
@@ -136,6 +136,27 @@ describe('External video playback', () => {
     fireEvent.click(screen.getByRole('button', { name: '重试' }));
     await waitFor(() => expect(container.querySelector('video')?.src).toBe(`${serverUrl}/stream?ticket=reconnected`));
     expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('force-renews an external stream before resuming after a long pause and preserves the playhead', async () => {
+    vi.useFakeTimers();
+    const request = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(ticket('/stream?ticket=first'))
+      .mockResolvedValueOnce(ticket('/stream?ticket=renewed'));
+    vi.stubGlobal('fetch', request);
+    const { container } = show(webdav);
+    await advance(0);
+    const video = container.querySelector('video')!;
+    video.currentTime = 47;
+    fireEvent.pause(video);
+    await advance(60_000);
+
+    fireEvent.click(container.querySelector('.video-actions button')!);
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(video.currentTime).toBe(47);
+    expect(container.querySelectorAll('video')).toHaveLength(2);
   });
 
   it('renews at 80% of the ticket lifetime and stops after unmount', async () => {

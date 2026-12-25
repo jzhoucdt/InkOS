@@ -75,6 +75,11 @@ function seek(video: HTMLVideoElement, seconds: number) {
 }
 
 describe('VideoWorkspace', () => {
+  it('keeps prominent video controls paired with their token foreground', () => {
+    expect(videoWorkspaceCss).not.toMatch(/background:\s*var\(--lg-prominent-bg\)[\s\S]{0,160}color:\s*(?:white|#fff)\b/i);
+    expect(videoWorkspaceCss).toContain('color: var(--lg-prominent-fg)');
+  });
+
   it('keeps the video full-bleed and overlays the controls', () => {
     expect(videoWorkspaceCss).toMatch(/\.video-workspace\s*\{[^}]*grid-template-rows:\s*minmax\(0,\s*1fr\);/s);
     expect(videoWorkspaceCss).not.toMatch(/grid-template-rows:\s*minmax\(0,\s*1fr\)\s+auto/);

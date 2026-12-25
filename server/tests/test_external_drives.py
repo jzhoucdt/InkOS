@@ -1,4 +1,3 @@
-import json
 import sqlite3
 import time
 from urllib.parse import parse_qs, urlsplit
@@ -8,9 +7,10 @@ import httpx
 import pytest
 
 from server.app.db import Database
+from server.app.integrations import baidu_netdisk
 from server.app.integrations.common import classify_supported_kind, guess_content_type
 from server.app.integrations.crypto import (
-    IntegrationCryptoError, decrypt_secret, encrypt_secret, sign_token, verify_token,
+    IntegrationCryptoError, decrypt_secret, sign_token, verify_token,
 )
 from server.app.integrations.webdav import validate_webdav_url
 from server.app.main import create_app, token_digest
@@ -28,6 +28,14 @@ def _access(role):
     }
 
 
+def _connect_baidu(api):
+    auth_url = api.client.get("/api/integrations/baidu/auth-url", headers=OWNER).json()["auth_url"]
+    state = parse_qs(urlsplit(auth_url).query)["state"][0]
+    response = api.client.get("/api/integrations/baidu/callback",
+                              params={"code": "fixture-code", "state": state})
+    assert response.status_code == 200, response.text
+
+
 @pytest.fixture
 def api(tmp_path, monkeypatch):
     monkeypatch.setenv("INKOS_OCR_PREWARM", "false")
@@ -41,6 +49,7 @@ def api(tmp_path, monkeypatch):
     records = {"owner": _access("owner"), "user": _access("user")}
     baidu_requests = []
     webdav_requests = []
+    stream_responses = []
 
     def baidu(request):
         baidu_requests.append(request)
@@ -70,6 +79,10 @@ def api(tmp_path, monkeypatch):
                 {"fs_id": 12, "server_filename": "slides.ppt", "path": "/slides.ppt", "isdir": 0},
             ]})
         if request.url.path.endswith("/multimedia"):
+            if request.url.params.get("fsids") == "[91]":
+                return httpx.Response(200, json={"list": [{
+                    "dlink": "https://d.pcs.baidu.com/fresh", "server_filename": "fresh.mp4", "size": 88,
+                }]})
             if request.url.params.get("fsids") == "[13]":
                 return httpx.Response(200, json={"list": [{
                     "dlink": "https://d.pcs.baidu.com/rest/2.0/pcs/file?method=download",
@@ -83,6 +96,9 @@ def api(tmp_path, monkeypatch):
             return httpx.Response(200, json={"list": [{"dlink": "https://stream.example.test/file.mp4",
                                                           "server_filename": "movie.mp4", "size": 20}]})
         if request.url.host == "stream.example.test":
+            if stream_responses:
+                status = stream_responses.pop(0)
+                return httpx.Response(status, content=b"upstream response")
             return httpx.Response(206, content=b"0123456789abcdef", headers={
                 "Content-Range": "bytes 0-15/32", "Accept-Ranges": "bytes",
                 "Content-Length": "16", "Content-Type": "application/octet-stream",
@@ -122,7 +138,8 @@ def api(tmp_path, monkeypatch):
     )
     with TestClient(app, base_url="https://ink.example.test") as client:
         yield type("Api", (), {"client": client, "db": db, "requests": baidu_requests,
-                               "webdav_requests": webdav_requests, "records": records})
+                               "webdav_requests": webdav_requests, "records": records,
+                               "stream_responses": stream_responses})
 
 
 def test_encrypted_secret_at_rest_and_tampering(api, tmp_path):
@@ -292,3 +309,47 @@ def test_webdav_files_ticket_range_and_cross_user_isolation(api):
     assert api.client.get(f"/api/integrations/webdav/{conn_id}/files", headers=OWNER).status_code == 404
     assert api.client.delete(f"/api/integrations/webdav/connections/{conn_id}", headers=OWNER).status_code == 404
     assert api.client.delete(f"/api/integrations/webdav/connections/{conn_id}", headers=USER).status_code == 200
+
+
+def test_baidu_direct_link_cache_expiry_and_force_refresh(api):
+    _connect_baidu(api)
+    key = ("owner", "91")
+    cached_expiry = int(time.time()) + 137
+    baidu_netdisk._DLINK_CACHE[key] = (
+        cached_expiry, "https://d.pcs.baidu.com/cached", "cached.mp4", 88, "video/mp4",
+    )
+    before = len([request for request in api.requests if request.url.path.endswith("/multimedia")])
+
+    cached = api.client.post("/api/integrations/baidu/direct-link", headers=OWNER,
+                             json={"fs_id": 91})
+    assert cached.status_code == 200, cached.text
+    assert cached.json()["expires_at"] == cached_expiry
+    assert len([request for request in api.requests if request.url.path.endswith("/multimedia")]) == before
+
+    refreshed = api.client.post("/api/integrations/baidu/direct-link", headers=OWNER,
+                                json={"fs_id": 91, "force_refresh": True})
+    assert refreshed.status_code == 200, refreshed.text
+    assert refreshed.json()["filename"] == "fresh.mp4"
+    assert len([request for request in api.requests if request.url.path.endswith("/multimedia")]) == before + 1
+
+
+@pytest.mark.parametrize("upstream_status", [401, 403, 410])
+def test_baidu_stream_evicts_dlink_and_retries_once(api, upstream_status):
+    _connect_baidu(api)
+    fs_id = 92 + upstream_status
+    api.stream_responses.extend([upstream_status])
+    ticket = api.client.post(f"/api/integrations/baidu/stream-ticket/{fs_id}", headers=OWNER).json()
+    response = api.client.get(ticket["stream_url"], headers=OWNER)
+    assert response.status_code == 206, response.text
+    assert response.content == b"0123456789abcdef"
+    dlink_requests = [request for request in api.requests if request.url.path.endswith("/multimedia")]
+    assert len([request for request in dlink_requests if request.url.params.get("fsids") == f"[{fs_id}]"]) == 2
+
+
+def test_baidu_open_ended_range_is_bounded_to_file_size(api):
+    _connect_baidu(api)
+    ticket = api.client.post("/api/integrations/baidu/stream-ticket/11", headers=OWNER).json()
+    response = api.client.get(ticket["stream_url"], headers={**OWNER, "Range": "bytes=3-"})
+    assert response.status_code == 206
+    upstream = [request for request in api.requests if request.url.host == "stream.example.test"][-1]
+    assert upstream.headers["Range"] == "bytes=3-19"

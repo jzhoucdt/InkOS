@@ -108,7 +108,7 @@ body:has(dialog[open], [aria-modal="true"], .study-resource-popover, .study-dock
 
 .web-pane-capture,
 .web-pane-region { position: absolute; inset: 0; }
-.web-pane-region { touch-action: none; cursor: crosshair; user-select: none; }
+.web-pane-region { touch-action: none; cursor: var(--fv-cursor-crosshair); user-select: none; }
 .web-pane-region img { width: 100%; height: 100%; pointer-events: none; }
 
 .web-pane-region span {

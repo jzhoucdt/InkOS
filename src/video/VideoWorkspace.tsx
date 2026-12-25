@@ -27,7 +27,7 @@ const rates = [0.5, 0.75, 1, 1.25, 1.5, 2, 2.5, 3].map((value) => ({
 const AUTO_HIDE_MS = 2500;
 const mediaEvents = [
   'loadedmetadata', 'durationchange', 'canplay', 'progress', 'timeupdate', 'seeked',
-  'play', 'pause', 'ended', 'ratechange', 'volumechange', 'error', 'stalled', 'waiting', 'click',
+  'play', 'playing', 'pause', 'ended', 'ratechange', 'volumechange', 'error', 'stalled', 'waiting', 'click',
 ];
 
 export function playbackConfig() {
@@ -93,6 +93,13 @@ function VideoPlayer({ workspaceId, paneId, resource, readOnly, getCanvasCenter,
   const pendingJump = useRef<number | undefined>(undefined);
   const resumeApplied = useRef(false);
   const recoveryTime = useRef<number | null>(null);
+  const pausedAtRef = useRef<number | null>(null);
+  const playbackIntended = useRef(false);
+  const recoveryAttempts = useRef(0);
+  const recoveryPromise = useRef<Promise<void> | null>(null);
+  const stallTimer = useRef<number | undefined>(undefined);
+  const stablePlaybackTimer = useRef<number | undefined>(undefined);
+  const recoverySequence = useRef(0);
   const lastValidTime = useRef(0);
   const lastSavedAt = useRef(0);
   const lastPosition = useRef<{ currentTime: number; duration: number; ended: boolean }>({
@@ -292,10 +299,75 @@ function VideoPlayer({ workspaceId, paneId, resource, readOnly, getCanvasCenter,
     return () => window.clearTimeout(timer);
   }, [resumeToast]);
 
-  function play(video: HTMLVideoElement) {
-    void video.play().catch(() => {
+  async function play(video: HTMLVideoElement) {
+    const streamHandle = stream.current;
+    const pausedLongEnough = pausedAtRef.current !== null && Date.now() - pausedAtRef.current >= 60_000;
+    const nearExpiry = streamHandle?.expiresAt !== undefined && streamHandle.expiresAt - Date.now() <= 60_000;
+    if ((pausedLongEnough || nearExpiry) && streamHandle?.forceRenew) {
+      if (recoveryPromise.current) await recoveryPromise.current.catch(() => undefined);
+      else {
+        const currentTime = video.currentTime;
+        const renewal = streamHandle.forceRenew();
+        recoveryPromise.current = renewal;
+        try { await renewal; } catch { /* Playback recovery handles renewal failures. */ }
+        finally { if (recoveryPromise.current === renewal) recoveryPromise.current = null; }
+        if (currentTime > 0 && video.currentTime === 0) video.currentTime = currentTime;
+      }
+    }
+    void video.play().then(() => { pausedAtRef.current = null; }).catch(() => {
       if (video === player.current) setFeedback('请点击播放继续');
     });
+  }
+
+  async function recoverPlayback(video: HTMLVideoElement) {
+    if (video !== player.current || recoveryPromise.current) return recoveryPromise.current ?? undefined;
+    if (recoveryAttempts.current >= 2) {
+      setError(provider ? externalError : '视频连接已断开，请重试');
+      return;
+    }
+    recoveryAttempts.current += 1;
+    const wasPlaying = playbackIntended.current || (!video.paused && !video.ended);
+    const currentTime = video.currentTime > 0 ? video.currentTime : lastValidTime.current;
+    captureResumeTime();
+    const source = stream.current;
+    const run = (async () => {
+      try {
+        await source?.forceRenew?.();
+        if (video !== player.current) return;
+        const renewedVideo = standby.current;
+        const currentSrc = renewedVideo?.getAttribute('src') ?? renewedVideo?.src ?? video.getAttribute('src') ?? video.src;
+        if (!currentSrc) throw new Error('Missing video source');
+        dropStandby();
+        const url = new URL(currentSrc, window.location.href);
+        url.searchParams.set('r', String(++recoverySequence.current));
+        const restored = () => {
+          if (video !== player.current) return;
+          if (currentTime > 0 && Number.isFinite(video.duration) && currentTime < video.duration) {
+            video.currentTime = currentTime;
+            lastValidTime.current = currentTime;
+            setTime(currentTime);
+          }
+          if (wasPlaying) void video.play().catch(() => undefined);
+        };
+        video.addEventListener('loadedmetadata', restored, { once: true });
+        video.src = url.href;
+        video.load();
+      } catch (reason) {
+        const terminal = reason instanceof ExternalDriveError &&
+          (reason.code === 'DESKTOP_REQUIRED' || [401, 403, 404].includes(reason.status));
+        if (terminal || recoveryAttempts.current >= 2) {
+          if (reason instanceof ExternalDriveError && reason.code === 'DESKTOP_REQUIRED') showDesktopHandoff();
+          else setError(provider ? externalError : '视频连接已断开，请重试');
+        } else {
+          window.clearTimeout(stallTimer.current);
+          stallTimer.current = window.setTimeout(() => {
+            if (playbackIntended.current && !video.ended) void recoverPlayback(video);
+          }, 2000);
+        }
+      }
+    })().finally(() => { recoveryPromise.current = null; });
+    recoveryPromise.current = run;
+    return run;
   }
 
   function jump(video: HTMLVideoElement): boolean {
@@ -464,26 +536,15 @@ function VideoPlayer({ workspaceId, paneId, resource, readOnly, getCanvasCenter,
   function handleMediaError(video: HTMLVideoElement) {
     const url = video.getAttribute('src');
     if (!url) return;
-    if (video.crossOrigin && /^https?:/.test(url)
-      && (!provider || new URL(url).origin !== window.location.origin)) {
-      captureResumeTime();
-      resumeApplied.current = false;
-      video.removeAttribute('crossorigin');
-      video.load();
+    const source = stream.current;
+    if (provider === 'baidu' && source?.checkDesktopRequired) {
+      void source.checkDesktopRequired(url).then((required) => {
+        if (required) showDesktopHandoff();
+        else void recoverPlayback(video);
+      }).catch(() => { void recoverPlayback(video); });
       return;
     }
-    const source = stream.current;
-    const reportError = () => {
-      if (video !== player.current && video !== standby.current) return;
-      if (video.getAttribute('src') !== url) return;
-      if (provider) setError(externalError);
-      else if (video === player.current) setError('视频格式不受支持或连接已中断');
-    };
-    if (provider === 'baidu' && source && 'checkDesktopRequired' in source) {
-      void source.checkDesktopRequired(url).then((required) => {
-        if (!required && source === stream.current) reportError();
-      });
-    } else reportError();
+    void recoverPlayback(video);
   }
 
   function handleMediaEvent({ type, target }: Event) {
@@ -508,16 +569,36 @@ function VideoPlayer({ workspaceId, paneId, resource, readOnly, getCanvasCenter,
       case 'progress': updateBuffered(target); break;
       case 'timeupdate': updateTime(target); break;
       case 'seeked': updateTime(target, true); break;
-      case 'play': setPlaying(true); break;
+      case 'play': playbackIntended.current = true; setPlaying(true); break;
+      case 'playing':
+        pausedAtRef.current = null;
+        playbackIntended.current = true;
+        window.clearTimeout(stallTimer.current);
+        window.clearTimeout(stablePlaybackTimer.current);
+        stablePlaybackTimer.current = window.setTimeout(() => { recoveryAttempts.current = 0; }, 3000);
+        setPlaying(true);
+        break;
       case 'pause':
+        pausedAtRef.current = Date.now();
+        playbackIntended.current = false;
+        window.clearTimeout(stallTimer.current);
         setPlaying(false);
         persistPosition(target.currentTime, target.duration, true);
         break;
       case 'stalled':
       case 'waiting':
-      case 'error':
         captureResumeTime();
-        if (type === 'error') handleMediaError(target);
+        if (!target.paused && !target.ended && !target.seeking) {
+          window.clearTimeout(stallTimer.current);
+          stallTimer.current = window.setTimeout(() => {
+            if (!target.paused && !target.ended && !target.seeking) void recoverPlayback(target);
+          }, 5000);
+        }
+        break;
+      case 'error':
+        window.clearTimeout(stallTimer.current);
+        captureResumeTime();
+        handleMediaError(target);
         break;
       case 'ended':
         setPlaying(false);
@@ -561,6 +642,8 @@ function VideoPlayer({ workspaceId, paneId, resource, readOnly, getCanvasCenter,
     if (wasPlaying && video.paused) play(video);
     return () => {
       captureResumeTime();
+      window.clearTimeout(stallTimer.current);
+      window.clearTimeout(stablePlaybackTimer.current);
       for (const event of mediaEvents) container.removeEventListener(event, receive, true);
       dropStandby();
       releaseVideoElement(poolKey, entry);
@@ -708,6 +791,7 @@ function VideoPlayer({ workspaceId, paneId, resource, readOnly, getCanvasCenter,
       {error && <LiquidSurface role="alert" tier="modal" className="video-source-notice" darkTone>
         <span>{error}</span>
         <LiquidPillButton size="sm" onClick={() => {
+          recoveryAttempts.current = 0;
           stream.current?.dispose(true);
           resetSource();
           setError('');

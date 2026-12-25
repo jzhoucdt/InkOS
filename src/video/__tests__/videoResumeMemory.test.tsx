@@ -125,12 +125,11 @@ describe('Video playback resume memory (续播记忆)', () => {
     expect(JSON.parse(window.localStorage.getItem(keys[0]) ?? '{}').currentTime).toBe(91);
 
     vi.useRealTimers();
-    fireEvent.click(screen.getByRole('button', { name: '重试' }));
-    await waitFor(() => expect(video.getAttribute('src')).toBe('blob:local-video'));
+    await waitFor(() => expect(video.getAttribute('src')).toContain('r=1'));
     setVideoDuration(video, 600);
     fireEvent.loadedMetadata(video);
     expect(video.currentTime).toBe(91);
-    vi.useRealTimers();
+    expect(screen.queryByRole('alert')).toBeNull();
   });
 
   it('persists and restores external Baidu stream video position and honors explicit timestamp jumps first', async () => {

@@ -13,7 +13,10 @@ const thinningByBrush: Record<BrushKind, number> = {
   eraser: 0,
 }
 
-const fountainSizeMultiplier = 1.45
+// Fountain and pencil share the same nominal point size.  Fountain's stronger
+// thinning already provides its pressure contrast, so its base size stays
+// close to the other writing brushes instead of carrying a legacy 1.45x boost.
+const fountainSizeMultiplier = 1.05
 const writingDotMinPressure = 0.45
 const writingEntryMinStrength = 0.08
 const penPlaceholderSampleCount = 6
@@ -68,7 +71,9 @@ export function computeTiltWidthMultiplier(
   }
 
   if (brushKind === 'fountain') {
-    return { widthScale: 1 + tilt * 0.5, opacityScale: 1, isSideShading: false }
+    // Keep a small high-tilt expression while avoiding a broad normal writing
+    // stroke at the common 20–30° pen angle.
+    return { widthScale: 1 + tilt * 0.04, opacityScale: 1, isSideShading: false }
   }
 
   return { widthScale: 1, opacityScale: 1, isSideShading: false }
