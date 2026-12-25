@@ -9,6 +9,7 @@ import { LiquidPillButton } from '../ui/glass/LiquidPillButton';
 import { LiquidSurface } from '../ui/glass/LiquidSurface';
 import { SyncPanel } from './SyncPanel';
 import { useNativeWebPaneOverlayFreeze } from '../web/nativePaneOverlayFreeze';
+import { classifyNetworkError, formatNetworkError } from '../sync/networkGuard';
 import './transferStatusPill.css';
 
 interface TransferStatusPillProps {
@@ -34,6 +35,8 @@ function channelLabel(item: TransferItem): string {
 }
 
 function readableTransferError(error?: string): string {
+  if (error && /failed to fetch/i.test(error)) return '网络连接中断，请检查网络后重试';
+  if (error && classifyNetworkError(error)) return formatNetworkError(error);
   if (error && /failed to fetch|network(?: error| failure)?|load failed|offline/i.test(error)) {
     return '网络连接中断，请检查网络后重试';
   }

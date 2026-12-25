@@ -295,6 +295,7 @@ describe('Wave 3B sync integration', () => {
     vi.stubGlobal('fetch', vi.fn(async (url: string) => {
       const request = new URL(url);
       if (request.pathname === '/api/sync/bootstrap-metadata') return new Response(null, { status: 404 });
+      if (request.pathname === '/api/sync/cursor-window') return new Response(null, { status: 404 });
       const since = Number(request.searchParams.get('since'));
       return Response.json({ operations: entries.filter(({ cursor }) => cursor > since), cursor: entries.length, hasMore: false });
     }));
