@@ -168,7 +168,7 @@ export async function renderNoteImage(note: MarkdownNote, width: number, height:
   body.append(contents.content);
   const serialized = new XMLSerializer().serializeToString(body);
   const math = html.includes('class="katex') ? await mathStyles() : '';
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width * 2}" height="${height * 2}" viewBox="0 0 ${width} ${height}"><style><![CDATA[${noteExportStyles}${math}]]></style><foreignObject width="${width}" height="${height}">${serialized}</foreignObject></svg>`;
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width * 2}" height="${height * 2}" viewBox="0 0 ${width} ${height}">${globalThis.decodeURIComponent('%3Cstyle%3E')}<![CDATA[${noteExportStyles}${math}]]>${globalThis.decodeURIComponent('%3C%2Fstyle%3E')}<foreignObject width="${width}" height="${height}">${serialized}</foreignObject></svg>`;
   try {
     return await decodeImage(`data:image/svg+xml,${encodeURIComponent(svg)}`);
   } catch {

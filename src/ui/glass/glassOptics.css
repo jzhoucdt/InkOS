@@ -60,7 +60,7 @@ html.is-kbd-nav select:focus-visible {
   background: var(--lg-surface-bg);
   -webkit-backdrop-filter: blur(var(--lg-surface-blur)) saturate(var(--lg-surface-sat));
   backdrop-filter: blur(var(--lg-surface-blur)) saturate(var(--lg-surface-sat));
-  border: 0.5px solid var(--lg-outer-border);
+  border: 1px solid var(--lg-outer-border);
   box-shadow:
     inset 0 0.5px 0 0 var(--lg-rim-top),
     var(--lg-shadow-md);
@@ -71,7 +71,7 @@ html.is-kbd-nav select:focus-visible {
   background: var(--lg-control-bg);
   -webkit-backdrop-filter: blur(var(--lg-control-blur)) saturate(var(--lg-control-sat));
   backdrop-filter: blur(var(--lg-control-blur)) saturate(var(--lg-control-sat));
-  border: 0.5px solid var(--lg-outer-border);
+  border: 1px solid var(--lg-outer-border);
   box-shadow:
     inset 0 0.5px 0 0 var(--lg-rim-top),
     var(--lg-shadow-md);
@@ -82,7 +82,7 @@ html.is-kbd-nav select:focus-visible {
   background: var(--lg-lens-bg);
   -webkit-backdrop-filter: blur(var(--lg-lens-blur)) saturate(var(--lg-lens-sat));
   backdrop-filter: blur(var(--lg-lens-blur)) saturate(var(--lg-lens-sat));
-  border: 0.5px solid var(--lg-outer-border);
+  border: 1px solid var(--lg-outer-border);
   box-shadow:
     inset 0 0.75px 0.75px 0 var(--lg-rim-top),
     inset 0 -0.5px 1px 0 rgba(0, 0, 0, 0.04),
@@ -94,7 +94,7 @@ html.is-kbd-nav select:focus-visible {
   background: var(--lg-modal-bg);
   -webkit-backdrop-filter: blur(var(--lg-modal-blur)) saturate(var(--lg-modal-sat));
   backdrop-filter: blur(var(--lg-modal-blur)) saturate(var(--lg-modal-sat));
-  border: 0.5px solid var(--lg-outer-border);
+  border: 1px solid var(--lg-outer-border);
   box-shadow: var(--lg-shadow-lg);
 }
 
@@ -233,8 +233,8 @@ html[data-optical-tier="full"] .settings-rail:has(> .lg-refract-backdrop) {
 }
 html[data-optical-tier="full"] .lg-refract-backdrop[data-refract-bucket] {
   opacity: 1;
-  -webkit-backdrop-filter: var(--lg-refract-image) saturate(var(--lg-refract-saturation));
-  backdrop-filter: var(--lg-refract-image) saturate(var(--lg-refract-saturation));
+  -webkit-backdrop-filter: blur(6px) var(--lg-refract-image) saturate(var(--lg-refract-saturation));
+  backdrop-filter: blur(6px) var(--lg-refract-image) saturate(var(--lg-refract-saturation));
 }
 html[data-optical-tier="full"] .lg-refract-backdrop[data-refract-bucket="lens"] {
   --lg-refract-image: url(#lg-refract-lens);
@@ -299,37 +299,44 @@ html[data-optical-tier="satin"] .settings-rail {
   -webkit-backdrop-filter: none !important;
   backdrop-filter: none !important;
 }
-html[data-optical-tier="satin"] .lg-surface { background: rgba(246, 246, 249, 0.96); }
-html[data-optical-tier="satin"] .lg-control { background: rgba(252, 252, 254, 0.95); }
-html[data-optical-tier="satin"] .lg-lens    { background: rgba(250, 250, 252, 0.93); }
-html[data-optical-tier="satin"] .lg-modal   { background: rgba(252, 252, 254, 0.98); }
+html[data-optical-tier="satin"] .lg-surface { background: #FFFFFF; border: 1px solid var(--fv-border-hair); }
+html[data-optical-tier="satin"] .lg-control { background: #FAFAFA; border: 1px solid var(--fv-border-hair); }
+html[data-optical-tier="satin"] .lg-lens    { background: #FAFAFA; border: 1px solid var(--fv-border-hair); }
+html[data-optical-tier="satin"] .lg-modal   { background: #FFFFFF; border: 1px solid var(--fv-border-hair); }
 html[data-optical-tier="satin"] .settings-rail { background: rgba(244, 244, 248, 0.97); }
 html.dark[data-optical-tier="satin"] .lg-surface,
-[data-glass-tone="dark"][data-optical-tier="satin"] .lg-surface { background: rgba(26, 27, 32, 0.96); }
+[data-glass-tone="dark"][data-optical-tier="satin"] .lg-surface { background: #161719; border: 1px solid var(--fv-border-hair); }
 html.dark[data-optical-tier="satin"] .lg-control,
-[data-glass-tone="dark"][data-optical-tier="satin"] .lg-control { background: rgba(30, 31, 38, 0.95); }
+[data-glass-tone="dark"][data-optical-tier="satin"] .lg-control { background: #1D1E22; border: 1px solid var(--fv-border-hair); }
 html.dark[data-optical-tier="satin"] .lg-lens,
-[data-glass-tone="dark"][data-optical-tier="satin"] .lg-lens    { background: rgba(28, 30, 36, 0.94); }
+[data-glass-tone="dark"][data-optical-tier="satin"] .lg-lens    { background: #1D1E22; border: 1px solid var(--fv-border-hair); }
 html.dark[data-optical-tier="satin"] .lg-modal,
-[data-glass-tone="dark"][data-optical-tier="satin"] .lg-modal   { background: rgba(28, 29, 34, 0.98); }
+[data-glass-tone="dark"][data-optical-tier="satin"] .lg-modal   { background: #161719; border: 1px solid var(--fv-border-hair); }
 html.dark[data-optical-tier="satin"] .settings-rail { background: rgba(24, 25, 30, 0.97); }
 html[data-optical-tier="satin"] .lg-popover-glass {
-  --lg-popover-satin-bg: rgba(252, 253, 255, 0.96);
+  --lg-popover-satin-bg: #FAFAFA;
   background: var(--lg-popover-satin-bg);
+  border: 1px solid var(--fv-border-hair);
 }
 html[data-optical-tier="satin"] .lg-popover-glass:is(.dark *, [data-glass-tone="dark"], [data-glass-tone="dark"] *) {
-  --lg-popover-satin-bg: rgba(26, 28, 34, 0.96);
+  --lg-popover-satin-bg: #1D1E22;
 }
 html[data-optical-tier="satin"] .lg-refract-backdrop { opacity: 0 !important; }
 html[data-optical-tier="specular"] .lg-refract-backdrop { opacity: 0 !important; }
-html[data-optical-tier="specular"] .lg-surface, html[data-optical-tier="specular"] .lg-control,
-html[data-optical-tier="specular"] .lg-lens, html[data-optical-tier="specular"] .lg-modal {
-  -webkit-backdrop-filter: blur(12px) saturate(145%);
-  backdrop-filter: blur(12px) saturate(145%);
+html[data-optical-tier="specular"] .lg-surface { -webkit-backdrop-filter: blur(var(--lg-surface-blur)) saturate(var(--lg-surface-sat)); backdrop-filter: blur(var(--lg-surface-blur)) saturate(var(--lg-surface-sat)); }
+html[data-optical-tier="specular"] .lg-control { -webkit-backdrop-filter: blur(var(--lg-control-blur)) saturate(var(--lg-control-sat)); backdrop-filter: blur(var(--lg-control-blur)) saturate(var(--lg-control-sat)); }
+html[data-optical-tier="specular"] .lg-lens { -webkit-backdrop-filter: blur(var(--lg-lens-blur)) saturate(var(--lg-lens-sat)); backdrop-filter: blur(var(--lg-lens-blur)) saturate(var(--lg-lens-sat)); }
+html[data-optical-tier="specular"] .lg-modal, html[data-optical-tier="specular"] .lg-popover-glass { -webkit-backdrop-filter: blur(var(--lg-modal-blur)) saturate(var(--lg-modal-sat)); backdrop-filter: blur(var(--lg-modal-blur)) saturate(var(--lg-modal-sat)); }
+
+@supports not (backdrop-filter: blur(1px)) {
+  :root { --workspace-glass-bg: var(--fv-bg-canvas); --lg-surface-bg: var(--fv-bg-raised); --lg-control-bg: var(--fv-bg-canvas); --lg-lens-bg: var(--fv-bg-canvas); --lg-modal-bg: var(--fv-bg-canvas); }
+  :root.dark, [data-theme="dark"] { --workspace-glass-bg: var(--fv-bg-raised); --lg-surface-bg: var(--fv-bg-raised); --lg-control-bg: var(--fv-bg-raised); --lg-lens-bg: var(--fv-bg-raised); --lg-modal-bg: var(--fv-bg-raised); }
+  [data-glass-tone="dark"] { --workspace-glass-bg: var(--fv-fixed-dark-bg-raised); --lg-surface-bg: var(--fv-fixed-dark-bg-raised); --lg-control-bg: var(--fv-fixed-dark-bg-raised); --lg-lens-bg: var(--fv-fixed-dark-bg-raised); --lg-modal-bg: var(--fv-fixed-dark-bg-raised); }
 }
-html[data-optical-tier="specular"] .lg-popover-glass {
-  -webkit-backdrop-filter: blur(14px) saturate(155%);
-  backdrop-filter: blur(14px) saturate(155%);
+@media (prefers-reduced-transparency: reduce) {
+  :root { --workspace-glass-bg: var(--fv-bg-canvas); --lg-surface-bg: var(--fv-bg-raised); --lg-control-bg: var(--fv-bg-canvas); --lg-lens-bg: var(--fv-bg-canvas); --lg-modal-bg: var(--fv-bg-canvas); }
+  :root.dark, [data-theme="dark"] { --workspace-glass-bg: var(--fv-bg-raised); --lg-surface-bg: var(--fv-bg-raised); --lg-control-bg: var(--fv-bg-raised); --lg-lens-bg: var(--fv-bg-raised); --lg-modal-bg: var(--fv-bg-raised); }
+  [data-glass-tone="dark"] { --workspace-glass-bg: var(--fv-fixed-dark-bg-raised); --lg-surface-bg: var(--fv-fixed-dark-bg-raised); --lg-control-bg: var(--fv-fixed-dark-bg-raised); --lg-lens-bg: var(--fv-fixed-dark-bg-raised); --lg-modal-bg: var(--fv-fixed-dark-bg-raised); }
 }
 
 /* ── ZERO-FLICKER InkWritingLock + Local Proximity Avoidance ──────────────── */
@@ -339,11 +346,10 @@ html[data-ink-lock="writing"] .lg-lens::after {
 }
 .is-proximity-faded {
   opacity: 0.14 !important;
-  pointer-events: none !important;
 }
 .lg-seg { position: relative; isolation: isolate; display: inline-flex; border-radius: var(--r-pill); background: var(--lg-track-bg); }
 .lg-seg > button { position: relative; z-index: 2; background: transparent; border: 0; }
-.lg-btn-prominent { background: var(--lg-prominent-bg); color: #fff; border: 0; border-radius: var(--r-pill); box-shadow: inset 0 0.5px 0 rgba(255,255,255,.36), 0 1px 3px rgba(0,0,0,.12); }
+.lg-btn-prominent { background: var(--lg-prominent-bg); color: var(--lg-prominent-fg); border: 0; border-radius: var(--r-pill); box-shadow: inset 0 0.5px 0 rgba(255,255,255,.36), 0 1px 3px rgba(0,0,0,.12); }
 .lg-seg .lg-sel-lens { position: absolute; inset-block: 0; border-radius: inherit; background: var(--lg-seg-thumb-bg); pointer-events: none; }
 .lg-seg .lg-sel-lens.is-liquid-open { background: var(--lg-seg-thumb-open); }
 

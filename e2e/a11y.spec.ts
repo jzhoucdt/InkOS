@@ -30,6 +30,9 @@ async function openWorkspaceCanvas(page: Page) {
   const createButton = page.getByRole('button', { name: '新建工作区' }).first();
   await createButton.waitFor({ state: 'visible', timeout: 15_000 });
   await createButton.click();
+  const confirmButton = page.getByRole('button', { name: '创建并进入' });
+  await confirmButton.waitFor({ state: 'visible', timeout: 15_000 });
+  await confirmButton.click();
   await page.locator('.ink-canvas[role="region"]').first().waitFor({ state: 'visible', timeout: 15_000 });
 }
 

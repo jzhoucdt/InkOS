@@ -725,7 +725,8 @@ export function mountOwnerCollabRoom(config: SyncConfig, initialShare: ShareSumm
   let unmount: () => Promise<void>;
   function connect(share: ShareSummary) {
     const cachedToken = readShareToken(share.id);
-    const client = new CollabRoomClient({ ...config, mode: 'owner', shareId: share.id, nickname });
+    const avatarUrl = useInkStore.getState().workspaceSettings.accountProfile?.avatarUrl;
+    const client = new CollabRoomClient({ ...config, mode: 'owner', shareId: share.id, nickname, avatarUrl });
     const detach = bindCollabRoom(client, config.serverUrl, { mode: 'owner', share });
     useInkStore.getState().setCollaborationPolicy({ isSharedWorkspace: true,
       protectOwnerLayer: share.protect_owner_layer ?? false,
@@ -831,7 +832,8 @@ export function prepareGuestCollabRoom(options: GuestRoomOptions & { onSnapshotR
     let baseline = store.getState();
     const storage = openGuestInkDb();
     const { db } = storage;
-    const client = new CollabRoomClient({ mode: 'guest', serverUrl, token, sessionToken, nickname, cursor: bootstrap.cursor });
+    const avatarUrl = useInkStore.getState().workspaceSettings.accountProfile?.avatarUrl;
+    const client = new CollabRoomClient({ mode: 'guest', serverUrl, token, sessionToken, nickname, cursor: bootstrap.cursor, avatarUrl });
     let unpin: (() => void) | undefined;
     let detach: (() => void) | undefined;
     let stopCache: (() => void) | undefined;

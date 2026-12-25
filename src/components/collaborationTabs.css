@@ -5,7 +5,20 @@
 .ink-collab-tab button:first-child { max-width: 190px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ink-collab-shell { display: flex; flex-direction: column; height: 100dvh; color: var(--ink-text-primary); background: var(--ink-bg); }
 .ink-collab-shell-bar { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--ink-border); z-index: 40; flex-shrink: 0; }
+.ink-collab-shell-bar:has(> .ink-collab-window-controls) {
+  position: relative;
+  padding: 14px calc(var(--folven-native-controls-space, 110px) + 12px) 8px 12px;
+  --folven-native-controls-space: 110px;
+  isolation: isolate;
+}
+.ink-collab-window-controls { position: fixed; top: 14px; right: 0; z-index: 61; }
 .ink-collab-shell-content { flex: 1; min-height: 0; overflow: hidden; }
 .shared-embedded { height: 100%; }
 .shared-embedded .ink-app { height: 100%; }
+
+@media (max-width: 767px) {
+  .ink-collab-shell-bar:has(> .ink-collab-window-controls) {
+    --folven-native-controls-space: 90px;
+  }
+}
 .shared-embedded .shared-landing { min-height: 100%; }

@@ -1,19 +1,76 @@
 .folven-window-drag-region {
-  position: absolute;
+  position: fixed;
   z-index: 0;
-  inset: 0;
+  top: 0;
+  right: var(--folven-native-controls-space, 0px);
+  left: 0;
+  height: 14px;
   pointer-events: auto;
+  touch-action: none;
   user-select: none;
 }
 
-/* Cover the gaps between header controls with a direct Tauri drag target. */
+.folven-window-drag-region[data-window-drag-mode="native-region"] {
+  -webkit-app-region: drag;
+  app-region: drag;
+}
+
+/* Keep hit areas around controls and overlays while leaving layout-only boxes transparent to dragging. */
+.folven-window-controls,
+.folven-window-controls > button,
+header:has(> .folven-window-drag-region) > :not(.folven-window-drag-region, .lib-topbar-actions),
+.folven-window-drag-host:has(> .folven-window-drag-region) > :not(.folven-window-drag-region, .lg-refract-backdrop, .ink-popout-workspace, .ink-popout-loading),
+.shared-standalone-shell:has(> .folven-window-drag-region) > :not(.folven-window-drag-region, .shared-landing, .shared-app),
+.lib-primary-actions > button,
+.lib-utility-capsule,
+.ink-popout-header,
+.shared-toolbar,
+.shared-card,
+.zen-exit-pill,
+dialog,
+.ink-popover-panel,
+.ink-spotlight-backdrop,
+.ink-spotlight-scrim,
+#aliyunCaptcha-mask,
+#aliyunCaptcha-window-popup,
+[data-no-drag] {
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}
+
+/* The modal backdrop receives clicks across the entire WebView. */
+:root:has(dialog:modal, dialog[data-cloud-captcha]) .folven-window-drag-region[data-window-drag-mode="native-region"] {
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}
+
+.folven-window-drag-host:has(> .folven-window-drag-region) {
+  isolation: isolate;
+}
+
+.folven-window-drag-host:has(> .folven-window-drag-region) > .folven-window-drag-region {
+  z-index: 0;
+}
+
+.folven-window-drag-host:has(> .folven-window-drag-region) > :not(.folven-window-drag-region, .folven-window-controls) {
+  z-index: 1;
+}
+
+/* Keep native controls and view content above the drag target. */
 header:has(> .folven-window-drag-region) {
   isolation: isolate;
 }
 
-header:has(> .folven-window-drag-region) > :not(.folven-window-drag-region) {
-  position: relative;
+header:has(> .folven-window-drag-region) > :not(.folven-window-drag-region, .folven-window-controls) {
   z-index: 1;
+}
+
+:where(.ink-launch-window-controls, .ink-collab-window-controls, .ink-popout-window-controls,
+  .shared-window-controls, .zen-window-controls) {
+  position: fixed;
+  top: 14px;
+  right: 0;
+  z-index: 61;
 }
 
 .folven-window-controls {
@@ -55,9 +112,58 @@ header.ink-top-bar:has(> .ws-window-controls) {
   padding-right: var(--folven-native-controls-space);
 }
 
-.ink-top-bar > .ws-window-controls {
+/* Keep native chrome out of the flex row. The extra :has() qualifier gives
+   this rule higher specificity than the drag-region stacking rule above. */
+header.ink-top-bar:has(> .ws-window-controls) > .ws-window-controls {
   position: absolute;
   right: 0;
+  top: 50%;
+  z-index: 1;
+  transform: translateY(-50%);
+}
+
+/* Bookshelf chrome uses the same direct drag surface as the workspace. Keep
+   controls pinned to the header edge and reserve their width in the layout. */
+header.lib-floating-topbar:has(> .folven-window-controls) {
+  --folven-native-controls-space: 110px;
+  padding-right: var(--folven-native-controls-space);
+}
+
+header.lib-floating-topbar:has(> .folven-window-controls) > .folven-window-controls {
+  position: absolute;
+  top: 50%;
+  right: -28px;
+  z-index: 1;
+  transform: translateY(-50%);
+}
+
+/* The 14px edge band also owns empty space inside the desktop top bars. */
+header.ink-top-bar[data-workspace-stage="true"] > .folven-window-drag-region {
+  position: absolute;
+  top: -14px;
+  right: calc(-12px + var(--folven-native-controls-space, 0px));
+  bottom: 0;
+  left: -12px;
+  height: auto;
+}
+
+header.lib-floating-topbar > .folven-window-drag-region {
+  position: absolute;
+  top: -14px;
+  right: calc(-28px + var(--folven-native-controls-space, 0px));
+  bottom: 0;
+  left: -284px;
+  height: auto;
+}
+
+header.lib-mobile-topbar > .folven-window-drag-region,
+header.ink-session-revoked-topbar > .folven-window-drag-region {
+  position: absolute;
+  top: 0;
+  right: var(--folven-native-controls-space, 0px);
+  bottom: 0;
+  left: 0;
+  height: auto;
 }
 
 @media (min-width: 480px) {
@@ -72,14 +178,38 @@ header.ink-top-bar:has(> .ws-window-controls) {
   }
 
   .lib-floating-topbar > .folven-window-controls {
-    grid-area: 1 / 3;
     min-height: 32px;
   }
 
   .lib-floating-topbar > .folven-window-controls > button { height: 26px; }
+
+  header.lib-floating-topbar:has(> .folven-window-controls) > .folven-window-controls {
+    /* The medium bookshelf header has a second action row. Align chrome to
+       the first row instead of centering across both rows. Keep it on the
+       window edge while the header itself is inset by 28px. */
+    top: 16px;
+  }
+
+  header.lib-floating-topbar:has(> .folven-window-controls) .lib-primary-actions {
+    /* Row 2 sits below the native window controls, so reclaim that width. */
+    margin-right: calc(-1 * var(--folven-native-controls-space));
+  }
 }
 
 @media (max-width: 767px) {
   .folven-window-controls { --folven-window-button-width: 26px; }
   header.ink-top-bar:has(> .ws-window-controls) { --folven-native-controls-space: 90px; }
+
+  header.lib-mobile-topbar:has(> .folven-window-controls) {
+    --folven-native-controls-space: 90px;
+    padding-right: calc(16px + var(--folven-native-controls-space));
+  }
+
+  header.lib-mobile-topbar:has(> .folven-window-controls) > .folven-window-controls {
+    position: absolute;
+    top: 50%;
+    right: 0;
+    z-index: 1;
+    transform: translateY(-50%);
+  }
 }

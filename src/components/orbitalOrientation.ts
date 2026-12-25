@@ -1,4 +1,19 @@
 import { PRISM_ANGLE_MAX, PRISM_ANGLE_MIN, PRISM_STOPS } from './colorWheelPalette';
+import type { CanvasTargetId } from '../types/ink';
+
+const WRITABLE_PEN_TARGET_KINDS = new Set(['canvas', 'pdf', 'docx', 'companion']);
+
+export function resolvePenWheelTarget(
+  focusedKind: string | undefined,
+  focusedTarget: CanvasTargetId | null | undefined,
+  lastWritableTarget: CanvasTargetId | undefined,
+  visibleWritableTargets: readonly CanvasTargetId[],
+): CanvasTargetId | undefined {
+  if (focusedKind && WRITABLE_PEN_TARGET_KINDS.has(focusedKind)) return focusedTarget ?? undefined;
+  if (!visibleWritableTargets.length) return undefined;
+  if (lastWritableTarget && visibleWritableTargets.includes(lastWritableTarget)) return lastWritableTarget;
+  return visibleWritableTargets[0];
+}
 
 export const ORBITAL_GEOMETRY = {
   primary: 0, history: 76, quick: 156, size: 184, opacity: 159, smoothing: 134,

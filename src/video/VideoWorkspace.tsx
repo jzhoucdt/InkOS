@@ -1,5 +1,6 @@
 import { ArrowUpRight, Camera, Cloud, CloudOff, Download, Maximize, Minimize, MonitorPlay, Pause, Play, Repeat2, RotateCcw, Volume2, VolumeX, X } from 'lucide-react';
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { allowsSingleKeyShortcuts, isShortcutBlocked } from '../canvas/canvasInteraction';
 import { suiteConfig } from '../config/suiteConfig';
 import { buildDesktopDeepLinkUrl } from '../runtime/deepLink';
 import { openExternalUrl } from '../runtime/externalUrl';
@@ -26,7 +27,7 @@ const rates = [0.5, 0.75, 1, 1.25, 1.5, 2, 2.5, 3].map((value) => ({
 const AUTO_HIDE_MS = 2500;
 const mediaEvents = [
   'loadedmetadata', 'durationchange', 'canplay', 'progress', 'timeupdate', 'seeked',
-  'play', 'pause', 'ended', 'ratechange', 'volumechange', 'error', 'click',
+  'play', 'playing', 'pause', 'ended', 'ratechange', 'volumechange', 'error', 'stalled', 'waiting', 'click',
 ];
 
 export function playbackConfig() {
@@ -91,6 +92,15 @@ function VideoPlayer({ workspaceId, paneId, resource, readOnly, getCanvasCenter,
   const stream = useRef<ReturnType<typeof createExternalVideoRangeSource> | ReturnType<typeof createVideoRangeSource> | null>(null);
   const pendingJump = useRef<number | undefined>(undefined);
   const resumeApplied = useRef(false);
+  const recoveryTime = useRef<number | null>(null);
+  const pausedAtRef = useRef<number | null>(null);
+  const playbackIntended = useRef(false);
+  const recoveryAttempts = useRef(0);
+  const recoveryPromise = useRef<Promise<void> | null>(null);
+  const stallTimer = useRef<number | undefined>(undefined);
+  const stablePlaybackTimer = useRef<number | undefined>(undefined);
+  const recoverySequence = useRef(0);
+  const lastValidTime = useRef(0);
   const lastSavedAt = useRef(0);
   const lastPosition = useRef<{ currentTime: number; duration: number; ended: boolean }>({
     currentTime: 0, duration: 0, ended: false,
@@ -187,6 +197,8 @@ function VideoPlayer({ workspaceId, paneId, resource, readOnly, getCanvasCenter,
 
   const persistPosition = useCallback((currentTime: number, totalDuration: number, force = false) => {
     if (!Number.isFinite(currentTime) || currentTime < 0) return;
+    if (currentTime === 0 && lastValidTime.current > 0) return;
+    if (currentTime > 0) lastValidTime.current = currentTime;
     const validDuration = Number.isFinite(totalDuration) && totalDuration > 0 ? totalDuration : 0;
     if (isNearVideoEnd(currentTime, validDuration)) {
       lastPosition.current = { currentTime: 0, duration: validDuration, ended: true };
@@ -201,6 +213,28 @@ function VideoPlayer({ workspaceId, paneId, resource, readOnly, getCanvasCenter,
     saveVideoResumePosition(resumeKeys, currentTime, validDuration);
   }, [resumeKeys]);
 
+  const captureResumeTime = useCallback(() => {
+    const video = player.current;
+    const currentTime = video && Number.isFinite(video.currentTime) && video.currentTime > 0
+      ? video.currentTime
+      : lastValidTime.current || lastPosition.current.currentTime;
+    const totalDuration = video && Number.isFinite(video.duration) ? video.duration : lastPosition.current.duration;
+    if (currentTime > 0) {
+      recoveryTime.current = currentTime;
+      persistPosition(currentTime, totalDuration, true);
+    }
+    return currentTime;
+  }, [persistPosition]);
+
+  useEffect(() => {
+    if (!playing) return;
+    const timer = window.setInterval(() => {
+      const video = player.current;
+      if (video && video.currentTime > 0) persistPosition(video.currentTime, video.duration, true);
+    }, 3000);
+    return () => window.clearInterval(timer);
+  }, [persistPosition, playing]);
+
   useEffect(() => {
     const flush = () => {
       const video = player.current;
@@ -209,6 +243,8 @@ function VideoPlayer({ workspaceId, paneId, resource, readOnly, getCanvasCenter,
           clearVideoResumePosition(resumeKeys);
         } else if (video.currentTime > 0) {
           saveVideoResumePosition(resumeKeys, video.currentTime, video.duration);
+        } else if (lastValidTime.current > 0) {
+          saveVideoResumePosition(resumeKeys, lastValidTime.current, lastPosition.current.duration);
         }
         return;
       }
@@ -263,10 +299,75 @@ function VideoPlayer({ workspaceId, paneId, resource, readOnly, getCanvasCenter,
     return () => window.clearTimeout(timer);
   }, [resumeToast]);
 
-  function play(video: HTMLVideoElement) {
-    void video.play().catch(() => {
+  async function play(video: HTMLVideoElement) {
+    const streamHandle = stream.current;
+    const pausedLongEnough = pausedAtRef.current !== null && Date.now() - pausedAtRef.current >= 60_000;
+    const nearExpiry = streamHandle?.expiresAt !== undefined && streamHandle.expiresAt - Date.now() <= 60_000;
+    if ((pausedLongEnough || nearExpiry) && streamHandle?.forceRenew) {
+      if (recoveryPromise.current) await recoveryPromise.current.catch(() => undefined);
+      else {
+        const currentTime = video.currentTime;
+        const renewal = streamHandle.forceRenew();
+        recoveryPromise.current = renewal;
+        try { await renewal; } catch { /* Playback recovery handles renewal failures. */ }
+        finally { if (recoveryPromise.current === renewal) recoveryPromise.current = null; }
+        if (currentTime > 0 && video.currentTime === 0) video.currentTime = currentTime;
+      }
+    }
+    void video.play().then(() => { pausedAtRef.current = null; }).catch(() => {
       if (video === player.current) setFeedback('请点击播放继续');
     });
+  }
+
+  async function recoverPlayback(video: HTMLVideoElement) {
+    if (video !== player.current || recoveryPromise.current) return recoveryPromise.current ?? undefined;
+    if (recoveryAttempts.current >= 2) {
+      setError(provider ? externalError : '视频连接已断开，请重试');
+      return;
+    }
+    recoveryAttempts.current += 1;
+    const wasPlaying = playbackIntended.current || (!video.paused && !video.ended);
+    const currentTime = video.currentTime > 0 ? video.currentTime : lastValidTime.current;
+    captureResumeTime();
+    const source = stream.current;
+    const run = (async () => {
+      try {
+        await source?.forceRenew?.();
+        if (video !== player.current) return;
+        const renewedVideo = standby.current;
+        const currentSrc = renewedVideo?.getAttribute('src') ?? renewedVideo?.src ?? video.getAttribute('src') ?? video.src;
+        if (!currentSrc) throw new Error('Missing video source');
+        dropStandby();
+        const url = new URL(currentSrc, window.location.href);
+        url.searchParams.set('r', String(++recoverySequence.current));
+        const restored = () => {
+          if (video !== player.current) return;
+          if (currentTime > 0 && Number.isFinite(video.duration) && currentTime < video.duration) {
+            video.currentTime = currentTime;
+            lastValidTime.current = currentTime;
+            setTime(currentTime);
+          }
+          if (wasPlaying) void video.play().catch(() => undefined);
+        };
+        video.addEventListener('loadedmetadata', restored, { once: true });
+        video.src = url.href;
+        video.load();
+      } catch (reason) {
+        const terminal = reason instanceof ExternalDriveError &&
+          (reason.code === 'DESKTOP_REQUIRED' || [401, 403, 404].includes(reason.status));
+        if (terminal || recoveryAttempts.current >= 2) {
+          if (reason instanceof ExternalDriveError && reason.code === 'DESKTOP_REQUIRED') showDesktopHandoff();
+          else setError(provider ? externalError : '视频连接已断开，请重试');
+        } else {
+          window.clearTimeout(stallTimer.current);
+          stallTimer.current = window.setTimeout(() => {
+            if (playbackIntended.current && !video.ended) void recoverPlayback(video);
+          }, 2000);
+        }
+      }
+    })().finally(() => { recoveryPromise.current = null; });
+    recoveryPromise.current = run;
+    return run;
   }
 
   function jump(video: HTMLVideoElement): boolean {
@@ -284,9 +385,11 @@ function VideoPlayer({ workspaceId, paneId, resource, readOnly, getCanvasCenter,
   function applySavedResume(video: HTMLVideoElement) {
     if (resumeApplied.current) return;
     resumeApplied.current = true;
-    const saved = readVideoResumePosition(resumeKeys, video.duration);
+    const saved = recoveryTime.current ?? readVideoResumePosition(resumeKeys, video.duration);
+    recoveryTime.current = null;
     if (saved === null) return;
     video.currentTime = saved;
+    lastValidTime.current = saved;
     setTime(saved);
     lastPosition.current = {
       currentTime: saved,
@@ -302,6 +405,8 @@ function VideoPlayer({ workspaceId, paneId, resource, readOnly, getCanvasCenter,
       video.currentTime = 0;
     }
     setTime(0);
+    recoveryTime.current = null;
+    lastValidTime.current = 0;
     lastPosition.current = { currentTime: 0, duration: video?.duration ?? duration, ended: true };
     clearVideoResumePosition(resumeKeys);
     setResumeToast(null);
@@ -359,6 +464,8 @@ function VideoPlayer({ workspaceId, paneId, resource, readOnly, getCanvasCenter,
   }
 
   function resetSource() {
+    captureResumeTime();
+    resumeApplied.current = false;
     dropStandby();
     const entry = pooled.current;
     if (entry) {
@@ -429,24 +536,15 @@ function VideoPlayer({ workspaceId, paneId, resource, readOnly, getCanvasCenter,
   function handleMediaError(video: HTMLVideoElement) {
     const url = video.getAttribute('src');
     if (!url) return;
-    if (video.crossOrigin && /^https?:/.test(url)
-      && (!provider || new URL(url).origin !== window.location.origin)) {
-      video.removeAttribute('crossorigin');
-      video.load();
+    const source = stream.current;
+    if (provider === 'baidu' && source?.checkDesktopRequired) {
+      void source.checkDesktopRequired(url).then((required) => {
+        if (required) showDesktopHandoff();
+        else void recoverPlayback(video);
+      }).catch(() => { void recoverPlayback(video); });
       return;
     }
-    const source = stream.current;
-    const reportError = () => {
-      if (video !== player.current && video !== standby.current) return;
-      if (video.getAttribute('src') !== url) return;
-      if (provider) setError(externalError);
-      else if (video === player.current) setError('视频格式不受支持或连接已中断');
-    };
-    if (provider === 'baidu' && source && 'checkDesktopRequired' in source) {
-      void source.checkDesktopRequired(url).then((required) => {
-        if (!required && source === stream.current) reportError();
-      });
-    } else reportError();
+    void recoverPlayback(video);
   }
 
   function handleMediaEvent({ type, target }: Event) {
@@ -464,14 +562,43 @@ function VideoPlayer({ workspaceId, paneId, resource, readOnly, getCanvasCenter,
         updateBuffered(target);
         setDuration(Number.isFinite(target.duration) ? target.duration : 0);
         break;
+      case 'canplay':
+        if (!jump(target)) applySavedResume(target);
+        break;
       case 'durationchange': setDuration(Number.isFinite(target.duration) ? target.duration : 0); break;
       case 'progress': updateBuffered(target); break;
       case 'timeupdate': updateTime(target); break;
       case 'seeked': updateTime(target, true); break;
-      case 'play': setPlaying(true); break;
+      case 'play': playbackIntended.current = true; setPlaying(true); break;
+      case 'playing':
+        pausedAtRef.current = null;
+        playbackIntended.current = true;
+        window.clearTimeout(stallTimer.current);
+        window.clearTimeout(stablePlaybackTimer.current);
+        stablePlaybackTimer.current = window.setTimeout(() => { recoveryAttempts.current = 0; }, 3000);
+        setPlaying(true);
+        break;
       case 'pause':
+        pausedAtRef.current = Date.now();
+        playbackIntended.current = false;
+        window.clearTimeout(stallTimer.current);
         setPlaying(false);
         persistPosition(target.currentTime, target.duration, true);
+        break;
+      case 'stalled':
+      case 'waiting':
+        captureResumeTime();
+        if (!target.paused && !target.ended && !target.seeking) {
+          window.clearTimeout(stallTimer.current);
+          stallTimer.current = window.setTimeout(() => {
+            if (!target.paused && !target.ended && !target.seeking) void recoverPlayback(target);
+          }, 5000);
+        }
+        break;
+      case 'error':
+        window.clearTimeout(stallTimer.current);
+        captureResumeTime();
+        handleMediaError(target);
         break;
       case 'ended':
         setPlaying(false);
@@ -481,7 +608,6 @@ function VideoPlayer({ workspaceId, paneId, resource, readOnly, getCanvasCenter,
         break;
       case 'ratechange':
       case 'volumechange': updateAudio(target); break;
-      case 'error': handleMediaError(target); break;
       case 'click':
         if (target.paused) play(target);
         else target.pause();
@@ -505,6 +631,7 @@ function VideoPlayer({ workspaceId, paneId, resource, readOnly, getCanvasCenter,
     if (video.volume !== volume) video.volume = volume;
     if (video.muted !== muted) video.muted = muted;
     resumeApplied.current = Boolean(src && (currentTime > 0 || video.readyState));
+    lastValidTime.current = currentTime > 0 ? currentTime : lastValidTime.current;
     lastSavedAt.current = 0;
     setHasSource(Boolean(src));
     setTime(video.currentTime);
@@ -514,6 +641,9 @@ function VideoPlayer({ workspaceId, paneId, resource, readOnly, getCanvasCenter,
     updateBuffered(video);
     if (wasPlaying && video.paused) play(video);
     return () => {
+      captureResumeTime();
+      window.clearTimeout(stallTimer.current);
+      window.clearTimeout(stablePlaybackTimer.current);
       for (const event of mediaEvents) container.removeEventListener(event, receive, true);
       dropStandby();
       releaseVideoElement(poolKey, entry);
@@ -525,7 +655,7 @@ function VideoPlayer({ workspaceId, paneId, resource, readOnly, getCanvasCenter,
       player.current = null;
       pooled.current = null;
     };
-  }, [poolKey, resumeKeys]);
+  }, [captureResumeTime, poolKey, resumeKeys]);
 
   const autoHide = playing && !error && !desktopRequired && !overlayHovered && !scrubbing && !speedOpen;
   const revealControls = useCallback(() => {
@@ -573,10 +703,9 @@ function VideoPlayer({ workspaceId, paneId, resource, readOnly, getCanvasCenter,
         void exitFullscreen();
         return;
       }
-      const target = event.target;
-      const editable = target instanceof HTMLElement && (target.isContentEditable
-        || Boolean(target.closest('input, textarea, select, [contenteditable=""], [contenteditable="true"]')));
-      if (event.key.toLowerCase() !== 'f' || event.ctrlKey || event.metaKey || event.altKey || editable) return;
+      if (event.key.toLowerCase() !== 'f' || event.ctrlKey || event.metaKey || event.altKey
+        || isShortcutBlocked(event)
+        || !allowsSingleKeyShortcuts(useInkStore.getState().workspaceSettings)) return;
       event.preventDefault();
       if (fullscreenRef.current) void exitFullscreen();
       else void enterFullscreen();
@@ -662,6 +791,7 @@ function VideoPlayer({ workspaceId, paneId, resource, readOnly, getCanvasCenter,
       {error && <LiquidSurface role="alert" tier="modal" className="video-source-notice" darkTone>
         <span>{error}</span>
         <LiquidPillButton size="sm" onClick={() => {
+          recoveryAttempts.current = 0;
           stream.current?.dispose(true);
           resetSource();
           setError('');
@@ -720,7 +850,8 @@ function VideoPlayer({ workspaceId, paneId, resource, readOnly, getCanvasCenter,
             setVolume(value);
             setMuted(false);
           }} />
-        <LiquidSelect value={String(rate)} aria-label="播放速度" size="sm" options={rates} onChange={(selected) => {
+        <LiquidSelect value={String(rate)} aria-label="播放速度" size="sm" className="video-speed-select-trigger"
+          menuClassName="video-speed-select-menu" options={rates} onChange={(selected) => {
           const value = Number(selected);
           if (player.current) player.current.playbackRate = value;
           setRate(value);

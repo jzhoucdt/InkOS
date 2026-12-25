@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 256 256">
+  <g>
+    <path d="M58 56 H124 Q126 56 126 58 V75 Q126 77 124 77 H77 V124 Q77 126 75 126 H58 Q56 126 56 124 V58 Q56 56 58 56 Z" fill="#FFFFFF" />
+    <path d="M198 200 H132 Q130 200 130 198 V181 Q130 179 132 179 H179 V132 Q179 130 181 130 H198 Q200 130 200 132 V198 Q200 200 198 200 Z" fill="#FFFFFF" />
+    <line x1="106" y1="150" x2="150" y2="106" stroke="#C98954" stroke-width="22" stroke-linecap="square" />
+  </g>
+</svg>

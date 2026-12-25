@@ -286,7 +286,11 @@ describe('Wave 3B workspace UI', () => {
     expect(mount.textContent).not.toContain('无限白板');
     expect(useInkStore.getState().documents).toEqual([]);
     expect(await inkDb.documents.count()).toBe(0);
-    await act(async () => { button('新建工作区').click(); await flushLibrary(); });
+    await act(() => button('新建工作区').click());
+    const initCard = document.querySelector('[role="dialog"]')!;
+    expect(initCard).not.toBeNull();
+    expect(await inkDb.documents.count()).toBe(0);
+    await act(async () => { button('创建并进入', initCard).click(); await flushLibrary(); });
     expect(mount.textContent).toContain('未命名工作区');
     expect(await inkDb.documents.count()).toBe(1);
   });

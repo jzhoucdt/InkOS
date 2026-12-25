@@ -1,12 +1,11 @@
 # 素幅 · Folven Canvas
 
-<p align="center"><img src="docs/assets/hero-banner.png" width="100%" alt="素幅 · Folven Canvas 公测版" /></p>
+<p align="center"><img src="docs/assets/hero-banner.png" width="100%" alt="素幅 · Folven Canvas 桌面端与移动端" /></p>
 
 <p align="center"><strong>把多份 PDF、网课视频、网页、笔记和手写放进同一张画布，并按「位置」互相链接。</strong><br>
 0 登录、本地优先，开源跨端（Windows / Web / Android）；AI 可读懂你的手写与页边，但只写进独立图层，一键就能全部撤销。</p>
 
 <p align="center">
-  <a href="https://github.com/jzhoucdt/folven-canvas/releases"><img src="https://img.shields.io/badge/status-Public%20Beta-8f5c36?style=flat-square" alt="Public Beta" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0--only-18181B?style=flat-square" alt="AGPL-3.0-only 许可证" /></a>
   <a href="#本地优先与离线同步"><img src="https://img.shields.io/badge/本地优先-0%20登录-3F3F46?style=flat-square" alt="本地优先 / 0 登录" /></a>
   <a href="#空间-mcp-工具"><img src="https://img.shields.io/badge/MCP-18%20Native%20Tools-18181B?style=flat-square" alt="18 个原生 MCP 工具" /></a>
@@ -15,40 +14,57 @@
 
 <p align="center"><strong><a href="#快速开始">快速开始</a></strong> · <a href="#界面画廊">界面画廊</a> · <a href="#多模态工作台">多模态工作台</a> · <a href="#空间-mcp-工具">MCP 工具</a> · <a href="#多人协作与时光机">多人协作</a> · <a href="#自托管与同步">自托管</a> · <a href="https://github.com/jzhoucdt/folven-day">同门：行板</a> · <a href="./README.md">English</a></p>
 
-> **Public Beta（公开测试）**。PDF 阅读、扩页、手写和导出已能满足日常研读。<br>
-> 实时协作与同步还在完善，相关格式可能在 1.0 前调整。资料保存在设备上，随时可以导出一份笔记留作升级备份。<br>
+> 本地核心书写、PDF 批注与 `.inkos` 备份导出稳定可用；实时云协作处于 Beta 阶段。<br>
 > 遇到问题，或哪里用起来不顺手？每条反馈我们都会读，欢迎提交 [Issue](https://github.com/jzhoucdt/folven-canvas/issues)。
 
-**Windows** · 双击安装即可离线使用，0 登录。下载见 [GitHub Releases](https://github.com/jzhoucdt/folven-canvas/releases)。<br>
-**Web / Android** · 从源码在本地运行 Web。Android 签名 APK 尚未发布，公测期间请按指南自行构建。[Android 构建指南](docs/android-build-setup.md)
+**官方发布渠道** · [Windows 安装包](https://github.com/jzhoucdt/folven-canvas/releases)（可离线使用）和 Web（Docker）。[Android 移动端预览](#android-移动端预览)即将推出。
+
+## 快速开始
+
+### Web（Docker）
+
+```sh
+git clone https://github.com/jzhoucdt/folven-canvas.git && cd folven-canvas
+cp .env.example .env
+docker compose up --build -d
+```
+
+打开 `http://localhost:8000`。在 `.env` 中用 `PORT` 修改端口（默认 `8000`）。数据持久保存在 `inkos-data` 卷中。
+
+默认启用认证（`INKOS_REQUIRE_AUTH=true`）。创建首个账号以初始化服务器，再在 `.env` 中设置 `INKOS_SIGNUP_MODE=closed`，重新运行 `docker compose up -d` 即可关闭公开注册。
+
+[接入 MCP：配置提示词与 HTTP JSON](#空间-mcp-工具) · [桌面端与移动端](#客户端安装)
 
 ## 界面画廊
+
+<p align="center"><a href="docs/assets/hero-ai-margin-demo.gif"><img src="docs/assets/hero-ai-margin-demo.gif" width="100%" alt="扩展页边并书写，AI 在独立图层批注，一键隐藏或撤销" /></a><br>
+<sub>扩展页边并书写 → AI 在独立图层书写 → 一键隐藏或撤销</sub></p>
 
 <p align="center"><a href="docs/assets/showcase-light-dark.png"><img src="docs/assets/showcase-light-dark.png" width="100%" alt="白瓷亮色与黑曜暗色工作区的斜向对比" /></a></p>
 
 <table>
   <tr>
-    <th width="50%">量子力学双栏研读</th>
+    <th width="50%">泰勒级数与页边手写批注</th>
     <th width="50%">线性代数 SVD 推导</th>
   </tr>
   <tr>
-    <td width="50%"><a href="docs/assets/screenshot-workspace-light.png"><img src="docs/assets/screenshot-workspace-light.png" alt="量子力学双栏研读" width="100%"></a></td>
+    <td width="50%"><a href="docs/assets/screenshot-workspace-light.png"><img src="docs/assets/screenshot-workspace-light.png" alt="泰勒级数公式和页边的手写批注" width="100%"></a></td>
     <td width="50%"><a href="docs/assets/screenshot-workspace-linalg-dark.png"><img src="docs/assets/screenshot-workspace-linalg-dark.png" alt="线性代数 SVD 推导" width="100%"></a></td>
   </tr>
   <tr>
-    <th width="50%">Transformer 论文扩页批注</th>
-    <th width="50%">块文档与空间坐标预览</th>
+    <th width="50%">注意力权重与 Q/K/V 草图</th>
+    <th width="50%">傅里叶 PDF、Markdown 与手写笔记</th>
   </tr>
   <tr>
-    <td width="50%"><a href="docs/assets/screenshot-workspace-attention-light.png"><img src="docs/assets/screenshot-workspace-attention-light.png" alt="Transformer 论文扩页批注" width="100%"></a></td>
-    <td width="50%"><a href="docs/assets/screenshot-multimodal-desk.png"><img src="docs/assets/screenshot-multimodal-desk.png" alt="多模态工作台中的块文档、画布与空间链接预览" width="100%"></a></td>
+    <td width="50%"><a href="docs/assets/screenshot-workspace-attention-light.png"><img src="docs/assets/screenshot-workspace-attention-light.png" alt="注意力权重和手绘的 Q/K/V 示意图" width="100%"></a></td>
+    <td width="50%"><a href="docs/assets/screenshot-multimodal-desk.png"><img src="docs/assets/screenshot-multimodal-desk.png" alt="并排显示的傅里叶 PDF、Markdown 笔记和手写内容" width="100%"></a></td>
   </tr>
   <tr>
-    <th width="50%">多人协作 · 三层隔离与时光机</th>
+    <th width="50%">注意力笔记的命名快照与版本历史</th>
     <th width="50%">桌面书架</th>
   </tr>
   <tr>
-    <td width="50%"><a href="docs/assets/screenshot-layers-timemachine.png"><img src="docs/assets/screenshot-layers-timemachine.png" alt="多人实时协作、独立批注层与时光机" width="100%"></a></td>
+    <td width="50%"><a href="docs/assets/screenshot-layers-timemachine.png"><img src="docs/assets/screenshot-layers-timemachine.png" alt="版本历史中显示的注意力笔记命名快照" width="100%"></a></td>
     <td width="50%"><a href="docs/assets/screenshot-bookshelf-light.png"><img src="docs/assets/screenshot-bookshelf-light.png" alt="桌面书架" width="100%"></a></td>
   </tr>
 </table>
@@ -78,22 +94,44 @@
 
 <p align="center"><a href="docs/assets/card-mcp.png"><img src="docs/assets/card-mcp.png" width="100%" alt="18 个原生 MCP 工具与独立 AI 批注层" /></a></p>
 
-MCP 依赖服务端 `/mcp` 端点运行，纯本机离线模式不可用；支持在本机或服务器自托管服务端，或接入织野云（Folven Cloud）后开启。
+在 **设置 → MCP 访问令牌** 中创建用户令牌，或登录后调用 `POST /api/mcp/tokens`。以下提示词可复制给 Claude Code / Codex / Cursor / 豆包 MCP：
+
+```text
+请为当前客户端配置 Folven Canvas MCP，使用 Streamable HTTP。
+先询问我的服务地址，将 /mcp 作为端点，按客户端格式配置 Authorization: Bearer 请求头。
+请指导我在本机填写用户令牌，不要在对话中索取或回显令牌。
+连接后列出工具，用 workspace_overview 验证只读访问，不要修改笔记。
+```
+
+**HTTP 配置示例** · 在本机将示例域名和令牌占位符替换为自己的值。
+
+```json
+{
+  "mcpServers": {
+    "folven-canvas": {
+      "url": "https://canvas.example.com/mcp",
+      "headers": {
+        "Authorization": "Bearer YOUR_USER_ISSUED_MCP_TOKEN"
+      }
+    }
+  }
+}
+```
+
+也可使用[本机 stdio](docs/mcp-setup.md#local-stdio)连接同步数据库。两种方式都无法直接读取仅保存在浏览器里的离线数据。
 
 > 把第 3 节那个公式的推导步骤，写成批注放在页边空白处。
 
 - **一键撤销整批 AI 批注**。AI 的整轮写入可以一起撤销，原有笔迹保持原样。
 - **个人手写字库合成**。用自己的字形制作并导入字体，让 AI 批注也能用你的笔迹风格。[自定义手写字体指南](docs/custom-handwriting-font.md)
 
-18 个原生 MCP 工具覆盖以下工作。
-
-| 能力 | 可以做什么 |
+| 用途 | 18 个原生 MCP 工具 |
 | --- | --- |
-| 工作区与文档 | 查看和管理工作区、文件夹、文档、共享与权限 |
-| 空间与元素查询 | 找到元素和空白区域，解析坐标锚点并管理链接 |
-| PDF 与 OCR 内容提取 | 导入资料，提取 PDF 文本、摘录和手写识别结果 |
-| 独立 AI 图层与批注 | 管理图层和批注，在独立图层修改元素或批量写入 |
-| 快照与批量撤销 | 保存工作区快照，按批次撤销写入 |
+| 工作区与权限 | `manage_folder`, `manage_workspace`, `manage_document`, `manage_share`, `query_permissions`, `workspace_overview` |
+| 空间查询与链接 | `query_elements`, `query_spatial`, `anchor_to`, `manage_links` |
+| 导入与提取 | `import_content`, `extract_content` |
+| 图层、批注与编辑 | `manage_layers`, `manage_annotations`, `mutate_elements`, `batch_edit` |
+| 快照与撤销 | `manage_snapshots`, `revert_batch` |
 
 [MCP 接入指南](docs/mcp-setup.md) · [工具源码](mcp/tools/)
 
@@ -126,15 +164,15 @@ MCP 依赖服务端 `/mcp` 端点运行，纯本机离线模式不可用；支�
 | 原稿、协作与 AI 笔迹三层隔离 | 原始笔迹、协作者和 AI 各自写入独立图层 | 在共享白板或笔记里一起编辑 |
 | 跨平台开源与可迁移格式 | AGPL-3.0-only · Windows / Web / Android · `.inkos` | 用浏览器打开白板，或用本地 Markdown 文件保存笔记 |
 
-## 快速开始
+## 客户端安装
 
 ### Windows 桌面端
 
 下载 Windows 安装包，双击安装后即可离线书写或导入 PDF。[GitHub Releases](https://github.com/jzhoucdt/folven-canvas/releases)
 
-### Android（公测期需自行构建）
+### Android 移动端预览
 
-公测期间尚未发布签名 APK，可以从源码构建并安装。[Android 构建指南](docs/android-build-setup.md)
+窄屏单标签书架布局正在收尾，签名版 Preview APK 即将发布。现在可按 [Android 构建指南](docs/android-build-setup.md)从源码构建。
 
 <details>
 <summary>从源码运行 Web 与桌面端（开发者）</summary>
@@ -144,11 +182,11 @@ MCP 依赖服务端 `/mcp` 端点运行，纯本机离线模式不可用；支�
 ```sh
 git clone https://github.com/jzhoucdt/folven-canvas.git
 cd folven-canvas
-npm install
+npm ci
 npm run dev
 ```
 
-按终端提示的地址打开 Web 端。要启动桌面端，在仓库根目录运行下面的命令。
+在浏览器中打开 `http://localhost:5173`。开发桌面端时，请先停止 Web 开发服务器，Tauri 会在同一端口自动启动 Vite：
 
 ```sh
 npm run tauri:dev
@@ -157,6 +195,10 @@ npm run tauri:dev
 </details>
 
 ## 自托管与同步
+
+### Docker Compose
+
+按[快速开始](#webdocker)启动 Docker Compose。Web 端、同步 API、协作 WebSocket 和 `/mcp` 共用同一端口。
 
 ### 发给 AI 一键部署 Docker 自托管服务
 
@@ -173,6 +215,17 @@ FastAPI 服务端默认使用 SQLite 和本地文件存储，也支持 PostgreSQ
 
 ```sh
 python -m pip install -r server/requirements.txt
+```
+
+如需启用 `/mcp` 端点，请在启动 FastAPI 前额外安装以下两组依赖：
+
+```sh
+python -m pip install -r mcp/requirements.txt -r mcp/requirements-http.txt
+```
+
+启动 API 服务，默认地址为 `http://127.0.0.1:8000`：
+
+```sh
 python -m server.app
 ```
 
@@ -181,13 +234,13 @@ python -m server.app
 ## 同门 · 织野套件
 
 我们也做了行板，把日历、任务、专注和习惯记录放在一个本地优先的应用里。<br>
-v1.0.0 正式版提供 42 个原生 MCP 工具。[**行板 · Folven Day**](https://github.com/jzhoucdt/folven-day)
+[**行板 · Folven Day**](https://github.com/jzhoucdt/folven-day)
 
 ## 社区与致谢
 
 谢谢 LINUX DO 社区的朋友愿意把素幅用到自己的研读里，也愿意告诉我们哪里还不顺手。谢谢维护手写、PDF 渲染、公式排版和桌面开发工具的开源作者，让我们能在你们的工作上继续做下去。
 
-[开源致谢](ACKNOWLEDGEMENTS.md) · [第三方许可声明](THIRD_PARTY_NOTICES.md)
+[开源致谢](ACKNOWLEDGEMENTS.md) · [第三方许可声明](THIRD_PARTY_NOTICES.md) · [商标政策](TRADEMARKS.md)
 
 <p align="center">
     <a href="https://linux.do">
@@ -196,6 +249,7 @@ v1.0.0 正式版提供 42 个原生 MCP 工具。[**行板 · Folven Day**](http
 
 ## 许可证与版权
 
-素幅依据 GNU Affero 通用公共许可证第 3 版（**AGPL-3.0-only**）发布。[许可证全文](LICENSE)
+素幅依据 GNU Affero 通用公共许可证第 3 版（**AGPL-3.0-only**）发布。[许可证全文](LICENSE) · [第三方许可与随附资源](THIRD_PARTY_NOTICES.md#6-随附资源与附加声明)
 
-运营主体 · 折跃（南京）科技有限公司
+运营主体：折跃（南京）科技有限公司<br>
+特别鸣谢：杰鸣（杭州）科技有限公司提供技术与资金支持

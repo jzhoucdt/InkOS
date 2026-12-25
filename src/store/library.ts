@@ -40,7 +40,7 @@ import { addResourceToConfig, addWorkspaceGroupToConfig, collectWorkspaceDocIds,
   deleteWorkspaceGroupFromConfig, dockTabForResource, extractShortLabel, getDockResources, isTopLevelWorkspace, legacyCanvasContentCandidates,
   moveWorkspaceGroupInConfig, moveWorkspaceResourceInConfig,
   removeResourceFromConfig, renameResourceInConfig, renameWorkspaceGroupInConfig, reorderResourcesInConfig,
-  promoteLegacyDocumentScratchpads, resolveCanvasTargetId, resolveStudyWorkspace, resourceForDockTab, retainMissingWorkspaceGroups,
+  promoteLegacyDocumentScratchpads, resolveCanvasTargetId, resolveDefaultWorkspaceCanvas, resolveStudyWorkspace, resourceForDockTab, retainMissingWorkspaceGroups,
   isDocumentResource, promoteQuickPdf, quickPdfWorkspace, toggleWorkspaceGroupInConfig, withDockLayout, workspaceTargetFilter,
   type ResolvedStudyWorkspaceConfig, type WorkspaceDropZone } from './workspaceModel';
 
@@ -121,8 +121,11 @@ async function putDocument(doc: CachedDocument, sync = true): Promise<void> {
       doc = { ...doc, syncState: 'local-only', pinnedOffline: false, onDemandCachedAt: null };
     }
     if (inkDb === personalInkDb) {
-      const ownerAccountId = current?.ownerAccountId || parent?.ownerAccountId ||
-        (doc.syncState !== 'local-only' ? doc.ownerAccountId || authenticatedAccountId(store.getState().workspaceSettings) : undefined);
+      const settings = store.getState().workspaceSettings;
+      const accountOwner = authenticatedAccountId(settings);
+      const parentOwner = parent?.ownerAccountId && isAccountRecordVisible(parent, settings) ? accountOwner : parent?.ownerAccountId;
+      const ownerAccountId = current?.ownerAccountId || parentOwner ||
+        (doc.syncState !== 'local-only' ? doc.ownerAccountId || accountOwner : undefined);
       if (ownerAccountId) doc = { ...doc, ownerAccountId };
     }
     await inkDb.documents.put(doc);
@@ -559,21 +562,23 @@ export async function flushLibrary(): Promise<void> {
   await writes;
 }
 
-function saveDocumentCover(id: string, coverDataUrl: string | null): Promise<void> {
+function saveDocumentCover(id: string, coverDataUrl: string | null, sync: boolean): Promise<void> {
   return enqueue(async () => {
     const db = inkDb;
-    const original = await db.documents.get(id);
-    if (!original || (original.coverDataUrl === coverDataUrl && Boolean(coverDataUrl) === Boolean(original.coverBlobSha256))) return;
     const guest = useCollabStore.getState().mode === 'guest';
-    const thumbnail = coverDataUrl && !guest ? await encodeCoverThumbnail(coverDataUrl) : undefined;
+    const thumbnail = sync && coverDataUrl && !guest ? await encodeCoverThumbnail(coverDataUrl) : undefined;
     if (inkDb !== db) return;
-    const saved = await db.transaction('rw', [db.documents, db.blobs, db.syncOps], async () => {
+    const tables = sync ? [db.documents, db.blobs, db.syncOps] : [db.documents];
+    const saved = await db.transaction('rw', tables, async () => {
       const current = await db.documents.get(id);
       if (!current || current.trashedAt != null) return;
-      const coverBlobSha256 = guest ? current.coverBlobSha256 : thumbnail?.sha256 ?? null;
-      const fields = { coverDataUrl, coverBlobSha256 };
+      // Local captures can replace the preview while its cloud thumbnail stays the same.
+      const coverBlobSha256 = sync && !guest ? thumbnail?.sha256 ?? null : current.coverBlobSha256;
+      const sameHash = (coverBlobSha256 ?? null) === (current.coverBlobSha256 ?? null);
       if (thumbnail && !(await db.blobs.get(thumbnail.sha256))) await db.blobs.add(thumbnail);
-      if (coverBlobSha256 === (current.coverBlobSha256 ?? null) || guest || hasLocalCoverSources(current) ||
+      if (sameHash && current.coverDataUrl === coverDataUrl) return;
+      const fields = { coverDataUrl, ...(sync && !guest && { coverBlobSha256 }) };
+      if (!sync || sameHash || guest || hasLocalCoverSources(current) ||
           current.syncState === 'local-only' || !canEditWorkspaceContent()) {
         await db.documents.update(id, fields);
         return fields;
@@ -591,7 +596,7 @@ export function updateDocument(id: string, patch: Partial<Omit<InkDocument, 'id'
   stage?: { current: InkDocument; update: (next: InkDocument) => void }): Promise<void> {
   if (sync && !canEditWorkspaceContent()) return Promise.resolve();
   if (!stage && patch.coverDataUrl !== undefined && Object.keys(patch).length === 1) {
-    return saveDocumentCover(id, patch.coverDataUrl);
+    return saveDocumentCover(id, patch.coverDataUrl, sync);
   }
   const initial = stage?.current ?? store.getState().documents.find((doc) => doc.id === id);
   if (!initial || Object.entries(patch).every(([key, value]) => Object.is(value, initial[key as keyof InkDocument]))) return Promise.resolve();
@@ -658,12 +663,33 @@ export function promoteDocumentPaper(id: string, target: PaperTarget): Promise<v
   return updateDocumentPaper(id, target);
 }
 
-export async function createStudyWorkspace(title = '未命名工作区', folderId: string | null = null): Promise<InkDocument> {
-  const root = { ...newDocument('board', title.trim() || '未命名工作区'), folderId, pageCount: 0 };
-  const doc = { ...root, workspace: resolveStudyWorkspace(root, []), toolWheel: newWorkspaceWheel(root) };
+export interface CreateStudyWorkspaceOptions {
+  description?: string;
+  paperOverride?: PaperConfig;
+  open?: boolean;
+}
+
+export async function createStudyWorkspace(
+  title = '未命名工作区',
+  folderId: string | null = null,
+  options?: CreateStudyWorkspaceOptions,
+): Promise<InkDocument> {
+  const description = options?.description?.trim();
+  const paperOverride = options?.paperOverride;
+  const root = {
+    ...newDocument('board', title.trim() || '未命名工作区'), folderId, pageCount: 0,
+    ...(description && { description }),
+    ...(paperOverride && { paperOverride }),
+  };
+  const workspace = resolveStudyWorkspace(root, []);
+  if (paperOverride) {
+    const primary = resolveDefaultWorkspaceCanvas(workspace.resources, root.id);
+    workspace.resources = workspace.resources.map((resource) => resource === primary ? { ...resource, paperOverride } : resource);
+  }
+  const doc = { ...root, workspace, toolWheel: newWorkspaceWheel(root) };
   await enqueue(() => putDocument(doc));
   store.setState(({ documents }) => ({ documents: [...documents, doc] }));
-  openTab(doc.id);
+  if (options?.open !== false) openTab(doc.id);
   return doc;
 }
 
@@ -1562,22 +1588,29 @@ export async function duplicateWorkspace(source: InkDocument, options: CopyOptio
   return saveWorkspaceCopy(workspace, options, workspace.sources);
 }
 
-export async function restoreWorkspacePackage(backup: InkOSBackup): Promise<InkDocument> {
+export type BackupSyncIntent = 'cloud' | 'local';
+type WorkspaceCopyOptions = CopyOptions & { syncIntent?: BackupSyncIntent };
+
+export async function restoreWorkspacePackage(backup: InkOSBackup, { syncIntent }: { syncIntent?: BackupSyncIntent } = {}): Promise<InkDocument> {
+  const account = inkDb === personalInkDb && authenticatedAccountId(store.getState().workspaceSettings);
+  const options = { syncIntent: syncIntent ?? (account ? 'cloud' : undefined) } satisfies WorkspaceCopyOptions;
   if (!backup.childDocs) {
     const { document, layers, paper, frames, clusters, content, sourceBytes } = backup;
     return copyDocument({ ...document, layers: document.layers ?? layers, frames, clusters,
       paper: document.paper ?? (document.paperOverride ? undefined : paper) }, content, {
+      ...options,
       sourceBlob: sourceBytes ? new Blob([Uint8Array.from(sourceBytes)]) : undefined,
     });
   }
   const sources = new Map<string, Blob>();
   for (const [hash, bytes] of backup.sources ?? []) sources.set(hash, new Blob([bytes]));
   return saveWorkspaceCopy({ document: backup.document, content: backup.content, childDocs: backup.childDocs,
-    spatialLinks: backup.spatialLinks ?? [] }, {}, sources);
+    spatialLinks: backup.spatialLinks ?? [] }, options, sources);
 }
 
 /** Compatibility path for 1.0 archives, which contain only the root document. */
-export async function copyDocument(source: InkDocument, content: InkSelection, options: CopyOptions & { sourceBlob?: Blob } = {}) {
+export async function copyDocument(source: InkDocument, content: InkSelection, options: WorkspaceCopyOptions & { sourceBlob?: Blob } = {}) {
+  const assertCurrent = workspaceCopyGuard();
   const doc = { ...source };
   if (doc.workspace) {
     let workspace = doc.workspace;
@@ -1592,14 +1625,31 @@ export async function copyDocument(source: InkDocument, content: InkSelection, o
     doc.sourceSha256 = await hashImportContent(options.sourceBlob);
     sources.set(doc.sourceSha256, options.sourceBlob);
   }
-  return saveWorkspaceCopy({ document: doc, childDocs: [], content, spatialLinks: [] }, options, sources);
+  return saveWorkspaceCopy({ document: doc, childDocs: [], content, spatialLinks: [] }, options, sources, assertCurrent);
 }
 
-async function saveWorkspaceCopy(source: WorkspaceTransfer, options: CopyOptions, sources: ReadonlyMap<string, Blob>) {
+function workspaceCopyGuard() {
+  const db = inkDb;
+  const generation = accountSessionGeneration();
+  const account = authenticatedAccountId(store.getState().workspaceSettings);
+  return () => {
+    if (db !== inkDb || (db === personalInkDb && (accountCacheBlocked() || generation !== accountSessionGeneration() ||
+        account !== authenticatedAccountId(store.getState().workspaceSettings)))) {
+      throw new DOMException('账号会话已切换', 'AbortError');
+    }
+  };
+}
+
+async function saveWorkspaceCopy(
+  source: WorkspaceTransfer, options: WorkspaceCopyOptions, sources: ReadonlyMap<string, Blob>, assertCurrent = workspaceCopyGuard(),
+) {
+  assertCurrent();
   const { document, childDocs, content, spatialLinks } = remapWorkspace(source, options);
   const settings = store.getState().workspaceSettings;
-  const local = settings.defaultSyncMode === 'local';
-  const ownerAccountId = !local && inkDb === personalInkDb ? authenticatedAccountId(settings) : undefined;
+  const account = inkDb === personalInkDb ? authenticatedAccountId(settings) : undefined;
+  const local = options.syncIntent === 'local' ||
+    (settings.defaultSyncMode === 'local' && !(options.syncIntent === 'cloud' && account));
+  const ownerAccountId = local ? undefined : account;
   const documents = [document, ...childDocs].map((doc) => ({
     ...doc, syncState: local ? 'local-only' as const : doc.syncState, ownerAccountId,
   }));
@@ -1607,6 +1657,7 @@ async function saveWorkspaceCopy(source: WorkspaceTransfer, options: CopyOptions
   const tables = [inkDb.documents, inkDb.blobs, inkDb.strokes, inkDb.notes, inkDb.clips, inkDb.images, inkDb.docRefs,
     inkDb.pageFrames, inkDb.spatialLinks, inkDb.syncOps];
   await enqueue(() => inkDb.transaction('rw', tables, async () => {
+    assertCurrent();
     const hashes = new Set(documents.map((doc) => doc.sourceSha256).filter((hash): hash is string => !!hash));
     for (const { blobId, externalSource } of document.workspace?.resources ?? []) {
       if (blobId && !externalSource) hashes.add(blobId);
@@ -1627,9 +1678,11 @@ async function saveWorkspaceCopy(source: WorkspaceTransfer, options: CopyOptions
     await Promise.all([
       inkDb.strokes.bulkAdd(content.strokes), inkDb.notes.bulkAdd(content.notes), inkDb.images.bulkAdd(content.images),
       inkDb.clips.bulkAdd(content.clips), inkDb.docRefs.bulkAdd(content.docRefs ?? []), inkDb.spatialLinks.bulkAdd(spatialLinks),
-      inkDb.pageFrames.bulkAdd(content.pageFrames), putCoalescedSyncOps(operations),
+      inkDb.pageFrames.bulkAdd(content.pageFrames), putCoalescedSyncOps(operations.map((operation) => ({ ...operation, ownerAccountId }))),
     ]);
+    assertCurrent();
   }));
+  assertCurrent();
   store.setState((state) => ({ documents: [...state.documents, ...documents] }));
   await store.getState().refreshContent();
   return copy;
@@ -1724,8 +1777,9 @@ export function saveFolder(name: string, parentId: string | null, id?: string): 
       throw new Error('文件夹不存在');
     }
     const now = Date.now();
-    const ownerAccountId = previous?.ownerAccountId || parent?.ownerAccountId ||
-      (settings.defaultSyncMode !== 'local' && inkDb === personalInkDb ? authenticatedAccountId(settings) : undefined);
+    const accountOwner = inkDb === personalInkDb ? authenticatedAccountId(settings) : undefined;
+    const ownerAccountId = previous?.ownerAccountId ||
+      (parent?.ownerAccountId || settings.defaultSyncMode !== 'local' ? accountOwner || parent?.ownerAccountId : undefined);
     const folder: CachedFolder = { id: previous?.id ?? crypto.randomUUID(), name, parentId,
       createdAt: previous?.createdAt ?? now, updatedAt: now, ...(ownerAccountId && { ownerAccountId }) };
     await inkDb.folders.put(folder);

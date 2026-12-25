@@ -5,6 +5,7 @@ import { withRequestTimeout } from '../sync/requestTimeout';
 import { createSyncClient } from '../sync/syncClient';
 import { isCoverBlobHash } from '../sync/workspaceBlobReferences';
 import type { InkDocument, WorkspaceSettings } from '../types/ink';
+import { coverDataBytes, decodeCoverBitmap } from '../utils/coverBitmap';
 import { sha256Bytes } from '../utils/folderDropImport';
 
 const MAX_EDGE = 480;
@@ -18,20 +19,73 @@ function coverMime(bytes: Uint8Array) {
   return null;
 }
 
-async function resizeCover(dataUrl: string): Promise<string> {
-  if (typeof Image !== 'function') return dataUrl;
-  const image = new Image();
-  if (typeof image.decode !== 'function') return dataUrl;
-  image.src = dataUrl;
-  await image.decode();
-  const scale = Math.min(1, MAX_EDGE / Math.max(image.naturalWidth, image.naturalHeight));
-  const canvas = document.createElement('canvas');
-  canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
-  canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return dataUrl;
-  ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
+function thumbnailSize(width: number, height: number) {
+  const scale = Math.min(1, MAX_EDGE / Math.max(width, height));
+  return { width: Math.max(1, Math.round(width * scale)), height: Math.max(1, Math.round(height * scale)) };
+}
+
+async function encodeCanvasBlob(encode: (options: ImageEncodeOptions) => Promise<Blob | null>) {
+  for (const options of [{ type: 'image/webp', quality: 0.78 }, { type: 'image/png' }]) {
+    try {
+      const blob = await encode(options);
+      if (blob?.size) return blob;
+    } catch {
+      continue;
+    }
+  }
+}
+
+async function resizeOffscreen(bitmap: ImageBitmap) {
+  const { width, height } = thumbnailSize(bitmap.width, bitmap.height);
+  const canvas = new OffscreenCanvas(width, height);
   try {
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.drawImage(bitmap, 0, 0, width, height);
+    return await encodeCanvasBlob(canvas.convertToBlob.bind(canvas));
+  } finally {
+    canvas.width = canvas.height = 0;
+  }
+}
+
+async function resizeCover(dataUrl: string) {
+  const bitmap = await decodeCoverBitmap(dataUrl);
+  try {
+    if (bitmap && typeof OffscreenCanvas === 'function') {
+      const blob = await resizeOffscreen(bitmap).catch(() => undefined);
+      if (blob) return blob;
+    }
+    return await resizeDom(dataUrl, bitmap);
+  } finally {
+    bitmap?.close();
+  }
+}
+
+async function resizeDom(dataUrl: string, bitmap?: ImageBitmap) {
+  if (typeof document === 'undefined') return dataUrl;
+  let image: ImageBitmap | HTMLImageElement | undefined = bitmap;
+  if (!image) {
+    if (typeof Image !== 'function') return dataUrl;
+    image = new Image();
+    if (typeof image.decode !== 'function') return dataUrl;
+    image.src = dataUrl;
+    await image.decode();
+  }
+  const { width, height } = 'naturalWidth' in image
+    ? thumbnailSize(image.naturalWidth, image.naturalHeight)
+    : thumbnailSize(image.width, image.height);
+  const canvas = document.createElement('canvas');
+  if (bitmap && typeof canvas.toBlob !== 'function') return;
+  canvas.width = width;
+  canvas.height = height;
+  try {
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return dataUrl;
+    ctx.drawImage(image, 0, 0, width, height);
+    if (typeof canvas.toBlob === 'function') {
+      return await encodeCanvasBlob(({ type, quality }) =>
+        new Promise((resolve) => canvas.toBlob(resolve, type, quality)));
+    }
     try {
       const webp = canvas.toDataURL('image/webp', 0.78);
       if (/^data:image\/(?:webp|png);base64,/.test(webp)) return webp;
@@ -46,9 +100,12 @@ export async function encodeCoverThumbnail(dataUrl: string): Promise<SourceBlob 
   if (!/^data:image\/(?:png|webp|jpeg);base64,/i.test(dataUrl)) return;
   try {
     const encoded = await resizeCover(dataUrl);
-    const bytes = Uint8Array.from(atob(encoded.slice(encoded.indexOf(',') + 1)), (char) => char.charCodeAt(0));
+    if (!encoded || (typeof encoded !== 'string' && encoded.size > MAX_BYTES)) return;
+    const bytes = typeof encoded === 'string' ? coverDataBytes(encoded) : new Uint8Array(await readBytes(encoded));
     const type = coverMime(bytes);
-    if (type && bytes.length <= MAX_BYTES) return { sha256: await sha256Bytes(bytes.buffer), blob: new Blob([bytes], { type }) };
+    if (!type || bytes.length > MAX_BYTES) return;
+    const blob = typeof encoded !== 'string' && encoded.type === type ? encoded : new Blob([bytes], { type });
+    return { sha256: await sha256Bytes(bytes.buffer), blob };
   } catch { /* A cover can still be retained locally when encoding fails. */ }
 }
 

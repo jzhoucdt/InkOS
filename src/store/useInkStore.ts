@@ -10,9 +10,13 @@ import { readWorkspaceContent, workspaceContainsTarget, workspaceContentScope, t
 import { enqueueLegacyStrokeIdsForCleanup } from '../db/legacyStrokeCleanup';
 import { loadPersonalGlyphBank } from '../engine/personalGlyphBank';
 import { hasLegacyTranscriptionStrokeIds, sanitizeInkTranscription, stripLegacyTranscriptionStrokeIds } from '../engine/transcriptionFingerprint';
-import { computePointsBBox, sliceStrokeByEraser, StrokeSpatialIndex } from '../engine/spatialIndex';
+import {
+  computePointsBBox, createEraserSegmentIndex, sliceStrokeByEraserBatch, StrokeSpatialIndex,
+  type EraserSegmentIndex,
+} from '../engine/spatialIndex';
 import { clampMarginPx } from '../pdf/margin';
 import { listPdfPages } from '../pdf/pdfPageOrder';
+import { pageFrameBitmapKey, previewBitmapCache } from '../pdf/previewBitmapCache';
 import { multiWindowSync } from '../sync/multiWindowSync';
 import { revertBatch } from '../sync/aclClient';
 import { coalesceSyncOperation, createSyncOperation, createSyncPatchOperation, documentIdForTarget, setActiveSyncAccountResolver, type SyncOperation } from '../sync/syncClient';
@@ -108,11 +112,17 @@ interface PendingEraseChange {
   inserted: Set<Stroke>;
 }
 
+interface CachedStrokeIndex {
+  source: Stroke[] | undefined;
+  index: StrokeSpatialIndex;
+}
+
 interface EraseSession {
   source: Stroke[] | undefined;
   index: StrokeSpatialIndex;
   owners: WeakMap<Stroke, Stroke>;
   replacements: Map<Stroke, Stroke[]>;
+  removedOriginals?: Set<Stroke>;
   pending: Map<Stroke, PendingEraseChange>;
   frame?: number;
 }
@@ -435,6 +445,13 @@ export interface InkStore extends InkPreferences, InkCollections, LibraryState {
   setShapeConfig(patch: Partial<ShapeToolConfig>): void;
   setLaserConfig(patch: Partial<LaserToolConfig>): void;
   setWorkspaceSettings(patch: Partial<WorkspaceSettings>): void;
+  replaceRefreshedTokens(tokens: {
+    authToken: string;
+    refreshToken?: string;
+    expectedAuthToken?: string;
+    expectedAccountId?: string;
+    expectedServerUrl?: string;
+  }): boolean;
 
   addStroke(stroke: Stroke, explicitLayerId?: LayerId): boolean;
   toggleShapeMaskReveal(targetId: CanvasTargetId, strokeId: string): void;
@@ -685,6 +702,7 @@ export function migrateStoredPreferences(stored: Partial<InkPreferences> | undef
       ...stored.workspaceSettings,
       wheelZoomSensitivity: stored.workspaceSettings?.wheelZoomSensitivity ?? defaultWorkspaceSettings.wheelZoomSensitivity,
       copyWithPaperBackground: stored.workspaceSettings?.copyWithPaperBackground ?? defaultWorkspaceSettings.copyWithPaperBackground,
+      singleKeyShortcutsEnabled: stored.workspaceSettings?.singleKeyShortcutsEnabled ?? defaultWorkspaceSettings.singleKeyShortcutsEnabled,
     };
   }
   if (version < 11 && typeof result.magneticSnapEnabled !== 'boolean') {
@@ -952,15 +970,40 @@ function strokeEraseEdit(strokes: readonly Stroke[], replacementFor: (stroke: St
   return { collection: 'strokesByTarget', removed, inserted };
 }
 
-function applyChanges<T extends { id: string }>(
+export function applyChanges<T extends { id: string }>(
   items: T[] | undefined,
   removed: Positioned<T>[],
   inserted: Positioned<T>[],
 ): T[] {
-  const replacedIds = new Set([...removed, ...inserted].map(({ entity }) => entity.id));
-  const next = (items ?? []).filter(({ id }) => !replacedIds.has(id));
-  for (const { entity, index } of inserted) next.splice(index, 0, entity);
-  return next;
+  const replacedIds = new Set<string>();
+  for (let position = 0; position < removed.length; position += 1) replacedIds.add(removed[position].entity.id);
+  for (let position = 0; position < inserted.length; position += 1) replacedIds.add(inserted[position].entity.id);
+
+  const source = items ?? [];
+  const survivors: T[] = [];
+  for (let position = 0; position < source.length; position += 1) {
+    const item = source[position];
+    if (!replacedIds.has(item.id)) survivors.push(item);
+  }
+  if (inserted.length === 0) return survivors;
+
+  const result: T[] = [];
+  let survivorIndex = 0;
+  for (let position = 0; position < inserted.length; position += 1) {
+    const { entity, index } = inserted[position];
+    if (index < result.length || index < 0 || !Number.isInteger(index)) {
+      while (survivorIndex < survivors.length) result.push(survivors[survivorIndex++]);
+      for (let remaining = position; remaining < inserted.length; remaining += 1) {
+        result.splice(inserted[remaining].index, 0, inserted[remaining].entity);
+      }
+      return result;
+    }
+    const targetSurvivors = Math.min(index - result.length, survivors.length - survivorIndex);
+    for (let count = 0; count < targetSurvivors; count += 1) result.push(survivors[survivorIndex++]);
+    result.push(entity);
+  }
+  while (survivorIndex < survivors.length) result.push(survivors[survivorIndex++]);
+  return result;
 }
 
 function compareTargetRows(left: TargetRows, right: TargetRows): number {
@@ -1036,6 +1079,7 @@ export const useInkStore = create<InkStore>()((set, get, api) => {
   let checkpointInFlight: CheckpointBatch | undefined;
   let pdfJumpNonce = 0;
   const eraseSessions = new Map<CanvasTargetId, EraseSession>();
+  const targetStrokeIndexes = new Map<CanvasTargetId, CachedStrokeIndex>();
   const erasePreviewListeners = new Map<CanvasTargetId, Set<ErasePreviewListener>>();
 
   const setStoreState = api.setState;
@@ -1044,6 +1088,7 @@ export const useInkStore = create<InkStore>()((set, get, api) => {
       workspaceCaches = new WeakMap();
       const sessions = [...eraseSessions];
       for (const [targetId] of sessions) discardEraseSession(targetId);
+      targetStrokeIndexes.clear();
       setStoreState(state, true);
       for (const [targetId, session] of sessions) resetPublishedErasePreview(targetId, session);
     } else if (replace) {
@@ -1070,6 +1115,7 @@ export const useInkStore = create<InkStore>()((set, get, api) => {
       discardEraseSession(targetId);
       resetPublishedErasePreview(targetId, session);
     }
+    targetStrokeIndexes.clear();
     set({
       ...initialLibrary, strokesByTarget: {}, notesByTarget: {}, clipsByTarget: {}, docRefsByTarget: {},
       pageFramesByTarget: {}, imagesByTarget: {}, undoByTarget: {}, redoByTarget: {},
@@ -1171,8 +1217,33 @@ export const useInkStore = create<InkStore>()((set, get, api) => {
     notifyErasePreview(targetId, changes);
   }
 
-  function clearErasePreview(targetId: CanvasTargetId): void {
+  function syncTargetStrokeIndex(targetId: CanvasTargetId, source: Stroke[] | undefined): CachedStrokeIndex {
+    const existing = targetStrokeIndexes.get(targetId);
+    if (!existing) {
+      const created: CachedStrokeIndex = { source, index: new StrokeSpatialIndex(source) };
+      targetStrokeIndexes.set(targetId, created);
+      return created;
+    }
+    if (existing.source !== source) {
+      const { removed, inserted } = getIncrementalStrokeChanges(existing.source, source ?? []);
+      for (const stroke of removed) existing.index.remove(stroke.id);
+      for (const stroke of inserted) existing.index.insert(stroke);
+      existing.source = source;
+    }
+    return existing;
+  }
+
+  function revertEraseSessionIndex(session: EraseSession): void {
+    if (!session.replacements.size) return;
+    for (const [original, fragments] of session.replacements) {
+      for (const fragment of fragments) session.index.remove(fragment.id);
+      if (!session.removedOriginals?.has(original)) session.index.insert(original);
+    }
+  }
+
+  function clearErasePreview(targetId: CanvasTargetId, revertIndex = true): void {
     const session = discardEraseSession(targetId);
+    if (session && revertIndex) revertEraseSessionIndex(session);
     if (session && get().hydratedWorkspaceIds.length > MAX_HYDRATED_WORKSPACES) {
       scheduleWorkspaceLimit(workspaceCache());
     }
@@ -1923,7 +1994,14 @@ export const useInkStore = create<InkStore>()((set, get, api) => {
           themeSettings: {
             ...defaultPreferences.themeSettings, ...stored?.themeSettings, ...pendingPreferences.themeSettings,
           },
-          workspaceSettings: { ...defaultWorkspaceSettings, ...stored?.workspaceSettings, ...pendingPreferences.workspaceSettings },
+          workspaceSettings: {
+            ...defaultWorkspaceSettings,
+            ...stored?.workspaceSettings,
+            ...pendingPreferences.workspaceSettings,
+            singleKeyShortcutsEnabled: pendingPreferences.workspaceSettings?.singleKeyShortcutsEnabled
+              ?? stored?.workspaceSettings?.singleKeyShortcutsEnabled
+              ?? defaultWorkspaceSettings.singleKeyShortcutsEnabled,
+          },
         };
         const healedServerUrl = healTauriServerUrl(preferences.workspaceSettings.serverUrl, suiteConfig.cloud?.defaultServerUrl);
         if (healedServerUrl !== preferences.workspaceSettings.serverUrl) {
@@ -2233,6 +2311,16 @@ export const useInkStore = create<InkStore>()((set, get, api) => {
     });
   }
 
+  function otherWorkspaceReferencesDoc(
+    cache: WorkspaceCache, workspaceId: string, docId: string, documents: readonly InkDocument[],
+  ): boolean {
+    return get().hydratedWorkspaceIds.some((otherId) => {
+      if (otherId === workspaceId) return false;
+      const other = cache.entries.get(otherId);
+      return Boolean(other?.scope?.docIds.has(docId) || workspaceContentScope(otherId, documents).docIds.has(docId));
+    });
+  }
+
   async function evictWorkspace(
     workspaceId: string, options?: { deleted?: boolean; documents?: readonly InkDocument[] }, onlyIfOverLimit = false,
   ): Promise<void> {
@@ -2276,6 +2364,9 @@ export const useInkStore = create<InkStore>()((set, get, api) => {
       discardEraseSession(target);
       removedSessions.set(target, session);
     }
+    for (const target of [...targetStrokeIndexes.keys()]) {
+      if (remove(target)) targetStrokeIndexes.delete(target);
+    }
     cache.entries.delete(workspaceId);
     set({
       strokesByTarget: withoutWorkspace(state.strokesByTarget),
@@ -2295,6 +2386,13 @@ export const useInkStore = create<InkStore>()((set, get, api) => {
       hydratingWorkspaceIds: state.hydratingWorkspaceIds.filter((id) => id !== workspaceId),
     });
     for (const [target, session] of removedSessions) resetPublishedErasePreview(target, session);
+    const evictedDocIds = new Set(scope.docIds);
+    for (const docId of entry.scope?.docIds ?? []) evictedDocIds.add(docId);
+    for (const docId of evictedDocIds) {
+      if (otherWorkspaceReferencesDoc(cache, workspaceId, docId, state.documents)) continue;
+      previewBitmapCache.invalidate(docId);
+      previewBitmapCache.invalidate(pageFrameBitmapKey(docId));
+    }
     invalidateAnchorPreviewCache();
   }
 
@@ -2945,6 +3043,19 @@ export const useInkStore = create<InkStore>()((set, get, api) => {
       }
       savePreferences({ workspaceSettings });
     },
+    replaceRefreshedTokens: ({ authToken, refreshToken, expectedAuthToken, expectedAccountId, expectedServerUrl }) => {
+      const nextAccess = authToken.trim();
+      if (!nextAccess) return false;
+      const previous = get().workspaceSettings;
+      if (!previous.authToken?.trim()) return false;
+      if (expectedAuthToken !== undefined && previous.authToken.trim() !== expectedAuthToken.trim()) return false;
+      if (expectedAccountId !== undefined && previous.accountId !== expectedAccountId) return false;
+      if (expectedServerUrl !== undefined && previous.serverUrl !== expectedServerUrl) return false;
+      const nextRefresh = refreshToken?.trim();
+      const workspaceSettings = { ...previous, authToken: nextAccess, ...(nextRefresh ? { refreshToken: nextRefresh } : {}) };
+      savePreferences({ workspaceSettings });
+      return true;
+    },
     setZenMode: (zenMode) => savePreferences({ zenMode }),
     toggleZenMode: () => savePreferences({ zenMode: !get().zenMode }),
     setActiveTool: (activeTool) => {
@@ -3548,8 +3659,9 @@ export const useInkStore = create<InkStore>()((set, get, api) => {
     beginEraseSession: (targetId) => {
       clearErasePreview(targetId);
       const source = get().strokesByTarget[targetId];
+      const { index } = syncTargetStrokeIndex(targetId, source);
       eraseSessions.set(targetId, {
-        source, index: new StrokeSpatialIndex(source), owners: new WeakMap(),
+        source, index, owners: new WeakMap(),
         replacements: new Map(), pending: new Map(),
       });
     },
@@ -3561,17 +3673,26 @@ export const useInkStore = create<InkStore>()((set, get, api) => {
       if (session.source !== source) {
         const { removed, inserted } = getIncrementalStrokeChanges(session.source, source ?? []);
         for (const stroke of removed) {
+          if (session.replacements.has(stroke)) {
+            session.removedOriginals ??= new Set();
+            session.removedOriginals.add(stroke);
+          }
           for (const part of session.replacements.get(stroke) ?? [stroke]) session.index.remove(part.id);
         }
         for (const stroke of inserted) {
+          session.removedOriginals?.delete(stroke);
           for (const part of session.replacements.get(stroke) ?? [stroke]) session.index.insert(part);
         }
         session.source = source;
+        const cached = targetStrokeIndexes.get(targetId);
+        if (cached && cached.index === session.index) cached.source = source;
       }
       const layers = editableStrokeLayers(state, targetId);
+      let eraserBatch: EraserSegmentIndex | undefined;
       for (const stroke of session.index.queryViewport(computePointsBBox(points, radius))) {
         if (!layers(stroke)) continue;
-        const slices = sliceStrokeByEraser(stroke, points, radius + stroke.brush.size * .25);
+        eraserBatch ??= createEraserSegmentIndex(points);
+        const slices = sliceStrokeByEraserBatch(stroke, eraserBatch, radius + stroke.brush.size * .25);
         if (slices.length === 1 && slices[0] === stroke) continue;
 
         const original = session.owners.get(stroke) ?? stroke;
@@ -3629,15 +3750,27 @@ export const useInkStore = create<InkStore>()((set, get, api) => {
     commitEraseSession: (targetId) => {
       const session = eraseSessions.get(targetId);
       if (!session) return;
+      let committedCleanly = false;
       if (session.replacements.size) {
         const state = get();
+        const beforeSource = state.strokesByTarget[targetId];
         const layers = editableStrokeLayers(state, targetId);
-        commit(targetId, strokeEraseEdit(state.strokesByTarget[targetId] ?? [], (stroke) =>
-          layers(stroke) ? session.replacements.get(stroke) : undefined));
+        const edit = strokeEraseEdit(beforeSource ?? [], (stroke) =>
+          layers(stroke) ? session.replacements.get(stroke) : undefined);
+        commit(targetId, edit);
+        const afterSource = get().strokesByTarget[targetId];
+        const activeReplacementCount = session.replacements.size - (session.removedOriginals?.size ?? 0);
+        if (afterSource !== beforeSource && session.source === beforeSource && edit.removed.length === activeReplacementCount) {
+          committedCleanly = true;
+          const cached = targetStrokeIndexes.get(targetId);
+          if (cached && cached.index === session.index) cached.source = afterSource;
+        }
+      } else {
+        committedCleanly = true;
       }
-      clearErasePreview(targetId);
+      clearErasePreview(targetId, !committedCleanly);
     },
-    cancelEraseSession: clearErasePreview,
+    cancelEraseSession: (targetId) => clearErasePreview(targetId),
     setTargetSelection: (targetId, ids, options) => {
       const state = get();
       const current = state.selectionByTarget[targetId] ?? [];

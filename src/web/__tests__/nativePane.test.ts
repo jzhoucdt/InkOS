@@ -36,6 +36,7 @@ describe('native pane layout scheduling', () => {
     const close = vi.fn(async () => undefined);
     const pane = mountNativePane({
       open, navigate: vi.fn(), control: vi.fn(), openExternal: vi.fn(), setBounds, close,
+      closeAll: vi.fn(async () => undefined), clearProfile: vi.fn(async () => undefined),
       getAnchor: vi.fn(), seekAnchor: vi.fn(), captureRegion: vi.fn(),
     }, host, 'https://example.test', vi.fn(), vi.fn());
 
