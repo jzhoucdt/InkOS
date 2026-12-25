@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import css from '../folven-tokens.css?raw';
+import coreCss from '@folven/tokens/core.css?raw';
+import appCss from '../tokens.css?raw';
+
+const stylesheets = [coreCss, appCss];
 
 const backgrounds = ['bg-canvas', 'bg-raised', 'bg-subtle', 'bg-muted', 'canvas-stage'];
 const text = ['ink-primary', 'ink-secondary', 'ink-tertiary', 'ink-muted'];
@@ -13,11 +16,23 @@ function luminance(hex: string) {
   return 0.2126 * red + 0.7152 * green + 0.0722 * blue;
 }
 
+function collectThemeColors(selector: string) {
+  const colors = new Map<string, number>();
+  for (const sheet of stylesheets) {
+    const blocks = sheet.split(selector + ' {').slice(1);
+    for (const tail of blocks) {
+      const block = tail.split('}')[0] ?? '';
+      for (const [, name, hex] of block.matchAll(/--fv-([\w-]+):\s*(#[\da-f]{6});/gi)) {
+        colors.set(name, luminance(hex));
+      }
+    }
+  }
+  return colors;
+}
+
 for (const [theme, selector] of [['light', ':root'], ['dark', ':root.dark, [data-theme="dark"]']]) {
   describe(theme + ' neutral contrast', () => {
-    const block = css.split(selector + ' {')[1]?.split('}')[0] ?? '';
-    const colors = new Map([...block.matchAll(/--fv-([\w-]+):\s*(#[\da-f]{6});/gi)]
-      .map(([, name, hex]) => [name, luminance(hex)] as const));
+    const colors = collectThemeColors(selector);
 
     it.each(backgrounds)('meets WCAG AA on --fv-%s', (background) => {
       const surface = colors.get(background)!;

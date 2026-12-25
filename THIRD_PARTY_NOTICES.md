@@ -17,6 +17,9 @@
 | --- | --- | --- | --- |
 | `@embedpdf/pdfium` / PDFium | 2.15.1 | MIT（封装）；BSD-3-Clause、Apache-2.0（引擎，见 `LICENSE.pdfium`） | 2024 CloudPDF, Ji Chang；2014 PDFium Authors。Type 1 shading 页面按需加载的 WASM，内嵌资源见[第 6 节](#6-随附资源与附加声明) |
 | `@fontsource-variable/jetbrains-mono` | 5.3.0 | OFL-1.1 | 2020 The JetBrains Mono Project Authors |
+| `@folven/auth` | 0.1.0 | MIT | Zheyue (Nanjing) Technology Co., Ltd. |
+| `@folven/desktop-updater` | 0.1.0 | MIT | Zheyue (Nanjing) Technology Co., Ltd. |
+| `@folven/tokens` | 0.1.0 | MIT | Zheyue (Nanjing) Technology Co., Ltd. |
 | `@fontsource-variable/plus-jakarta-sans` | 5.3.0 | OFL-1.1 | 2020 The Plus Jakarta Sans Project Authors |
 | `@noble/hashes` | 1.8.0 | MIT | 2022 Paul Miller |
 | `@tauri-apps/api` | 2.13.0 | Apache-2.0 OR MIT | 2017 - Present Tauri Apps Contributors |
@@ -39,6 +42,7 @@
 | 包 | 锁定版本（同列顺序） | 许可证 | 版权或来源 |
 | --- | --- | --- | --- |
 | `@biomejs/biome` | 2.6.11 | MIT OR Apache-2.0 | 2023 Biome Developers and Contributors；另附 `ROME-LICENSE-MIT`（2020-2023 Rome Tools） |
+| `@folven/guard` | 0.1.0 | MIT | Zheyue (Nanjing) Technology Co., Ltd. |
 | `@tailwindcss/vite`、`tailwindcss` | 4.3.5 | MIT | Tailwind Labs, Inc. |
 | `@tauri-apps/cli` | 2.13.0 | Apache-2.0 OR MIT | 2017 - Present Tauri Apps Contributors |
 | `@testing-library/react` | 16.3.3 | MIT | 2017-Present Kent C. Dodds |

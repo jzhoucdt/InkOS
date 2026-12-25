@@ -20,10 +20,15 @@
     "tauri": "tauri",
     "tauri:dev": "tauri dev",
     "tauri:build": "tauri build",
-    "generate:icons": "node scripts/generate-icons.mjs"
+    "generate:icons": "node scripts/generate-icons.mjs",
+    "check:cnipa": "folven-guard cnipa",
+    "check:csp": "folven-guard csp dist"
   },
   "dependencies": {
     "@embedpdf/pdfium": "2.15.1",
+    "@folven/auth": "https://github.com/jzhoucdt/folven-auth/releases/download/v0.1.0/folven-auth-0.1.0.tgz",
+    "@folven/desktop-updater": "https://github.com/jzhoucdt/folven-kit/releases/download/v0.1.0/folven-desktop-updater-0.1.0.tgz",
+    "@folven/tokens": "https://github.com/jzhoucdt/folven-kit/releases/download/v0.1.0/folven-tokens-0.1.0.tgz",
     "@fontsource-variable/jetbrains-mono": "^5.3.0",
     "@fontsource-variable/plus-jakarta-sans": "^5.3.0",
     "@noble/hashes": "^1.8.0",
@@ -45,6 +50,7 @@
   },
   "devDependencies": {
     "@biomejs/biome": "^2.6.11",
+    "@folven/guard": "https://github.com/jzhoucdt/folven-kit/releases/download/v0.1.0/folven-guard-0.1.0.tgz",
     "@tailwindcss/vite": "^4.3.5",
     "@tauri-apps/cli": "^2.13.0",
     "@testing-library/react": "^16.3.3",
@@ -61,4 +67,3 @@
     "vitest": "^5.1.2"
   }
 }
-

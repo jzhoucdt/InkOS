@@ -1,3 +1,5 @@
+import { validateExternalActionUrl as validateAuthExternalActionUrl } from '@folven/auth';
+
 const MULTI_PART_PUBLIC_SUFFIXES = new Set([
   'ac.cn', 'com.cn', 'edu.cn', 'gov.cn', 'mil.cn', 'net.cn', 'org.cn',
   'ah.cn', 'bj.cn', 'cq.cn', 'fj.cn', 'gd.cn', 'gs.cn', 'gx.cn', 'gz.cn', 'ha.cn', 'hb.cn', 'he.cn', 'hi.cn', 'hl.cn', 'hn.cn', 'jl.cn', 'js.cn', 'jx.cn', 'ln.cn', 'nm.cn', 'nx.cn', 'qh.cn', 'sc.cn', 'sd.cn', 'sh.cn', 'sn.cn', 'sx.cn', 'tj.cn', 'xj.cn', 'xz.cn', 'yn.cn', 'zj.cn',
@@ -57,5 +59,9 @@ export function validateExternalActionUrl(rawUrl: string | null | undefined, ser
   const folvenHost = hostname === 'folven.cn' || hostname.endsWith('.folven.cn');
   const githubRepo = hostname === 'github.com' && /^\/jzhoucdt\/folven-canvas(?:\/|$)/.test(parsed.pathname);
   const trusted = isSameServerDomain(hostname, serverUrl) || (parsed.protocol === 'https:' && (folvenHost || githubRepo));
-  return trusted ? parsed.toString() : null;
+  if (!trusted) return null;
+  return validateAuthExternalActionUrl(parsed.toString(), {
+    allowedOrigins: [parsed.origin],
+    allowHttpLocalhost: localHttp,
+  });
 }

@@ -1,4 +1,4 @@
-@import './folven-tokens.css';
+@import '@folven/tokens/core.css';
 
 /* ─────────────────────────────────────────────────────────────────────────────
  * InkOS v0.2.7 · Liquid Glass design tokens
@@ -15,6 +15,7 @@
  * ───────────────────────────────────────────────────────────────────────────── */
 
 :root {
+  --fv-ink-tertiary: #696972;
   --fv-cursor-crosshair: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24'%3E%3Cpath d='M12 1v8M12 15v8M1 12h8M15 12h8' stroke='%23fff' stroke-width='4' stroke-linecap='round'/%3E%3Cpath d='M12 1v8M12 15v8M1 12h8M15 12h8' stroke='%23111' stroke-width='1.5' stroke-linecap='round'/%3E%3Ccircle cx='12' cy='12' r='1' fill='%23111'/%3E%3C/svg%3E") 12 12, crosshair;
   --structural-sidebar-bg: #FAFAFA;
   --structural-sidebar-border: #EAEAEA;
