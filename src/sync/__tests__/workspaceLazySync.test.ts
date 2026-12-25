@@ -236,11 +236,12 @@ describe('metadata-first workspace sync', () => {
     ]);
     useInkStore.setState({ workspaceSettings: { ...useInkStore.getState().workspaceSettings, ...config, syncMode: 'cloud' } });
     useInkStore.setState({ workspaceSettings: { ...useInkStore.getState().workspaceSettings, syncMode: 'self-hosted' } });
-    mockApi((url) => {
+    mockApi((url, request) => {
       if (url.pathname === '/api/sync/cursor-window') return Response.json({ oldestRetainedCursor: 1, headCursor: 176021 });
       if (url.pathname === '/api/sync/bootstrap-metadata') {
         return Response.json({ cursor: 176021, folders, documents, toolPresets: [], sessionState: null, versions });
       }
+      if (url.pathname === '/api/sync/ops' && request?.method === 'POST') return Response.json({ cursors: [176022] });
       if (url.pathname === '/api/sync/ops') return Response.json({ cursor: 176021, operations: [], hasMore: false });
       if (url.pathname === '/api/sync/session') return Response.json({ sessionState: null });
       throw new Error(`Unexpected request ${url.pathname}`);
@@ -294,12 +295,13 @@ describe('metadata-first workspace sync', () => {
     });
     useInkStore.setState({ workspaceSettings: { ...useInkStore.getState().workspaceSettings, ...config, syncMode: 'cloud' } });
     const requests: string[] = [];
-    mockApi((url) => {
+    mockApi((url, request) => {
       requests.push(url.pathname);
       if (url.pathname === '/api/sync/cursor-window') return Response.json({ oldestRetainedCursor: 1, headCursor: 176021 });
       if (url.pathname === '/api/sync/bootstrap-metadata') {
         return Response.json({ cursor: 176021, folders, documents, toolPresets: [], sessionState: null, versions });
       }
+      if (url.pathname === '/api/sync/ops' && request?.method === 'POST') return Response.json({ cursors: [176022] });
       if (url.pathname === '/api/sync/ops') return Response.json({ cursor: 176021, operations: [], hasMore: false });
       if (url.pathname === '/api/sync/session') return Response.json({ sessionState: null });
       throw new Error(`Unexpected request ${url.pathname}`);
@@ -746,7 +748,11 @@ describe('metadata-first workspace sync', () => {
       const fetchMock = mockApi(async (url, request) => {
         await new Promise((resolve) => setTimeout(resolve, delay));
         request?.signal?.throwIfAborted();
-        return Response.json(url.pathname === '/api/sync/workspace/study' ? emptyWorkspace : {});
+        if (url.pathname === '/api/sync/workspace/study') return Response.json(emptyWorkspace);
+        if (url.pathname === '/api/sync/ops' && request?.method === 'POST') return Response.json({ cursors: [] });
+        if (url.pathname === '/api/sync/ops') return Response.json({ operations: [], cursor: 0, hasMore: false });
+        if (url.pathname === '/api/sync/cursor-window') return Response.json({ oldestRetainedCursor: 0, headCursor: 0 });
+        return Response.json({});
       });
       const client = createSyncClient(config);
       const transfers = Promise.allSettled([
@@ -757,7 +763,8 @@ describe('metadata-first workspace sync', () => {
       ]);
 
       await vi.advanceTimersByTimeAsync(delay);
-      expect(await transfers).toEqual([{}, {}, {}, emptyWorkspace].map((value) => ({ status: 'fulfilled', value })));
+      expect(await transfers).toEqual([{ cursors: [] }, { operations: [], cursor: 0, hasMore: false }, {}, emptyWorkspace]
+        .map((value) => ({ status: 'fulfilled', value })));
       for (const [, request] of fetchMock.mock.calls) {
         expect(request?.signal).toBeInstanceOf(AbortSignal);
         expect(request?.signal).not.toBe(signal);
@@ -819,6 +826,7 @@ describe('metadata-first workspace sync', () => {
         pushed.push(...ops);
         return Response.json({ cursors: ops.map((_, index) => 11 + index) });
       }
+      if (url.pathname === '/api/sync/cursor-window') return Response.json({ oldestRetainedCursor: 1, headCursor: 15 });
       return Response.json({ cursor: 15, operations: [], hasMore: false });
     });
     await syncWorkspace(config);
@@ -845,7 +853,10 @@ describe('metadata-first workspace sync', () => {
     let releaseRequest!: () => void;
     const response = new Promise<void>((resolve) => { releaseRequest = resolve; });
     const requested = vi.fn();
-    mockApi(async () => { requested(); await response; return Response.json({ cursor: 30, operations: [], hasMore: false }); });
+    mockApi(async (url) => {
+      if (url.pathname === '/api/sync/cursor-window') return Response.json({ oldestRetainedCursor: 1, headCursor: 30 });
+      requested(); await response; return Response.json({ cursor: 30, operations: [], hasMore: false });
+    });
     let acquire!: () => void;
     const lockRequest = vi.fn((_name: string, callback: () => Promise<unknown>) => {
       if (!waiting) return callback();

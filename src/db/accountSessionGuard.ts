@@ -8,6 +8,7 @@ import { allDocumentBlobHashes } from '../sync/workspaceBlobReferences';
 import { useInkStore } from '../store/useInkStore';
 import { useTransferStore } from '../store/transferStore';
 import type { WorkspaceSettings } from '../types/ink';
+import { isNetworkResilienceError } from '../sync/networkGuard';
 
 export type CacheDisposition = 'wipe' | 'keep-locked' | 'keep-local' | 'wipe-device';
 type Session = {
@@ -132,6 +133,7 @@ export function filterAccountFolders<T extends AccountOwned & { id: string; pare
 }
 
 export function classifyAuthRevocation(errorOrStatus: unknown): boolean {
+  if (isNetworkResilienceError(errorOrStatus)) return false;
   if (globalThis.navigator?.onLine === false || errorOrStatus instanceof TypeError) return false;
   if (typeof errorOrStatus === 'number') return [401, 4401].includes(errorOrStatus);
   if (!errorOrStatus || typeof errorOrStatus !== 'object') return false;
