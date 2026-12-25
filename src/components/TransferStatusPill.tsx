@@ -9,6 +9,7 @@ import { useSyncDisplay } from '../sync/syncDisplay';
 import { LiquidPillButton } from '../ui/glass/LiquidPillButton';
 import { LiquidSurface } from '../ui/glass/LiquidSurface';
 import { SyncPanel } from './SyncPanel';
+import { useNativeWebPaneOverlayFreeze } from '../web/nativePaneOverlayFreeze';
 import './transferStatusPill.css';
 
 interface TransferStatusPillProps {
@@ -26,8 +27,19 @@ const statusOrder = { active: 0, queued: 0, error: 1, done: 2 };
 const channelLabels = {
   edge: '云端加速',
   range: '正在从云端下载 PDF…',
-  direct: '云端直连',
 };
+
+function channelLabel(item: TransferItem): string {
+  if (item.channel === 'direct') return item.direction === 'upload' ? '云端上传' : '云端下载';
+  return channelLabels[item.channel];
+}
+
+function readableTransferError(error?: string): string {
+  if (error && /failed to fetch|network(?: error| failure)?|load failed|offline/i.test(error)) {
+    return '网络连接中断，请检查网络后重试';
+  }
+  return error ? formatCanvasError(error, '传输失败') : '传输失败';
+}
 
 const roomSourceVisibleMs = 5000;
 const transferRingRadius = 14.25;
@@ -112,7 +124,7 @@ function TransferRow({ item, pdfOpenError }: { item: TransferItem; pdfOpenError?
   const name = transferDisplayName(item.name);
   const canRetry = !item.terminal || (item.errorCode === 'QUOTA_EXCEEDED' && Boolean(item.retry));
   const makeLocalOnly = item.terminal ? item.makeLocalOnly : undefined;
-  const displayError = item.error ? formatCanvasError(item.error, '传输失败') : '传输失败';
+  const displayError = readableTransferError(item.error);
 
   async function runRowAction(kind: 'local-only' | 'retry', work: (() => void | Promise<unknown>) | undefined, fallback: string) {
     if (!work || pendingAction) return;
@@ -132,7 +144,7 @@ function TransferRow({ item, pdfOpenError }: { item: TransferItem; pdfOpenError?
       <span className="transfer-queue-filename" title={name}>{name}</span>
       <span className="transfer-queue-channel">
         {(item.channel === 'range' || item.channel === 'direct') && <Cloud size={10} strokeWidth={1.5} aria-hidden="true" />}
-        <span>{channelLabels[item.channel]}</span>
+        <span>{channelLabel(item)}</span>
       </span>
     </div>
     {unreadable ? <span className="transfer-queue-error">PDF 无法打开</span> : <>
@@ -180,6 +192,7 @@ export function TransferStatusPill({ pdfOpenError, syncStatus, syncDiagnostic, s
   const clearJustSynced = useTransferStore((state) => state.clearJustSynced);
   const [open, setOpen] = useState(false);
   const [diagnosticOpen, setDiagnosticOpen] = useState(false);
+  useNativeWebPaneOverlayFreeze(open);
   const anchor = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const popoverId = useId();

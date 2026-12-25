@@ -5,9 +5,16 @@ import type { Camera } from './geometry';
 
 type Viewport = RemoteViewportEvent['viewport'];
 type Size = { width: number; height: number };
-type PageFrame = { top: number; height: number };
+export type PageFrame = { top: number; height: number; width?: number };
+
+export function isPresentationLocked(): boolean {
+  const room = useCollabStore.getState();
+  return Boolean(room.presentationMode && !room.presentationDetached &&
+    room.followingClientId && room.followingClientId === room.presenterClientId);
+}
 
 export function pauseFollowingViewport(): void {
+  if (isPresentationLocked()) return;
   useCollabStore.getState().pauseFollow();
 }
 
@@ -44,7 +51,59 @@ export function fitCanvasViewport(view: Viewport, { width, height }: Size): Came
 
 // Anchor the visible center to the page, even when the two readers have different heights.
 export function pageOffsetRatio(top: number, height: number, frame: PageFrame): number {
+  if (![top, height, frame.top, frame.height].every(Number.isFinite) || frame.height <= 0 || height <= 0) return 0;
   return Math.max(0, Math.min(1, (top + height / 2 - frame.top) / frame.height));
+}
+
+export function documentViewport(scrollLeft: number, scrollTop: number, paneWidth: number, paneHeight: number,
+  zoom: number, frame: PageFrame, contentWidth: number): Viewport {
+  const pageWidth = frame.width ?? contentWidth;
+  const safeZoom = Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
+  if (![scrollLeft, scrollTop, paneWidth, paneHeight, pageWidth, frame.top, frame.height, contentWidth].every(Number.isFinite) ||
+    paneWidth <= 0 || paneHeight <= 0 || pageWidth <= 0 || frame.height <= 0) {
+    return { x: Number.isFinite(scrollLeft) ? scrollLeft : 0, y: Number.isFinite(scrollTop - frame.top) ? Math.max(0, scrollTop - frame.top) : 0, zoom: safeZoom };
+  }
+  const pageLeft = Math.max(0, (contentWidth - pageWidth) / 2);
+  return {
+    x: scrollLeft,
+    y: scrollTop - frame.top,
+    zoom: safeZoom,
+    scrollY: scrollTop,
+    pageOffsetRatio: pageOffsetRatio(scrollTop, paneHeight, frame),
+    pageCenterXRatio: Math.max(0, Math.min(1, (scrollLeft + paneWidth / 2 - pageLeft) / pageWidth)),
+    visiblePageWidth: paneWidth / pageWidth,
+    visiblePageHeight: paneHeight / frame.height,
+  };
+}
+
+export function fitDocumentViewport(view: Viewport, paneWidth: number, paneHeight: number, currentZoom: number,
+  frame?: PageFrame, contentWidth?: number): Camera {
+  const sourceZoom = Number.isFinite(view.zoom) && view.zoom > 0 ? view.zoom : 1;
+  const fallbackZoom = Math.min(5, Math.max(.1, sourceZoom));
+  if (!frame || !Number.isFinite(paneWidth) || !Number.isFinite(paneHeight) || paneWidth <= 0 || paneHeight <= 0 ||
+    !Number.isFinite(frame.height) || frame.height <= 0 || !Number.isFinite(currentZoom) || currentZoom <= 0) {
+    return { x: Math.max(0, Number.isFinite(view.x) ? view.x : 0), y: followedScrollTop(view, Math.max(0, paneHeight || 0), frame), zoom: fallbackZoom };
+  }
+  const pageHeight = frame.height;
+  const pageWidth = frame.width && Number.isFinite(frame.width) && frame.width > 0 ? frame.width : (contentWidth ?? paneWidth);
+  const safeContentWidth = contentWidth && Number.isFinite(contentWidth) && contentWidth > 0 ? Math.max(contentWidth, pageWidth) : Math.max(paneWidth, pageWidth);
+  let targetZoom = fallbackZoom;
+  if (view.visiblePageWidth !== undefined && view.visiblePageHeight !== undefined &&
+    Number.isFinite(view.visiblePageWidth) && Number.isFinite(view.visiblePageHeight) &&
+    view.visiblePageWidth > 0 && view.visiblePageHeight > 0 && pageWidth > 0) {
+    const baseWidth = pageWidth / currentZoom;
+    const baseHeight = pageHeight / currentZoom;
+    targetZoom = Math.min(5, Math.max(.1, Math.min(
+      paneWidth / (view.visiblePageWidth * baseWidth),
+      paneHeight / (view.visiblePageHeight * baseHeight),
+    )));
+  }
+  const pageLeft = Math.max(0, (safeContentWidth - pageWidth) / 2);
+  const x = view.pageCenterXRatio !== undefined && Number.isFinite(view.pageCenterXRatio)
+    ? Math.max(0, pageLeft + Math.max(0, Math.min(1, view.pageCenterXRatio)) * pageWidth - paneWidth / 2)
+    : Math.max(0, Number.isFinite(view.x) ? view.x : 0);
+  const y = followedScrollTop(view, paneHeight, frame);
+  return { x, y, zoom: targetZoom };
 }
 
 export function followedScrollTop(view: Viewport, height: number, frame?: PageFrame): number {
@@ -57,10 +116,24 @@ export function followedScrollTop(view: Viewport, height: number, frame?: PageFr
 }
 
 export function useFollowCamera(clientId: string | undefined, target: Camera | null, read: () => Camera,
-  apply: (camera: Camera) => void, blocked: () => boolean) {
+  apply: (camera: Camera) => void, blocked: () => boolean, snapOnStart = false, targetKey?: string) {
   const latest = useRef({ target, read, apply, blocked });
   const wake = useRef<(() => void) | null>(null);
+  const needsSnap = useRef(false);
+  const hadTarget = useRef(false);
   useLayoutEffect(() => { latest.current = { target, read, apply, blocked }; });
+
+  // Snap once when following begins, switches target, or becomes measured after 0x0.
+  useLayoutEffect(() => {
+    if (snapOnStart && clientId) needsSnap.current = true;
+    hadTarget.current = Boolean(target);
+  }, [clientId, snapOnStart, targetKey]);
+
+  useLayoutEffect(() => {
+    const hasTarget = Boolean(target);
+    if (snapOnStart && clientId && hasTarget && !hadTarget.current) needsSnap.current = true;
+    hadTarget.current = hasTarget;
+  }, [clientId, snapOnStart, target]);
 
   // A session owns one clock. Packets only move its destination, including during a stroke.
   useLayoutEffect(() => {
@@ -81,7 +154,9 @@ export function useFollowCamera(clientId: string | undefined, target: Camera | n
         frame = requestAnimationFrame(tick);
         return;
       }
-      const alpha = reduceMotion ? 1 : 1 - Math.exp(-24 * dt / 1000);
+      const snap = needsSnap.current;
+      const alpha = snap || reduceMotion ? 1 : 1 - Math.exp(-24 * dt / 1000);
+      needsSnap.current = false;
       const approach = (from: number, to: number, epsilon: number) =>
         alpha === 1 || Math.abs(to - from) <= epsilon ? to : from + alpha * (to - from);
       camera = { x: approach(camera.x, target.x, .1), y: approach(camera.y, target.y, .1),
@@ -111,27 +186,45 @@ export function useFollowCamera(clientId: string | undefined, target: Camera | n
 
 export function useDocumentFollow(follow: RemoteViewportEvent | null, pane: RefObject<HTMLDivElement | null>,
   frame: PageFrame | undefined, height: number, zoom: number, setZoom: (value: number) => void,
-  isWriting: () => boolean) {
+  isWriting: () => boolean, paneWidth = 0, contentWidth = 0) {
   const view = follow?.viewport;
-  const target = view ? { x: Math.max(0, view.x), y: followedScrollTop(view, height, frame),
-    zoom: Math.min(5, Math.max(.1, view.zoom)) } : null;
+  const resolvedPaneWidth = paneWidth > 0 ? paneWidth : (pane.current?.clientWidth ?? 0);
+  const target = view ? fitDocumentViewport(view, resolvedPaneWidth, height, zoom, frame, contentWidth || resolvedPaneWidth) : null;
   const expected = useRef({ x: 0, y: 0 });
+  const userIntentUntil = useRef(0);
   function read() {
     return { x: pane.current?.scrollLeft ?? 0, y: pane.current?.scrollTop ?? 0, zoom };
   }
   // Layout and zoom anchoring can also move the scroller before its async scroll event.
   useLayoutEffect(() => { expected.current = read(); }, [zoom, frame?.top, frame?.height, height, follow?.clientId]);
+  useLayoutEffect(() => {
+    const element = pane.current;
+    if (!element) return;
+    const markIntent = () => { userIntentUntil.current = performance.now() + 220; };
+    const options = { passive: true } as AddEventListenerOptions;
+    for (const type of ['wheel', 'pointerdown', 'touchstart', 'keydown']) element.addEventListener(type, markIntent, options);
+    return () => { for (const type of ['wheel', 'pointerdown', 'touchstart', 'keydown']) element.removeEventListener(type, markIntent, options); };
+  }, [pane]);
   useFollowCamera(follow?.clientId, target, read, (camera) => {
     const element = pane.current;
     if (!element) return;
     element.scrollLeft = camera.x;
     element.scrollTop = camera.y;
     expected.current = read();
-    if (camera.zoom !== zoom) setZoom(camera.zoom);
-  }, isWriting);
+    if (target && Math.abs(target.zoom - zoom) > .002) setZoom(target.zoom);
+  }, isWriting, true, follow?.activeTargetId);
   return () => {
-    if (!follow || !pane.current) return;
+    const element = pane.current;
+    if (!follow || !element) return;
     const { x, y } = expected.current;
-    if (x !== pane.current.scrollLeft || y !== pane.current.scrollTop) pauseFollowingViewport();
+    const dx = Math.abs(x - element.scrollLeft), dy = Math.abs(y - element.scrollTop);
+    if (isPresentationLocked()) {
+      if (dx > 1.5 || dy > 1.5) {
+        element.scrollLeft = x;
+        element.scrollTop = y;
+      }
+      return;
+    }
+    if ((performance.now() < userIntentUntil.current || dx > 32 || dy > 32) && (dx > 1.5 || dy > 1.5)) pauseFollowingViewport();
   };
 }

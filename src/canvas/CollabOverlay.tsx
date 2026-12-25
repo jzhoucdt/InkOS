@@ -3,6 +3,7 @@ import { useCollabStore, type RemoteLiveStroke } from '../store/collabStore';
 import { useInkStore } from '../store/useInkStore';
 import { documentIdForTarget } from '../sync/syncClient';
 import type { CanvasTargetId } from '../types/ink';
+import { CollaboratorAvatar } from '../components/CollabPresence';
 import { screen, type Camera, type Point } from './geometry';
 import './collabOverlay.css';
 
@@ -63,6 +64,7 @@ const LaserLayer = memo(function LaserLayer({ targetId }: { targetId: CanvasTarg
 
 const CursorLayer = memo(function CursorLayer({ targetId, camera }: LayerProps) {
   const visibleCursors = useCollabStore((state) => state.remoteCursorsByTarget[targetId]);
+  const participants = useCollabStore((state) => state.participants);
   return visibleCursors && Object.values(visibleCursors).map((cursor) => {
       const point = screen(cursor, camera);
       return <div key={cursor.clientId} className="collab-cursor" data-active={cursor.active || undefined}
@@ -70,6 +72,8 @@ const CursorLayer = memo(function CursorLayer({ targetId, camera }: LayerProps) 
         <svg viewBox="0 0 16 18" width="16" height="18">
           <path d="M1 1 L14 8 L8 10 L6 16 Z" fill="var(--collab-color)" stroke="var(--ink-surface)" strokeWidth="1" />
         </svg>
+        {(() => { const participant = participants.find((peer) => peer.clientId === cursor.clientId); return participant
+          ? <CollaboratorAvatar participant={participant} size={16} /> : null; })()}
         <span className="collab-cursor-name lg-control" data-glass-tone="dark">{cursor.nickname}</span>
       </div>;
   });

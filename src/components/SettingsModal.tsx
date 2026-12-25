@@ -880,7 +880,11 @@ function AboutSettings({ onAbout, updater }: Pick<SettingsModalProps, 'onAbout' 
       <div className="apple-row settings-identity">
         <span className="flex h-9 w-9 items-center justify-center rounded-[9px] bg-[var(--accent)] text-white"><PenLine className="h-4 w-4" /></span>
         <div>
-          <div className="font-display text-[15px] font-semibold">素幅 · Folven Canvas <span className="font-mono-tabular text-[11px] font-normal text-[var(--ink-text-muted)]">v{runtime?.version ?? APP_VERSION}</span></div>
+          <div className="font-display inline-flex flex-wrap items-center gap-1.5 text-[15px] font-semibold">
+            <span>素幅 · Folven Canvas</span>
+            <BetaBadge />
+            <span className="font-mono-tabular text-[11px] font-normal text-[var(--ink-text-muted)]">v{runtime?.version ?? APP_VERSION}</span>
+          </div>
           <div className="text-[11.5px] text-[var(--ink-text-muted)]">开源核心版 · GNU AGPL-3.0-only</div>
         </div>
       </div>
@@ -938,9 +942,25 @@ const tabs = [
   { label: '关于与许可证', sub: 'AGPL-3.0 与开源致谢', icon: Info, color: '#8E8E93' },
 ];
 
+const MOBILE_SETTINGS_QUERY = '(width < 40rem)';
+
+function readIsMobileSettings(): boolean {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false;
+  return window.matchMedia(MOBILE_SETTINGS_QUERY).matches;
+}
+
 export function SettingsModal({ onClose, onCloudAuth, onBackupExport, onSync, syncStatus, onAbout, stylusHudOpen, onToggleStylusHud, updater,
   initialTab, externalDriveWorkspace }: SettingsModalProps) {
   const [serverSwitch, setServerSwitch] = useState<ServerSwitch>();
+  const [isMobile, setIsMobile] = useState(readIsMobileSettings);
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mql = window.matchMedia(MOBILE_SETTINGS_QUERY);
+    setIsMobile(mql.matches);
+    const onChange = (event: MediaQueryListEvent) => setIsMobile(event.matches);
+    mql.addEventListener?.('change', onChange);
+    return () => { mql.removeEventListener?.('change', onChange); };
+  }, []);
   const [selected, setSelected] = useState(() => typeof initialTab === 'number' ? Math.max(0, Math.min(tabs.length - 1, initialTab))
     : initialTab ? ({ appearance: 0, input: 1, performance: 2, cloud: 3, sync: 3, ocr: 4, about: 5 }[initialTab]) : 0);
   useEffect(() => {
@@ -958,7 +978,8 @@ export function SettingsModal({ onClose, onCloudAuth, onBackupExport, onSync, sy
     const lens = mountSpringLens(nav.current, {
       lensSelector: ':scope > .lg-sel-lens',
       activeSelector: '[role="tab"][aria-selected="true"]',
-      axis: 'y',
+      axis: isMobile ? 'x' : 'y',
+      trackPointer: !isMobile,
       onDragSelect: (item) => {
         const index = buttons.current.indexOf(item as HTMLButtonElement);
         if (index >= 0) {
@@ -975,11 +996,14 @@ export function SettingsModal({ onClose, onCloudAuth, onBackupExport, onSync, sy
       lens?.destroy();
       railLens.current = null;
     };
-  }, []);
+  }, [isMobile]);
   useEffect(() => {
     if (panel.current) panel.current.scrollTop = 0;
+    if (isMobile) {
+      buttons.current[selected]?.scrollIntoView?.({ inline: 'nearest', block: 'nearest' });
+    }
     railLens.current?.sync(true);
-  }, [selected]);
+  }, [selected, isMobile]);
   const contents = [
     <AppearanceSettings />, <InputSettings hudOpen={stylusHudOpen} onToggleHud={onToggleStylusHud} />, <PerformanceSettings />,
     <SyncSettings onSync={onSync} syncStatus={syncStatus} onCloudAuth={onCloudAuth} externalDriveWorkspace={externalDriveWorkspace}
@@ -990,8 +1014,14 @@ export function SettingsModal({ onClose, onCloudAuth, onBackupExport, onSync, sy
     <div className="settings-window">
       <aside className="settings-rail">
         <span className="lg-refract-backdrop" data-refract-bucket="sidebar" aria-hidden="true" />
-        <div className="settings-rail-title">设置</div>
-        <nav ref={nav} className="settings-rail-nav" role="tablist" aria-label="设置分类" aria-orientation="vertical" onKeyDown={(event) => {
+        <div className="settings-rail-head">
+          <div className="settings-rail-title">设置</div>
+          {isMobile && <button type="button" onClick={onClose} aria-label="关闭" title="关闭" className="ink-dialog-close-btn">
+            <X size={15} strokeWidth={1.75} />
+          </button>}
+        </div>
+        <nav ref={nav} className="settings-rail-nav" role="tablist" aria-label="设置分类"
+          aria-orientation={isMobile ? 'horizontal' : 'vertical'} onKeyDown={(event) => {
           const change = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[event.key];
           if (!change && event.key !== 'Home' && event.key !== 'End') return;
           event.preventDefault();
@@ -1011,9 +1041,9 @@ export function SettingsModal({ onClose, onCloudAuth, onBackupExport, onSync, sy
             <span>{label}</span>
           </button>)}
         </nav>
-        <footer className="settings-rail-version font-mono-tabular">
+        {!isMobile && <footer className="settings-rail-version font-mono-tabular">
           <span className="inline-flex items-center gap-1 whitespace-nowrap">素幅 <BetaBadge /></span> v{APP_VERSION} · AGPL-3.0
-        </footer>
+        </footer>}
       </aside>
       <div className="settings-content">
         <header className="settings-header">
@@ -1021,9 +1051,9 @@ export function SettingsModal({ onClose, onCloudAuth, onBackupExport, onSync, sy
             <h2>{tabs[selected].label}</h2>
             <p className="apple-row-desc">{tabs[selected].sub}</p>
           </div>
-          <button type="button" onClick={onClose} aria-label="关闭" title="关闭" className="ink-dialog-close-btn">
+          {!isMobile && <button type="button" onClick={onClose} aria-label="关闭" title="关闭" className="ink-dialog-close-btn">
             <X size={15} strokeWidth={1.75} />
-          </button>
+          </button>}
         </header>
         <div className="ink-settings-panel" role="tabpanel" ref={panel} tabIndex={0}
           id={`${tabId}-panel`} aria-labelledby={`${tabId}-tab-${selected}`}>

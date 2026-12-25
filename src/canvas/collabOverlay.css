@@ -31,6 +31,13 @@
   transition: transform 60ms linear;
 }
 
+.collab-cursor .collaborator-avatar {
+  width: 16px !important;
+  height: 16px !important;
+  margin: -2px 0 0 -4px;
+  border-width: 1px;
+}
+
 .collab-cursor[data-active='true'] svg {
   animation: collab-cursor-pulse 700ms ease-in-out infinite alternate;
 }

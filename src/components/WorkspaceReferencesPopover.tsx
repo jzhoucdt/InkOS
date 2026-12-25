@@ -14,6 +14,7 @@ import { collectWorkspaceDocIds, resolveStudyWorkspace, targetBelongsToWorkspace
 import { documentIdForTarget } from '../sync/syncClient';
 import type { InkDocument, SpatialAnchor, SpatialLink, WorkspaceResource } from '../types/ink';
 import { LiquidSurface } from '../ui/glass/LiquidSurface';
+import { useNativeWebPaneOverlayFreeze } from '../web/nativePaneOverlayFreeze';
 import { iconButtonClass } from './Popover';
 import { SpatialLinkHoverPeek } from './SpatialLinkHoverPeek';
 import './spatialLink.css';
@@ -178,6 +179,7 @@ export function WorkspaceReferencesPopover({ doc }: { doc: InkDocument }) {
   }, [doc, documents, spatialLinks, clipsByTarget, docRefsByTarget, resources]);
 
   const [open, setOpen] = useState(false);
+  useNativeWebPaneOverlayFreeze(open);
   const popoverId = useId();
   const wrapper = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);

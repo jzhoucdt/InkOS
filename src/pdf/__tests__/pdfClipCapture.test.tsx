@@ -13,6 +13,7 @@ import { computeClipCaptureScale } from '../pdfClipCapture';
 import { loadPdf } from '../pdfLoader';
 import { PdfPageFrame } from '../PdfPageFrame';
 import { MAX_PDF_POOL_PIXELS, MAX_PDF_RASTER_IN_FLIGHT, MAX_PDF_RASTER_PIXELS, pdfRasterPool, PdfRasterPriority } from '../pdfRasterPool';
+import { previewBitmapCache } from '../previewBitmapCache';
 import { PdfWorkspace } from '../PdfWorkspace';
 import { resetCheckedLegacyClipsForTest, upgradeLegacyClips } from '../upgradeLegacyClips';
 
@@ -59,6 +60,7 @@ async function drawClip(overlay: HTMLDivElement, bounds: DOMRect) {
 describe('PDF page clip capture', () => {
   afterEach(() => {
     useInkStore.setState({ clipMode: false });
+    previewBitmapCache.clear();
     resetCheckedLegacyClipsForTest();
     inkDown.mockClear();
     vi.restoreAllMocks();
@@ -211,6 +213,9 @@ describe('PDF page clip capture', () => {
       await act(() => root.unmount());
       await act(() => { settleObsolete?.(); settleLatest?.(); });
     }
+    expect(pdfRasterPool.usage).toMatchObject({ queued: 0, inFlight: 0 });
+    expect(pdfRasterPool.usage.totalPixels).toBeLessThanOrEqual(MAX_PDF_POOL_PIXELS);
+    previewBitmapCache.clear();
     expect(pdfRasterPool.usage).toMatchObject({ queued: 0, inFlight: 0, totalPixels: 0 });
   });
 
@@ -251,6 +256,9 @@ describe('PDF page clip capture', () => {
     } finally {
       await act(() => root.unmount());
     }
+    expect(pdfRasterPool.usage).toMatchObject({ queued: 0, inFlight: 0 });
+    expect(pdfRasterPool.usage.totalPixels).toBeLessThanOrEqual(MAX_PDF_POOL_PIXELS);
+    previewBitmapCache.clear();
     expect(pdfRasterPool.usage).toMatchObject({ queued: 0, inFlight: 0, totalPixels: 0 });
   });
 
@@ -294,6 +302,7 @@ describe('PDF page clip capture', () => {
       await act(() => root.unmount());
       mount.remove();
     }
+    previewBitmapCache.clear();
     expect([raster?.width, raster?.height]).toEqual([0, 0]);
   });
 
