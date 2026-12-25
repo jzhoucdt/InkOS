@@ -356,6 +356,8 @@
   position: absolute;
   width: max-content;
   box-sizing: border-box;
+  overflow: auto;
+  overscroll-behavior: contain;
   flex-wrap: wrap;
   justify-content: center;
   z-index: 2;

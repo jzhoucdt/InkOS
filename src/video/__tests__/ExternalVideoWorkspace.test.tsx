@@ -6,6 +6,7 @@ import { useCollabStore } from '../../store/collabStore';
 import { useInkStore } from '../../store/useInkStore';
 import type { ExternalDriveSource, WorkspaceResource } from '../../types/ink';
 import { VideoWorkspace } from '../VideoWorkspace';
+import videoWorkspaceCss from '../videoWorkspace.css?raw';
 
 const serverUrl = 'https://sync.example.test';
 const baidu: ExternalDriveSource = { provider: 'baidu', fsId: '23', path: '/lesson.mp4' };
@@ -70,6 +71,31 @@ afterEach(async () => {
 });
 
 describe('External video playback', () => {
+  it('keeps the speed trigger, portaled menu, and source badge readable on the dark video surface in light mode', async () => {
+    document.documentElement.className = '';
+    document.documentElement.removeAttribute('data-theme');
+    document.documentElement.removeAttribute('data-optical-tier');
+    mockAllowedBaidu();
+    const { container } = show(baidu);
+    const trigger = screen.getByRole('combobox', { name: '播放速度' });
+    expect(trigger.classList.contains('video-speed-select-trigger')).toBe(true);
+    expect(trigger.closest('.video-controls')?.getAttribute('data-glass-tone')).toBe('dark');
+    expect(screen.getByText('百度网盘流式').closest('.video-source-badge')?.getAttribute('data-glass-tone')).toBe('dark');
+
+    fireEvent.click(trigger);
+    await waitFor(() => expect(screen.getByRole('listbox', { name: '播放速度' })).toBeTruthy());
+    const menu = screen.getByRole('listbox', { name: '播放速度' });
+    expect(menu.classList.contains('video-speed-select-menu')).toBe(true);
+    expect(menu.closest('.lg-select-portal-host')?.parentElement).toBe(document.body);
+    expect(menu.getAttribute('data-glass-tone')).toBe('dark');
+    expect(screen.getByRole('option', { name: '0.5×' })).toBeTruthy();
+
+    expect(videoWorkspaceCss).toMatch(/\.video-workspace \.video-speed-select-trigger\s*\{[^}]*background:\s*rgba\(18,\s*20,\s*24,\s*0\.94\)[^}]*color:\s*#f4f4f6/s);
+    expect(videoWorkspaceCss).toMatch(/\.lg-select-portal-host \.video-speed-select-menu\.lg-control\s*\{[^}]*background:\s*rgba\(18,\s*20,\s*24,\s*0\.94\)[^}]*color:\s*#f4f4f6/s);
+    expect(videoWorkspaceCss).toMatch(/\.video-source-badge\s*\{[^}]*background:\s*rgba\(18,\s*20,\s*24,\s*0\.94\)[^}]*color:\s*#f4f4f6/s);
+    expect(container.querySelector('.video-controls')?.getAttribute('data-glass-tone')).toBe('dark');
+  });
+
   it.each([
     { source: baidu, path: '/api/integrations/baidu/stream-ticket/', badge: '百度网盘流式' },
     { source: webdav, path: '/api/integrations/webdav/nas/stream-ticket', badge: 'WebDAV 流式' },

@@ -102,6 +102,37 @@ describe('Video playback resume memory (续播记忆)', () => {
     expect(window.localStorage.getItem(keys[0])).toBeNull();
   });
 
+  it('periodically saves playback and restores the last valid time after disconnect and retry', async () => {
+    const view = render(<VideoWorkspace workspaceId="ws-retry" paneId="p0" resource={localResource} />);
+    const video = await waitFor(() => {
+      const el = view.container.querySelector('video');
+      expect(el?.src).toBe('blob:local-video');
+      return el!;
+    });
+    setVideoDuration(video, 600);
+    fireEvent.loadedMetadata(video);
+    vi.useFakeTimers();
+    video.currentTime = 83;
+    fireEvent.play(video);
+    await act(async () => { await vi.advanceTimersByTimeAsync(3100); });
+    const keys = getVideoResumeKeys('ws-retry', localResource);
+    expect(JSON.parse(window.localStorage.getItem(keys[0]) ?? '{}').currentTime).toBe(83);
+
+    video.currentTime = 91;
+    fireEvent.waiting(video);
+    video.currentTime = 0;
+    fireEvent.error(video);
+    expect(JSON.parse(window.localStorage.getItem(keys[0]) ?? '{}').currentTime).toBe(91);
+
+    vi.useRealTimers();
+    fireEvent.click(screen.getByRole('button', { name: '重试' }));
+    await waitFor(() => expect(video.getAttribute('src')).toBe('blob:local-video'));
+    setVideoDuration(video, 600);
+    fireEvent.loadedMetadata(video);
+    expect(video.currentTime).toBe(91);
+    vi.useRealTimers();
+  });
+
   it('persists and restores external Baidu stream video position and honors explicit timestamp jumps first', async () => {
     vi.stubGlobal('fetch', vi.fn<typeof fetch>(() => Promise.resolve(
       Response.json({ ticket: 'tk', stream_url: '/api/integrations/baidu/stream/998877?ticket=tk', expires_in: 900 }),
