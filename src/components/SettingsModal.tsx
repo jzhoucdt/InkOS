@@ -185,7 +185,7 @@ function AppearanceSettings() {
       </Row>
       <Row label="光学效果" desc="可按设备性能调整玻璃效果">
         <LiquidSegmented compact ariaLabel="光学效果" value={tier} onChange={setOpticalTier}
-          options={[{ value: 'full', label: '液态折射' }, { value: 'specular', label: '镜面' }, { value: 'satin', label: '缎面' }]} />
+          options={[{ value: 'specular', label: '微磨砂陶瓷' }, { value: 'full', label: '液态折射' }, { value: 'satin', label: '纯陶瓷' }]} />
       </Row>
       <Row label="界面缩放" desc="调整全局 UI 元素大小">
         <LiquidSegmented compact ariaLabel="界面缩放" value={theme.uiScale} onChange={(uiScale) => setTheme({ uiScale })}

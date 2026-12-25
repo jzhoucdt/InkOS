@@ -140,7 +140,17 @@ fn build_upstream_client_builder() -> reqwest::ClientBuilder {
     reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(std::time::Duration::from_secs(10))
-        .timeout(std::time::Duration::from_secs(30))
+        .pool_idle_timeout(std::time::Duration::from_secs(20))
+        .tcp_keepalive(std::time::Duration::from_secs(15))
+        .read_timeout(std::time::Duration::from_secs(10))
+        .timeout(std::time::Duration::from_secs(60))
+}
+
+fn build_fresh_upstream_client() -> Result<reqwest::Client, String> {
+    build_upstream_client_builder()
+        .pool_max_idle_per_host(0)
+        .build()
+        .map_err(|error| error.to_string())
 }
 
 #[derive(Debug, Deserialize)]
@@ -201,14 +211,17 @@ async fn register_stream(
     if let Some(doc_id) = request.doc_id.as_deref() {
         if let Some(stream_id) = inner.by_doc.get(doc_id).cloned() {
             if let Some(entry) = inner.streams.get_mut(&stream_id) {
+                let same_file = entry.filename == request.filename && entry.size == request.size;
                 entry.url = request.url;
                 entry.headers = request.headers;
                 entry.filename = request.filename;
                 entry.size = request.size;
                 entry.content_type = request.content_type;
                 entry.expires_at = request.expires_at;
-                entry.cache.clear();
-                entry.cache_order.clear();
+                if !same_file {
+                    entry.cache.clear();
+                    entry.cache_order.clear();
+                }
                 entry.in_flight.clear();
                 entry.resolved_url = Arc::new(tokio::sync::RwLock::new(None));
                 return Ok(response_for(&inner, &stream_id));
@@ -322,7 +335,8 @@ async fn handle_connection(
         write_response(&mut socket, 204, "No Content", &[], origin.as_deref()).await?;
         return Ok(());
     }
-    let parts: Vec<&str> = req.path.split('/').collect();
+    let path = routing_path(&req.path);
+    let parts: Vec<&str> = path.split('/').collect();
     if parts.len() != 4
         || parts[1] != "s"
         || !constant_time_eq(
@@ -349,7 +363,12 @@ async fn handle_connection(
     };
     if let Some(expires) = entry.expires_at {
         if now_secs() >= expires {
-            write_response(&mut socket, 404, "Not Found", &[], origin.as_deref()).await?;
+            let headers = vec![
+                ("Cache-Control", "no-store".to_owned()),
+                ("X-Streamer-Reason", "expired".to_owned()),
+            ];
+            write_response_with_headers(&mut socket, 410, "Gone", &headers, &[], origin.as_deref())
+                .await?;
             return Ok(());
         }
     }
@@ -423,6 +442,10 @@ fn parse_request(buf: &[u8]) -> Option<RequestInfo> {
     })
 }
 
+fn routing_path(path: &str) -> &str {
+    path.split('?').next().unwrap_or(path)
+}
+
 fn parse_range(value: &str) -> Option<(u64, u64)> {
     let value = value.strip_prefix("bytes=")?;
     if value.contains(',') {
@@ -439,7 +462,7 @@ fn parse_range(value: &str) -> Option<(u64, u64)> {
 }
 
 fn open_ended_window(start: u64, total: Option<u64>) -> u64 {
-    let last = start.saturating_add(2 * 1024 * 1024 - 1);
+    let last = start.saturating_add(4 * 1024 * 1024 - 1);
     total.map_or(last, |size| last.min(size.saturating_sub(1)))
 }
 
@@ -575,13 +598,14 @@ async fn stream_full_response(
         return stream_unranged_response(socket, state, entry, origin).await;
     };
 
-    let mut first_response = match send_upstream_response(state, entry, Some((0, CHUNK_SIZE - 1))).await {
-        Ok(response) => response,
-        Err(_) => {
-            write_response(socket, 502, "Bad Gateway", &[], origin).await?;
-            return Ok(());
-        }
-    };
+    let mut first_response =
+        match send_upstream_response(state, entry, Some((0, CHUNK_SIZE - 1))).await {
+            Ok(response) => response,
+            Err(_) => {
+                write_response(socket, 502, "Bad Gateway", &[], origin).await?;
+                return Ok(());
+            }
+        };
     if first_response.status() == reqwest::StatusCode::OK {
         return write_upstream_response(socket, first_response, entry, Some(total), origin).await;
     }
@@ -593,7 +617,11 @@ async fn stream_full_response(
     let content_type = response_content_type(&first_response, entry);
     let mut first = Vec::with_capacity(CHUNK_SIZE as usize);
     while first.len() < CHUNK_SIZE as usize {
-        let Some(bytes) = first_response.chunk().await.map_err(|error| error.to_string())? else {
+        let Some(bytes) = first_response
+            .chunk()
+            .await
+            .map_err(|error| error.to_string())?
+        else {
             break;
         };
         let remaining = CHUNK_SIZE as usize - first.len();
@@ -685,13 +713,13 @@ async fn write_upstream_response(
         return Ok(());
     }
     let content_length = known_size.or_else(|| {
-        response.headers().get(CONTENT_LENGTH)
+        response
+            .headers()
+            .get(CONTENT_LENGTH)
             .and_then(|value| value.to_str().ok())
             .and_then(|value| value.parse::<u64>().ok())
     });
-    let headers = vec![
-        ("Content-Type", response_content_type(&response, entry)),
-    ];
+    let headers = vec![("Content-Type", response_content_type(&response, entry))];
     let mut headers = headers;
     if let Some(length) = content_length {
         headers.push(("Content-Length", length.to_string()));
@@ -706,7 +734,9 @@ async fn write_upstream_response(
 }
 
 fn response_content_type(response: &reqwest::Response, entry: &StreamEntry) -> String {
-    let upstream = response.headers().get(CONTENT_TYPE)
+    let upstream = response
+        .headers()
+        .get(CONTENT_TYPE)
         .and_then(|value| value.to_str().ok());
     video_content_type(entry, upstream)
 }
@@ -843,7 +873,28 @@ async fn fetch_upstream(
     entry: &StreamEntry,
     range: Option<(u64, u64)>,
 ) -> Result<(Vec<u8>, Option<u64>, Option<String>), String> {
-    let mut response = send_upstream_response(state, entry, range).await?;
+    match fetch_upstream_once(state, entry, range, None).await {
+        Ok(result) => Ok(result),
+        Err(first_error) => {
+            *entry.resolved_url.write().await = None;
+            let client = build_fresh_upstream_client()?;
+            fetch_upstream_once(state, entry, range, Some(&client))
+                .await
+                .map_err(|_| first_error)
+        }
+    }
+}
+
+async fn fetch_upstream_once(
+    state: &Arc<LocalStreamerState>,
+    entry: &StreamEntry,
+    range: Option<(u64, u64)>,
+    client: Option<&reqwest::Client>,
+) -> Result<(Vec<u8>, Option<u64>, Option<String>), String> {
+    let mut response = match client {
+        Some(client) => send_upstream_response_using(state, entry, range, client).await?,
+        None => send_upstream_response(state, entry, range).await?,
+    };
     let status = response.status();
     if status != reqwest::StatusCode::OK && status != reqwest::StatusCode::PARTIAL_CONTENT {
         return Err(format!("upstream returned HTTP {status}"));
@@ -911,6 +962,45 @@ async fn send_upstream_response(
         .map_err(|_| "state poisoned")?
         .client
         .clone();
+    match send_upstream_response_using(state, entry, range, &client).await {
+        Ok(response)
+            if response.status() == reqwest::StatusCode::OK
+                || response.status() == reqwest::StatusCode::PARTIAL_CONTENT =>
+        {
+            return Ok(response);
+        }
+        Ok(response) => {
+            *entry.resolved_url.write().await = None;
+            let first_error = format!("upstream returned HTTP {}", response.status());
+            let fresh_client = build_fresh_upstream_client()?;
+            return send_upstream_response_using(state, entry, range, &fresh_client)
+                .await
+                .and_then(|response| {
+                    if response.status() == reqwest::StatusCode::OK
+                        || response.status() == reqwest::StatusCode::PARTIAL_CONTENT
+                    {
+                        Ok(response)
+                    } else {
+                        Err(first_error)
+                    }
+                });
+        }
+        Err(first_error) => {
+            *entry.resolved_url.write().await = None;
+            let fresh_client = build_fresh_upstream_client()?;
+            return send_upstream_response_using(state, entry, range, &fresh_client)
+                .await
+                .map_err(|_| first_error);
+        }
+    }
+}
+
+async fn send_upstream_response_using(
+    state: &Arc<LocalStreamerState>,
+    entry: &StreamEntry,
+    range: Option<(u64, u64)>,
+    client: &reqwest::Client,
+) -> Result<reqwest::Response, String> {
     let cached = entry.resolved_url.read().await.clone();
     let mut candidates = Vec::new();
     if let Some(url) = cached {
@@ -919,7 +1009,7 @@ async fn send_upstream_response(
     candidates.push((entry.url.clone(), false));
     let mut last_error = "upstream request failed".to_owned();
     for (base, using_cache) in candidates {
-        match send_upstream_from(&client, entry, &base, range, &state.validation_policy).await {
+        match send_upstream_from(client, entry, &base, range, &state.validation_policy).await {
             Ok(response)
                 if response.status() == reqwest::StatusCode::OK
                     || response.status() == reqwest::StatusCode::PARTIAL_CONTENT =>
@@ -1490,9 +1580,7 @@ mod tests {
         (format!("http://{address}/video"), hits)
     }
 
-    async fn parallel_range_upstream(
-        total: usize,
-    ) -> (String, Arc<AtomicUsize>, Arc<AtomicUsize>) {
+    async fn parallel_range_upstream(total: usize) -> (String, Arc<AtomicUsize>, Arc<AtomicUsize>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let requests = Arc::new(AtomicUsize::new(0));
@@ -1598,22 +1686,22 @@ mod tests {
             assert_eq!(response.status(), reqwest::StatusCode::PARTIAL_CONTENT);
             assert_eq!(
                 response.headers().get(CONTENT_RANGE).unwrap(),
-                "bytes 0-2097151/104857600"
+                "bytes 0-4194303/104857600"
             );
-            assert_eq!(response.headers().get(CONTENT_LENGTH).unwrap(), "2097152");
+            assert_eq!(response.headers().get(CONTENT_LENGTH).unwrap(), "4194304");
             assert_eq!(response.headers().get(CONTENT_TYPE).unwrap(), "video/mp4");
             let body = response.bytes().await.unwrap();
-            assert_eq!(body.len(), 2 * 1024 * 1024);
+            assert_eq!(body.len(), 4 * 1024 * 1024);
             assert_eq!(body[1_234_567], (1_234_567 % 251) as u8);
             tokio::time::sleep(std::time::Duration::from_millis(150)).await;
             assert!(
-                hits.load(Ordering::Relaxed) <= 5,
+                hits.load(Ordering::Relaxed) <= 8,
                 "unexpected upstream requests: {}",
                 hits.load(Ordering::Relaxed)
             );
             assert_eq!(
                 open_ended_window(0, Some(total as u64)),
-                2 * 1024 * 1024 - 1
+                4 * 1024 * 1024 - 1
             );
         });
     }
@@ -1633,10 +1721,16 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(response.status(), reqwest::StatusCode::OK);
-            assert_eq!(response.headers().get(CONTENT_LENGTH).unwrap(), total.to_string().as_str());
+            assert_eq!(
+                response.headers().get(CONTENT_LENGTH).unwrap(),
+                total.to_string().as_str()
+            );
             let body = response.bytes().await.unwrap();
             assert_eq!(body.len(), total);
-            assert!(body.iter().enumerate().all(|(index, byte)| *byte == (index % 251) as u8));
+            assert!(body
+                .iter()
+                .enumerate()
+                .all(|(index, byte)| *byte == (index % 251) as u8));
             assert!(requests.load(Ordering::Relaxed) >= 6);
             assert!(maximum_active.load(Ordering::Relaxed) >= 3);
         });
@@ -1659,7 +1753,10 @@ mod tests {
             assert_eq!(response.status(), reqwest::StatusCode::OK);
             let body = response.bytes().await.unwrap();
             assert_eq!(body.len(), total);
-            assert!(body.iter().enumerate().all(|(index, byte)| *byte == (index % 251) as u8));
+            assert!(body
+                .iter()
+                .enumerate()
+                .all(|(index, byte)| *byte == (index % 251) as u8));
         });
     }
 
@@ -2081,6 +2178,67 @@ mod tests {
     fn range_parser() {
         assert_eq!(parse_range("bytes=0-10"), Some((0, 10)));
         assert_eq!(parse_range("bytes=10-"), Some((10, u64::MAX)));
+    }
+
+    #[test]
+    fn query_string_is_removed_before_route_matching() {
+        assert_eq!(routing_path("/s/secret/id?r=1"), "/s/secret/id");
+    }
+
+    #[test]
+    fn same_file_renewal_preserves_cached_chunks_and_resets_resolved_url() {
+        test_runtime().block_on(async {
+            let state = test_state_allowing_loopback();
+            let (upstream, _) = mock_upstream().await;
+            let registered = register_stream(
+                &state,
+                test_request(upstream.clone(), Some(MOCK_BYTES as u64)),
+            )
+            .await
+            .unwrap();
+            let resolved_url = {
+                let inner = state.inner.lock().unwrap();
+                inner.streams[&registered.stream_id].resolved_url.clone()
+            };
+            *resolved_url.write().await = Some("https://cdn.example/video".to_owned());
+            {
+                let mut inner = state.inner.lock().unwrap();
+                let entry = inner.streams.get_mut(&registered.stream_id).unwrap();
+                entry.cache.insert(2, vec![1, 2, 3]);
+                entry.cache_order.push_back(2);
+            }
+
+            let mut renewal = test_request(upstream, Some(MOCK_BYTES as u64));
+            renewal.expires_at = Some(now_secs() + 300);
+            let renewed = register_stream(&state, renewal).await.unwrap();
+            let inner = state.inner.lock().unwrap();
+            let entry = &inner.streams[&renewed.stream_id];
+            assert_eq!(entry.cache.get(&2), Some(&vec![1, 2, 3]));
+            assert_eq!(entry.cache_order, VecDeque::from([2]));
+            assert!(entry.resolved_url.read().await.is_none());
+        });
+    }
+
+    #[test]
+    fn expired_stream_returns_gone_with_expiry_headers() {
+        test_runtime().block_on(async {
+            let state = test_state_allowing_loopback();
+            let (upstream, _) = mock_upstream().await;
+            let mut request = test_request(upstream, Some(4));
+            request.expires_at = Some(now_secs().saturating_sub(1));
+            let registered = register_stream(&state, request).await.unwrap();
+            let response = reqwest::Client::new()
+                .get(format!("{}?r=1", registered.local_url))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), reqwest::StatusCode::GONE);
+            assert_eq!(response.headers().get("cache-control").unwrap(), "no-store");
+            assert_eq!(
+                response.headers().get("x-streamer-reason").unwrap(),
+                "expired"
+            );
+        });
     }
     #[test]
     fn constant_compare() {

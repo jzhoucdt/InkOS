@@ -69,9 +69,9 @@
 }
 
 .ocp-tabs button { flex: 1; height: 28px; font-size: 12px; border-radius: 15px; }
-.ocp-tabs [aria-selected="true"] { background: #ffffff75; box-shadow: 0 1px 5px #10182720; }
+.ocp-tabs [aria-selected="true"] { background: var(--fv-bg-canvas); border: 1px solid var(--fv-border-hair); box-shadow: 0 1px 5px #10182720; }
 .dark .ocp-tabs [aria-selected="true"],
-.optical-color-popover[data-glass-tone="dark"] .ocp-tabs [aria-selected="true"] { background: #ffffff20; }
+.optical-color-popover[data-glass-tone="dark"] .ocp-tabs [aria-selected="true"] { background: rgba(255,255,255,0.16); border: 1px solid var(--fv-border-hair); }
 .ocp-panel { display: grid; gap: 12px; font-size: 11px; color: var(--ocp-muted); }
 .ocp-channel {
   display: grid;
@@ -89,7 +89,7 @@
   height: 32px;
   border-radius: 12px;
   touch-action: none;
-  cursor: crosshair;
+  cursor: var(--fv-cursor-crosshair);
 }
 
 .ocp-slider::before {
@@ -148,7 +148,7 @@
   position: fixed;
   inset: 0;
   z-index: 1000;
-  cursor: crosshair;
+  cursor: var(--fv-cursor-crosshair);
   touch-action: none;
   user-select: none;
   -webkit-touch-callout: none;

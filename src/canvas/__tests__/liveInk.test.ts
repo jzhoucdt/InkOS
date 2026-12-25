@@ -341,14 +341,14 @@ describe('LiveInkLayer incremental smoothing and prefix baking', () => {
       layer.clear(canvas);
     }
 
-    // 3. Fountain stroke with shifting tilt width: invalidates baked prefix when mean tilt width drifts.
+    // 3. Tilt-sensitive stroke with shifting tilt width: invalidates baked prefix when mean tilt width drifts.
     {
       offscreenCount = 0;
       const canvas = makeNativeCanvas(1200, 400);
       const layer = new LiveInkLayer();
       const pts = makePoints(220, { tilt: (i) => (i < 130 ? 0 : 75) });
       for (let n = 4; n <= 220; n += 4) {
-        layer.paint(canvas, makeStroke(pts.slice(0, n), 'fountain'), [], camera, 1, false, 1, false);
+        layer.paint(canvas, makeStroke(pts.slice(0, n), 'pencil'), [], camera, 1, false, 1, false);
       }
       // Prefix was baked initially and then re-allocated / invalidated after tilt shifted past tolerance.
       expect(offscreenCount).toBeGreaterThanOrEqual(2);
