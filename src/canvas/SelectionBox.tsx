@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { Copy, Crop, FileOutput, FileText, Files, Link2, LockKeyhole, LockKeyholeOpen, Palette, Pencil, Plus, RotateCw, Scissors, SlidersHorizontal, Trash2, X } from 'lucide-react';
 import type { PointerEvent } from 'react';
 import { brushLabels, penKinds } from '../components/penBoxShared';
@@ -12,6 +12,7 @@ import { LiquidSurface } from '../ui/glass/LiquidSurface';
 import { applyMatrix, boxCorners, center, screen } from './geometry';
 import type { Camera, Matrix, Point } from './geometry';
 import { isMixedSelection, spatialAnchorSelectionId } from './selection';
+import { placeSelectionPanel, placeSelectionToolbar } from './selectionToolbarPlacement';
 
 const brushKinds = penKinds.map((value) => ({ value, label: brushLabels[value] }));
 export const handles = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'] as const;
@@ -156,6 +157,7 @@ export function SelectionBox({ box, targetId, camera, preview, selection, anchor
   const paletteToggle = useRef<HTMLButtonElement>(null);
   const popoverId = useId();
   const toolbar = useRef<HTMLElement>(null);
+  const [toolbarSize, setToolbarSize] = useState({ width: 360, height: 42 });
   const brushToggle = useRef<HTMLButtonElement>(null);
   const transferToggle = useRef<HTMLButtonElement>(null);
   const docRefToggle = useRef<HTMLButtonElement>(null);
@@ -212,18 +214,25 @@ export function SelectionBox({ box, targetId, camera, preview, selection, anchor
   const textTransfer = viewport.width >= 360 + extraWidth;
   const baseWidth = 220 + extraWidth + (selection.strokes.length ? 40 : 0) + (preset ? 64 : imageOnly || editNote || singleDocRef ? 32 : 0) + (textTransfer ? 30 : 0);
   const quickColors = colors.slice(0, Math.max(0, Math.floor((viewport.width - baseWidth - 12) / 24)));
-  const toolbarHalfWidth = Math.min(viewport.width / 2, (baseWidth + (preset ? quickColors.length * 24 : 0)) / 2);
-  const left = Math.min(viewport.width - toolbarHalfWidth, Math.max(toolbarHalfWidth, middle.x));
-  const above = rotateY - 16;
-  const below = maxY + 52;
-  const preferred = above < toolbarTop && below < viewport.height - 6 ? below : above;
-  const toolbarY = Math.min(viewport.height - 6, Math.max(toolbarTop, preferred));
-  const panelWidth = Math.min(246, Math.max(0, viewport.width - 12));
-  const panelLeft = Math.min(viewport.width - panelWidth / 2 - 6, Math.max(panelWidth / 2 + 6, left));
-  const showAbove = viewport.height - toolbarY < 198 && toolbarY - 44 > viewport.height - toolbarY;
-  const panelStyle = { left: `calc(50% + ${panelLeft - left}px)`, width: panelWidth,
-    ...(showAbove ? { bottom: 'calc(100% + 6px)', maxHeight: toolbarY - 44 }
-      : { top: 'calc(100% + 6px)', maxHeight: viewport.height - toolbarY - 12 }) };
+  const toolbarPlacement = placeSelectionToolbar({ x: middle.x, aboveBottom: rotateY - 16, belowBottom: maxY + 52 }, toolbarSize, viewport, toolbarTop);
+  const left = toolbarPlacement.left;
+  useLayoutEffect(() => {
+    const element = toolbar.current;
+    if (!element) return;
+    const measure = () => {
+      const bounds = element.getBoundingClientRect();
+      if (bounds.width > 0 && bounds.height > 0) setToolbarSize({ width: bounds.width, height: bounds.height });
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+  const panelPlacement = placeSelectionPanel(toolbarPlacement, 246, viewport);
+  const panelStyle = { left: `calc(50% + ${panelPlacement.offset}px)`, width: panelPlacement.width,
+    ...(panelPlacement.above ? { bottom: 'calc(100% + 6px)' } : { top: 'calc(100% + 6px)' }),
+    maxHeight: panelPlacement.maxHeight };
   const color = mixed('color') ? undefined : preset?.color;
   const customColor = color && /^#[\da-f]{6}$/i.test(color) ? color : '#202124';
   const changeColor = (value: string) => onBrushChange({ color: value });
@@ -293,7 +302,7 @@ export function SelectionBox({ box, targetId, camera, preview, selection, anchor
 
     {!isTransforming && <LiquidSurface ref={toolbar} tier="control" bucket="lg-refract-pill-sm"
       className="ink-selection-actions" role="toolbar" aria-label="选区操作"
-      style={{ left, top: toolbarY, maxWidth: viewport.width }} onKeyDown={(e) => {
+      style={{ left, top: toolbarPlacement.bottom, maxWidth: toolbarPlacement.maxWidth, maxHeight: toolbarPlacement.maxHeight }} onKeyDown={(e) => {
         if (e.key !== 'Escape' || !open) return;
         e.stopPropagation();
         setOpen(null);

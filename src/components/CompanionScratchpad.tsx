@@ -3,6 +3,7 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import { InkCanvas } from '../canvas/InkCanvas';
 import { useCanvasInteraction } from '../canvas/canvasInteraction';
 import { defaultReadingState } from '../store/libraryState';
+import { useCollabStore } from '../store/collabStore';
 import { resolveScratchpadPaper, useInkStore } from '../store/useInkStore';
 import type { CanvasTargetId, PaperConfig, PaperPattern, ReadingState, ScratchpadCamera } from '../types/ink';
 import { LiquidSurface } from '../ui/glass/LiquidSurface';
@@ -287,14 +288,16 @@ export function CompanionScratchpad({ docId, documentTitle, pageId, pinnedPageId
       </div>
     </div>
     <div className="scratchpad-canvas relative min-h-0 min-w-0 flex-1 overflow-hidden" data-focused={focused || undefined}>
-      <ScratchpadCanvas key={targetId} targetId={targetId} paper={paper} initialCamera={initialCamera} savedCamera={savedCamera}
+      <ScratchpadCanvas key={targetId} targetId={targetId}
+        collabFocused={activeTarget === targetId} paper={paper} initialCamera={initialCamera} savedCamera={savedCamera}
         onCameraChange={saveCamera} onClipSource={onClipSource} readOnly={readOnly} />
     </div>
   </aside>;
 }
 
-function ScratchpadCanvas({ targetId, paper, initialCamera, savedCamera, onCameraChange, onClipSource, readOnly }: {
+function ScratchpadCanvas({ targetId, collabFocused, paper, initialCamera, savedCamera, onCameraChange, onClipSource, readOnly }: {
   targetId: CanvasTargetId;
+  collabFocused: boolean;
   paper: PaperConfig;
   initialCamera: ScratchpadCamera;
   savedCamera?: ScratchpadCamera;
@@ -305,13 +308,15 @@ function ScratchpadCanvas({ targetId, paper, initialCamera, savedCamera, onCamer
   const lastSaved = useRef(savedCamera);
   useLayoutEffect(() => { if (savedCamera) lastSaved.current = savedCamera; }, [savedCamera]);
   const saveCamera = useCallback((next: ScratchpadCamera) => {
+    const room = useCollabStore.getState();
+    if (room.followingClientId && !room.followPaused) return;
     const previous = lastSaved.current;
     if (previous?.x === next.x && previous.y === next.y && previous.zoom === next.zoom) return;
     lastSaved.current = next;
     onCameraChange(next);
   }, [onCameraChange]);
 
-  return <InkCanvas targetId={targetId} paper={paper} initialOrigin={initialCamera} zoom={initialCamera.zoom}
+  return <InkCanvas targetId={targetId} collabFocused={collabFocused} paper={paper} initialOrigin={initialCamera} zoom={initialCamera.zoom}
     onCameraChange={saveCamera} onUserInteract={saveCamera} onClipSource={onClipSource} readOnly={readOnly} />;
 }
 

@@ -18,11 +18,7 @@
 .ink-pen-tools { scrollbar-width: none; }
 .ink-pen-tools::-webkit-scrollbar { display: none; }
 .ink-pen-tools > :not(.lg-refract-backdrop) { position: relative; z-index: 1; }
-.ink-capsule-lens { border: 0; }
-.ink-pen-bottom .ink-capsule-lens[data-glass-tone="dark"] {
-  /* Keep light controls legible across white PDF pages and pale paper. */
-  --lg-lens-bg: rgba(20, 22, 30, 0.76);
-}
+.ink-capsule-lens { border: 1px solid var(--lg-outer-border); }
 
 @media (max-width: 480px) {
   :root { --pen-dock-inset: max(12px, env(safe-area-inset-bottom)); }
@@ -102,15 +98,6 @@
 .ink-pen-panel.lg-surface {
   position: fixed;
   z-index: 55;
-  --lg-surface-bg: rgba(255, 255, 255, 0.44);
-  --lg-surface-blur: 14px;
-  --lg-surface-sat: 165%;
-}
-.ink-pen-panel.lg-surface[data-glass-tone="dark"],
-.dark .ink-pen-panel.lg-surface {
-  --lg-surface-bg: rgba(20, 22, 30, 0.72);
-  --lg-surface-blur: 16px;
-  --lg-surface-sat: 165%;
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -57,6 +57,7 @@ import { resolveBoardPaper, resolveScratchpadPaper, selectActiveLayers, subscrib
 import { collectWorkspaceDocIds, dockTabForResource, getDockResources, isTopLevelWorkspace, resolveBoardCanvasTarget, resolveDockTabTargetId,
   isDocumentResource, mediaFileKind, resolveStudyWorkspace, targetBelongsToWorkspace } from './store/workspaceModel';
 import { resolveFocusedContext, useFocusedPages } from './store/focusedContext';
+import { resolvePenWheelTarget } from './components/orbitalOrientation';
 import { multiWindowSync } from './sync/multiWindowSync';
 import { oidcCallbackPath } from './auth/oidcClient';
 import { applyVerifiedAccount, useSuiteProfile } from './sync/ssoClient';
@@ -369,6 +370,23 @@ function AppWorkspace({ onImport, prepareSource, pptxToast, onDismissPptxToast, 
   const focusedContext = useMemo(() => resolveFocusedContext(doc, documents, focusedPages), [doc, documents, focusedPages]);
   const activeReader = focusedContext?.readerDoc ?? undefined;
   const historyTarget = focusedContext?.targetId ?? boardTarget;
+  const visibleWritableTargets = useMemo(() => {
+    if (!workspace) return [] as CanvasTargetId[];
+    const targets: CanvasTargetId[] = [];
+    for (const group of listAllGroups(workspace.dockRoot)) {
+      const tab = group.tabs.find(({ id }) => id === group.activeTabId);
+      if (!tab || !['canvas', 'pdf', 'docx', 'companion-notes'].includes(tab.kind)) continue;
+      const target = resolveDockTabTargetId(tab, workspace, documents, focusedPages);
+      if (target) targets.push(target);
+    }
+    return targets;
+  }, [workspace, documents, focusedPages]);
+  const lastWritableTarget = useRef<{ docId: string | undefined; targetId?: CanvasTargetId }>({ docId });
+  if (lastWritableTarget.current.docId !== docId) lastWritableTarget.current = { docId };
+  const writableFocused = Boolean(focusedContext?.targetId && ['canvas', 'pdf', 'docx', 'companion'].includes(focusedContext.kind));
+  if (writableFocused && focusedContext?.targetId) lastWritableTarget.current.targetId = focusedContext.targetId;
+  const wheelTarget = resolvePenWheelTarget(focusedContext?.kind, focusedContext?.targetId,
+    lastWritableTarget.current.targetId, visibleWritableTargets);
   const workspaceHydrated = useInkStore((state) => Boolean(docId && state.hydratedWorkspaceIds.includes(docId)));
   useWorkspaceIndex(libraryReady);
 
@@ -1330,7 +1348,7 @@ function AppWorkspace({ onImport, prepareSource, pptxToast, onDismissPptxToast, 
         onClipSource={clipSource} registerFit={registerFit} onAuthExpired={showCloudAuth}
         onExportPages={exportPages} onCanvasZoom={setCanvasZoom}
         pptxToast={pptxToast} onDismissPptxToast={onDismissPptxToast} />}
-      {doc && focusedContext?.targetId && <FloatingPenBox historyTarget={historyTarget} clipAvailable={clipAvailable} />}
+      {doc && wheelTarget && <FloatingPenBox historyTarget={wheelTarget} clipAvailable={clipAvailable} />}
       {stylusHudOpen && <StylusHud />}
       {(status || (error && (libraryReady || !startupError))) && <LiquidSurface tier="control" bucket="lg-refract-pill-sm" className="ink-workspace-status" role="status">
         {status || `无法保存工作区 · ${error}`}

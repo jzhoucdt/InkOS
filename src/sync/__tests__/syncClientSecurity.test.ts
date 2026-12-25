@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createSyncClient, isSameTrustedOrigin, setActiveSyncAccountResolver, subscribeAuthenticatedSyncError } from '../syncClient';
+import { createSyncClient, isSameTrustedOrigin, resolveFreshSyncConfig, setActiveSyncAccountResolver, subscribeAuthenticatedSyncError } from '../syncClient';
 
 const trustedServerUrl = 'https://inkos.example.test';
 const authToken = 'test-credential';
@@ -7,6 +7,14 @@ const authToken = 'test-credential';
 afterEach(() => vi.unstubAllGlobals());
 
 describe('sync request credentials', () => {
+  it('resolves deferred transfer retries against the active account configuration', () => {
+    const release = setActiveSyncAccountResolver(() => ({ serverUrl: trustedServerUrl, authToken: 'fresh-token', accountId: 'fresh-account' }));
+    try {
+      expect(resolveFreshSyncConfig({ serverUrl: 'https://old.example.test', authToken: 'stale-token', accountId: 'old-account' }))
+        .toEqual({ serverUrl: trustedServerUrl, authToken: 'fresh-token', accountId: 'fresh-account' });
+    } finally { release(); }
+  });
+
   it('exposes standalone auth configuration and MCP token APIs with the expected wire contracts', async () => {
     const responses = [
       { auth_mode: 'password', require_auth: true, signup_mode: 'open', needs_setup: true,

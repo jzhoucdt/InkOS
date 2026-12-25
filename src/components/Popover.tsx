@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { useNativeWebPaneOverlayFreeze } from '../web/nativePaneOverlayFreeze';
 
 interface PopoverProps {
   label: string;
@@ -24,6 +25,7 @@ export function Popover({ label, trigger, children, align = 'start', className =
   const anchor = useRef<HTMLDivElement>(null);
   const button = useRef<HTMLButtonElement>(null);
   const id = useId();
+  useNativeWebPaneOverlayFreeze(open);
 
   useEffect(() => {
     if (!open) return;

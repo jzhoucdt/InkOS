@@ -356,7 +356,7 @@ describe('fountain dot and taper geometry', () => {
       buildStrokeOutline([point(0, 0, .08), point(length / 2, 0, .08), point(length, 0, .08)],
         fountain, 1, { ...pen, isFinal: false })
       const options = vi.mocked(getStrokeOutlinePoints).mock.lastCall![1]!
-      const scale = options.size! / (fountain.size * 1.45)
+      const scale = options.size! / (fountain.size * 1.05)
       return [Number(options.start?.taper) / scale, Number(options.end?.taper) / scale]
     }
     expect(tapers(4)).toEqual([2.25, 0])
@@ -388,6 +388,44 @@ describe('fountain dot and taper geometry', () => {
 })
 
 describe('pencil rendering', () => {
+  it.each([2.5, 4])('keeps writing-brush body widths calibrated at %s pt', (size) => {
+    const kinds = ['pencil', 'fountain', 'gel', 'ballpoint'] as const
+    const outlines = Object.fromEntries(kinds.map((kind) => {
+      const brush: BrushPreset = { ...gel, kind, size, smoothing: 0 }
+      const samples = Array.from({ length: 81 }, (_, index) => ({
+        ...point(index * 2, 0, .5, 25),
+        tiltY: 0,
+        timestamp: index * 10,
+      }))
+      return [kind, buildStrokeOutline(samples, brush, 1, {
+        pointerType: 'pen', simulatePressure: false, skipStartTaper: true, skipEndTaper: true,
+      })]
+    })) as Record<(typeof kinds)[number], number[][]>
+    const widths = Object.fromEntries(kinds.map((kind) => [kind, outlineHeight(outlines[kind])]))
+    const relativeDifference = Math.abs(widths.pencil - widths.fountain) / widths.pencil
+
+    expect(relativeDifference).toBeLessThanOrEqual(.15)
+    for (const kind of kinds) expect(widths[kind]).toBeGreaterThan(0)
+    expect(widths.fountain).toBeGreaterThan(widths.gel * .75)
+    expect(widths.fountain).toBeLessThan(widths.gel * 1.4)
+  })
+
+  it('preserves fountain pressure dynamics and pencil high-tilt side shading', () => {
+    const fountain: BrushPreset = { ...gel, kind: 'fountain', size: 3, smoothing: 0 }
+    const pressureWidth = (pressure: number) => outlineHeight(buildStrokeOutline(
+      Array.from({ length: 41 }, (_, index) => point(index * 2, 0, pressure, 25)),
+      fountain, 1, { pointerType: 'pen', simulatePressure: false, skipStartTaper: true, skipEndTaper: true },
+    ))
+    expect(pressureWidth(.9) / pressureWidth(.1)).toBeGreaterThan(2)
+
+    const pencil: BrushPreset = { ...gel, kind: 'pencil', size: 3, smoothing: 0 }
+    const pencilWidth = (tiltY: number) => outlineHeight(buildStrokeOutline(
+      Array.from({ length: 41 }, (_, index) => ({ ...point(index * 2, 0, .5), tiltY })),
+      pencil, 1, { pointerType: 'pen', simulatePressure: false, skipStartTaper: true, skipEndTaper: true },
+    ))
+    expect(pencilWidth(60)).toBeGreaterThan(pencilWidth(25))
+  })
+
   it('strengthens pencil opacity with pressure and lightens broad side shading', () => {
     const light: Stroke = {
       id: 'pencil', targetId: 'board:test', layerId: 'main', pointerType: 'pen',

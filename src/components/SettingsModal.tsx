@@ -205,8 +205,8 @@ function AppearanceSettings() {
       <Row label={t('settings.appearance.optics')} desc={t('settings.appearance.opticsDesc')}>
         <LiquidSegmented compact ariaLabel={t('settings.appearance.optics')} value={tier} onChange={setOpticalTier}
           options={[
-            { value: 'full', label: t('settings.appearance.opticsFull') },
             { value: 'specular', label: t('settings.appearance.opticsSpecular') },
+            { value: 'full', label: t('settings.appearance.opticsFull') },
             { value: 'satin', label: t('settings.appearance.opticsSatin') },
           ]} />
       </Row>

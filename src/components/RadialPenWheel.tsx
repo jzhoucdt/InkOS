@@ -580,14 +580,14 @@ function useOrbitalLayout(root: React.RefObject<HTMLDivElement | null>, detailOp
   selectionKindVisible: boolean) {
   const baseScale = normalizeUiScale(useInkStore((state) => state.themeSettings.uiScale)) / 100;
   const [layout, setLayout] = useState(() => ({
-    left: 0, right: 0, top: 0, width: window.innerWidth, height: window.innerHeight,
-    viewportLeft: 0, viewportTop: 0, safeLeft: 0, safeRight: 0,
+    left: 0, right: 0, top: 0, bottom: 0, width: window.innerWidth, height: window.innerHeight,
+    viewportLeft: 0, viewportTop: 0, safeLeft: 0, safeRight: 0, safeBottom: 0,
     scale: baseScale, dockScale: baseScale, narrow: false,
   }));
   useLayoutEffect(() => {
     const workspace = root.current?.offsetParent ?? root.current?.closest('.ink-workspace');
     if (!(workspace instanceof HTMLElement)) return;
-    const selector = '#workspace-explorer, .video-workspace, .video-controls';
+    const selector = '#workspace-explorer, .video-workspace, .video-controls, .web-pane-workspace';
     const header = workspace.closest('.ink-app')?.querySelector('.ink-top-bar') ?? document.querySelector('.ink-top-bar');
     let panes: Element[] = [];
     let pendingMeasure = false;
@@ -601,15 +601,31 @@ function useOrbitalLayout(root: React.RefObject<HTMLDivElement | null>, detailOp
       const width = workspace.clientWidth || bounds.width;
       const height = workspace.clientHeight || bounds.height;
       if (!width || !height) return;
-      const top = Math.min(height, Math.max(0, (header?.getBoundingClientRect().bottom ?? bounds.top) - bounds.top));
+      let top = Math.min(height, Math.max(0, (header?.getBoundingClientRect().bottom ?? bounds.top) - bounds.top));
       let left = 0;
       let right = 0;
+      let bottom = 0;
       let safeLeft = 0;
       let safeRight = 0;
+      let safeBottom = 0;
       for (const pane of panes) {
         const rect = pane.getBoundingClientRect();
         if (!rect.width || !rect.height || rect.right <= bounds.left || rect.left >= bounds.left + width) continue;
         if (rect.bottom <= bounds.top || rect.top >= bounds.top + height) continue;
+        const spansWidth = rect.left <= bounds.left + 8 && rect.right >= bounds.left + width - 8;
+        if (spansWidth) {
+          const spansHeight = rect.top <= bounds.top + top + 8 && rect.bottom >= bounds.top + height - 8;
+          if (spansHeight) continue;
+          const onBottom = rect.top + rect.height / 2 >= bounds.top + height / 2;
+          if (onBottom) {
+            const inset = Math.max(0, bounds.top + height - rect.top);
+            bottom = Math.max(bottom, inset);
+            safeBottom = Math.max(safeBottom, inset);
+          } else {
+            top = Math.max(top, Math.min(height, rect.bottom - bounds.top));
+          }
+          continue;
+        }
         const onLeft = rect.left + rect.width / 2 < bounds.left + width / 2;
         const inset = onLeft ? rect.right - bounds.left : bounds.left + width - rect.left;
         if (rect.bottom > bounds.top + top) {
@@ -620,13 +636,23 @@ function useOrbitalLayout(root: React.RefObject<HTMLDivElement | null>, detailOp
         if (onLeft) left = Math.max(left, inset);
         else right = Math.max(right, inset);
       }
+      if (width - left - right < 96) {
+        left = 0;
+        right = 0;
+      }
+      if (width - safeLeft - safeRight < 96) {
+        safeLeft = 0;
+        safeRight = 0;
+      }
+      if (height - top - bottom < 96) bottom = 0;
+      if (height - top - safeBottom < 96) safeBottom = 0;
       const fitSpan = Math.max(detailOpen ? 456 : 420, selectionKindVisible ? orbit.selectionKind + 22 + orbit.originOffset + 8 : 0);
       const horizontalPad = detailOpen ? 24 : 40;
-      const scale = Math.max(.01, Math.min(baseScale, (width - left - right - horizontalPad) / fitSpan, (height - 64) / fitSpan));
-      const dockScale = Math.max(.01, Math.min(baseScale, (width - safeLeft - safeRight - 40) / fitSpan, (height - top - 16) / fitSpan));
+      const scale = Math.max(.01, Math.min(baseScale, (width - left - right - horizontalPad) / fitSpan, (height - bottom - 64) / fitSpan));
+      const dockScale = Math.max(.01, Math.min(baseScale, (width - safeLeft - safeRight - 40) / fitSpan, (height - top - safeBottom - 16) / fitSpan));
       const narrow = width - left - right < 400 * scale + 152;
-      const next = { left, right, top, width, height, viewportLeft: bounds.left, viewportTop: bounds.top,
-        safeLeft, safeRight, scale, dockScale, narrow };
+      const next = { left, right, top, bottom, width, height, viewportLeft: bounds.left, viewportTop: bounds.top,
+        safeLeft, safeRight, safeBottom, scale, dockScale, narrow };
       setLayout((current) => Object.keys(next).every((key) => current[key as keyof typeof next] === next[key as keyof typeof next])
         ? current : next);
     };
@@ -942,10 +968,16 @@ export const RadialPenWheel = memo(function RadialPenWheel({ historyTarget, clip
     selectionBadgeCount: isEditingSelection ? controller.selectionCount : undefined,
   }), [selectionKindVisible, isEditingSelection, controller.selectionCount]);
   const layout = useOrbitalLayout(root, popover === 'detail', { isWriting, subscribeWriting }, selectionKindVisible);
-  const { left, right, top, width, height, viewportLeft, viewportTop, safeLeft, safeRight, dockScale, narrow } = layout;
+  const [positionTransitionReady, setPositionTransitionReady] = useState(false);
+  useLayoutEffect(() => {
+    setPositionTransitionReady(false);
+    const frame = requestAnimationFrame(() => setPositionTransitionReady(true));
+    return () => cancelAnimationFrame(frame);
+  }, [layout.viewportLeft, layout.viewportTop, layout.width, layout.height, layout.left, layout.right, layout.top, layout.bottom]);
+  const { left, right, top, bottom, width, height, viewportLeft, viewportTop, safeLeft, safeRight, safeBottom, dockScale, narrow } = layout;
   const safeBounds = {
     left: viewportLeft + safeLeft, right: viewportLeft + Math.max(safeLeft, width - safeRight),
-    top: viewportTop + top, bottom: viewportTop + height,
+    top: viewportTop + top, bottom: viewportTop + Math.max(top, height - safeBottom),
   };
   const enabled = controller.colorAvailable || controller.attributeAvailable.size;
   const mode: OrbitalMode = compact ? 'compact' : expanded ? 'expanded'
@@ -963,7 +995,7 @@ export const RadialPenWheel = memo(function RadialPenWheel({ historyTarget, clip
   const stageHeight = docked ? spec.planeH * scale : Math.round((compact ? 96 : spec.planeH) * scale);
   const defaultCenter = {
     cx: viewportLeft + (mirrored ? left + orbit.originOffset * scale : width - right - orbit.originOffset * scale),
-    cy: viewportTop + height - orbit.originOffset * scale,
+    cy: viewportTop + height - bottom - orbit.originOffset * scale,
   };
   const effective = docked || isEditingSelection
     ? applyViewportGuard(docked?.x ?? defaultCenter.cx, docked?.y ?? defaultCenter.cy,
@@ -971,8 +1003,8 @@ export const RadialPenWheel = memo(function RadialPenWheel({ historyTarget, clip
   const stagePosition = docked ? {
     left: effective.cx - viewportLeft - spec.originX * scale,
     top: effective.cy - viewportTop - spec.originY * scale,
-  } : { bottom: defaultCenter.cy - effective.cy,
-    ...(mirrored ? { left: left + effective.cx - defaultCenter.cx } : { right: right + defaultCenter.cx - effective.cx }) };
+  } : { bottom: bottom + (defaultCenter.cy - effective.cy),
+    ...(mirrored ? { left: left + (effective.cx - defaultCenter.cx) } : { right: right + (defaultCenter.cx - effective.cx) }) };
   const controlsOnRight = docked ? effective.cx < (safeBounds.left + safeBounds.right) / 2 : mirrored;
   const obstacleRects = useMemo(() => computeOrbitalRects(orientation, mode, scale, selectionGeometry), [orientation, mode, scale, selectionGeometry]);
   const obstacleExtent = useMemo(() => computeOrbitalExtent(orientation, mode, scale, selectionGeometry), [orientation, mode, scale, selectionGeometry]);
@@ -1249,12 +1281,14 @@ export const RadialPenWheel = memo(function RadialPenWheel({ historyTarget, clip
     }
   });
 
-  const panelKey = `${left}|${right}|${controlsOnRight}|${stageWidth}|${stageHeight}|${popover}`;
+  const panelKey = `${left}|${right}|${bottom}|${controlsOnRight}|${stageWidth}|${stageHeight}|${popover}`;
   const panelPlace = (width: number, height: number) => {
     const rect = (popover === 'utility' ? controls : stage).current!.getBoundingClientRect();
     if (popover !== 'utility') return placeBeside(rect, width, height);
+    const minLeft = Math.max(12, safeBounds.left + 12);
+    const maxLeft = Math.max(minLeft, Math.min(window.innerWidth, safeBounds.right) - width - 12);
     return {
-      left: Math.max(12, Math.min(window.innerWidth - width - 12, controlsOnRight ? rect.right - width : rect.left)),
+      left: Math.max(minLeft, Math.min(maxLeft, controlsOnRight ? rect.right - width : rect.left)),
       top: Math.max(12, rect.top - height - 12),
     };
   };
@@ -1263,6 +1297,7 @@ export const RadialPenWheel = memo(function RadialPenWheel({ historyTarget, clip
     data-ink-pen-ui="wheel" data-wheel-zone="pen-wheel" data-glass-tone={darkSurface ? 'dark' : undefined}
     data-editing-selection={isEditingSelection || undefined} data-mirrored={mirrored}
     data-orientation={orientation} data-positioned={isCustomPositioned ? 'true' : undefined}
+    data-position-transition-ready={positionTransitionReady ? 'true' : undefined}
     data-repositioned={isCustomPositioned ? 'true' : undefined} data-dragging={isDragging ? 'true' : undefined}
     style={{ '--orb-origin': `${spec.originX}px ${spec.originY}px` } as React.CSSProperties}>
     <div ref={stage} className="rpw-stage" data-positioned={isCustomPositioned ? 'true' : undefined}
@@ -1314,7 +1349,8 @@ export const RadialPenWheel = memo(function RadialPenWheel({ historyTarget, clip
             fontSize: Math.min(11, 50 / (3.5 + String(controller.selectionCount).length * .65)) }} />}
       </div>
     </div>
-    {!compact && <div className="workspace-glass rpw-controls" data-narrow={narrow} data-on-right={controlsOnRight} ref={controls} style={controlsOnRight ? { right: right + 24 } : { left: left + 24 }}>
+    {!compact && <div className="workspace-glass rpw-controls" data-narrow={narrow} data-on-right={controlsOnRight} ref={controls}
+      style={{ ...(controlsOnRight ? { right: right + 24 } : { left: left + 24 }), ...(bottom ? { bottom: bottom + 24 } : {}) }}>
       <button type="button" className="orb-mirror" aria-label="切换左手 / 右手镜像" data-orbital-mirror="true"
         onClick={mirrorWheel}>
         <OrbitalToolGlyph kind="mirror" size={18} />

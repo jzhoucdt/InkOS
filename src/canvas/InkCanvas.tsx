@@ -15,7 +15,7 @@ import { pointInShapeFill, rotateShapePoint, shapeDragPreview, shapeMaskBadge, s
 import { computePointsBBox } from '../engine/spatialIndex';
 import { adjustSnappedShape, recognizeShapeWithGuide, snapRecognizedShape } from '../engine/shapeSnap';
 import { AI_AUTHOR_KEY, authorFilterHelper, getIncrementalStrokeChanges, selectDocumentLayers, strokesWithErasePreview, useInkStore } from '../store/useInkStore';
-import { getCollabRoomClient, useCollabStore } from '../store/collabStore';
+import { getCollabRoomClient, registerLiveViewportCapturer, useCollabStore } from '../store/collabStore';
 import { resolveMathAutoMode } from '../store/libraryState';
 import { autoLayerIdForBrush, autoLayerIdForStroke, isWritableLayer, resolveManualLayer } from '../store/layers';
 import { documentIdForTarget } from '../sync/syncClient';
@@ -41,10 +41,11 @@ import { pulseGlassMotion } from '../ui/glass/glassEngine';
 import { useInkWritingLock } from '../ui/glass/useInkWritingLock';
 import { acquireActiveLasso, getActiveLassoOwner, isOtherLassoActive, releaseActiveLasso } from './activeLassoLock';
 import { CanvasStrokeIndex } from './canvasStrokeIndex';
+import { createNibLocateState, resetNibLocate, shouldLocateNib } from './nibLocate';
 import { createCanvasImage, copySelection, readClipboard } from './clipboard';
 import { isEditing, useCanvasTargetInteraction, type CanvasCommands } from './canvasInteraction';
 import { CollabOverlay } from './CollabOverlay';
-import { canvasViewport, fitCanvasViewport, pauseFollowingViewport, publishRoomViewport, useFollowCamera } from './collabViewport';
+import { canvasViewport, fitCanvasViewport, isPresentationLocked, pauseFollowingViewport, publishRoomViewport, useFollowCamera } from './collabViewport';
 import { applyMatrix, applyStrokeBrushPatch, boxCorners, center, emptySelection, flipMatrix, getSelectionBounds, invertMatrix, multiplyMatrix, objectCorners,
   pointInPolygon, rotateAround, scaleAround, screen, snapRotationRadians, strokeBounds, transformSelection, translate, world } from './geometry';
 import type { Camera, Matrix, Point } from './geometry';
@@ -368,6 +369,8 @@ function InkCanvasTarget({ targetId, paper: configuredPaper, artboard, initialOr
   const activeCanvas = useRef<HTMLCanvasElement>(null);
   const selectionCanvas = useRef<HTMLCanvasElement>(null);
   const nib = useRef<HTMLDivElement>(null);
+  const nibLocate = useRef(createNibLocateState());
+  const lastNibRippleAt = useRef(Number.NEGATIVE_INFINITY);
   const lastNibSize = useRef(-1);
   const sidePill = useRef<HTMLDivElement>(null);
   const snapPill = useRef<HTMLDivElement>(null);
@@ -863,7 +866,10 @@ function InkCanvasTarget({ targetId, paper: configuredPaper, artboard, initialOr
   }, []);
 
   const updateCamera = useCallback((next: Camera, userInitiated: boolean, minimumZoom = .1, immediate = false): void => {
-    if (userInitiated) pauseFollowingViewport();
+    if (userInitiated) {
+      if (isPresentationLocked()) return;
+      pauseFollowingViewport();
+    }
     next = sanitizeCamera(next, minimumZoom);
     const previous = liveCamera.current;
     const originChanged = previous.x !== next.x || previous.y !== next.y;
@@ -889,17 +895,28 @@ function InkCanvasTarget({ targetId, paper: configuredPaper, artboard, initialOr
   }, [flushCameraFrame]);
 
   const roomConnected = useCollabStore((state) => state.workspaceId === workspaceId && state.connectionStatus === 'connected');
-  const followCamera = useCollabStore((state) => !finite && collabFocused && state.workspaceId === workspaceId &&
+  const followCamera = useCollabStore((state) => !finite && state.workspaceId === workspaceId &&
     state.followedViewport?.activeTargetId === targetId ? state.followedViewport : null);
-  const followTarget = followCamera && !offscreen ? fitCanvasViewport(followCamera.viewport, viewport) : null;
+  const measuredViewport = viewport.width > 0 && viewport.height > 0;
+  const needsMeasurement = Boolean(followCamera?.viewport.visibleWidth && followCamera?.viewport.visibleHeight && !measuredViewport);
+  const followTarget = followCamera && !offscreen && !needsMeasurement ? fitCanvasViewport(followCamera.viewport, viewport) : null;
   useFollowCamera(followTarget ? followCamera?.clientId : undefined, followTarget, () => liveCamera.current,
-    (next) => updateCamera(next, false, Math.min(.1, followTarget?.zoom ?? .1), true), () => Boolean(gesture.current));
+    (next) => updateCamera(next, false, Math.min(.1, followTarget?.zoom ?? .1), true), () => Boolean(gesture.current), false, targetId);
 
   useEffect(() => {
-    if (!finite && collabFocused && roomConnected) {
+    if (!finite && collabFocused && roomConnected && viewport.width > 0 && viewport.height > 0) {
       publishRoomViewport(workspaceId, targetId, { ...canvasViewport(liveCamera.current, viewport), paneId });
     }
   }, [camera.x, camera.y, zoom, viewport.width, viewport.height, finite, collabFocused, roomConnected, workspaceId, targetId, paneId]);
+
+  useEffect(() => {
+    if (finite || !workspaceId) return;
+    return registerLiveViewportCapturer(() => {
+      const room = useCollabStore.getState();
+      if (room.workspaceId !== workspaceId || viewport.width <= 0 || viewport.height <= 0) return null;
+      return { activeTargetId: targetId, viewport: { ...canvasViewport(liveCamera.current, viewport), paneId } };
+    });
+  }, [finite, paneId, targetId, viewport, workspaceId]);
 
   const focus = searchFocus?.bbox ? searchFocus : undefined;
   const appliedFocus = useRef<number | undefined>(undefined);
@@ -923,6 +940,7 @@ function InkCanvasTarget({ targetId, paper: configuredPaper, artboard, initialOr
   }, [updateCamera]);
 
   function pan(dx: number, dy: number): void {
+    if (isPresentationLocked()) return;
     pauseFollowingViewport();
     if (finite) onPan?.(dx, dy);
     else {
@@ -2187,17 +2205,33 @@ function InkCanvasTarget({ targetId, paper: configuredPaper, artboard, initialOr
     if (!nib.current) return;
     const state = useInkStore.getState();
     const temporaryBrush = action === 'eraser' || action === 'highlighter' ? state.brushSlots.find((s) => s.kind === action) : null;
-    const size = Math.max(2, (temporaryBrush ?? brush).size * zoom);
+    const activeBrush = temporaryBrush ?? brush;
+    const size = Math.max(4, activeBrush.size * zoom);
     const style = nib.current.style;
     if (lastNibSize.current !== size) {
       style.width = `${size}px`;
       style.height = `${size}px`;
       lastNibSize.current = size;
     }
+    const erasing = activeBrush.kind === 'eraser';
+    style.setProperty('--nib-ink', erasing ? 'rgba(248, 248, 246, 0.72)' : activeBrush.color);
+    style.setProperty('--nib-fill-opacity', `${activeBrush.opacity * (erasing ? 1 : activeBrush.kind === 'highlighter' ? 0.28 : 0.16) * 100}%`);
     style.transform = `translate3d(${p.x - size / 2}px, ${p.y - size / 2}px, 0)`;
-    style.visibility = e.pointerType !== 'touch' && !spaceHeld.current && e.target === root.current &&
+    const wasVisible = style.visibility === 'visible';
+    const visible = e.pointerType !== 'touch' && !spaceHeld.current && e.target === root.current &&
       action !== 'pan' && action !== 'lasso' && action !== 'undo' &&
-      (temporaryBrush || brushKinds.has(tool)) ? 'visible' : 'hidden';
+      (temporaryBrush || brushKinds.has(tool));
+    style.visibility = visible ? 'visible' : 'hidden';
+    if (visible && !wasVisible && e.buttons === 0) triggerNibRipple(e.timeStamp);
+  }
+
+  function triggerNibRipple(time: number): void {
+    const element = nib.current;
+    if (!element || time - lastNibRippleAt.current < 600) return;
+    lastNibRippleAt.current = time;
+    element.classList.remove('ink-nib-locate');
+    void element.offsetWidth;
+    element.classList.add('ink-nib-locate');
   }
 
   function capturePointer(id: number): void {
@@ -2308,6 +2342,7 @@ function InkCanvasTarget({ targetId, paper: configuredPaper, artboard, initialOr
   }
 
   function down(e: ReactPointerEvent<HTMLDivElement>): void {
+    resetNibLocate(nibLocate.current);
     const selectionPan = hasSelection && (e.button === 1 || spaceHeld.current) && e.target instanceof Element &&
       e.target.matches('.ink-selection-interior, .ink-transform-handle');
     if (disabled || (e.target !== root.current && !selectionPan) || (e.pointerType !== 'pen' && e.button === 2)) return;
@@ -2372,6 +2407,10 @@ function InkCanvasTarget({ targetId, paper: configuredPaper, artboard, initialOr
     }
     if (e.pointerType === 'touch' && pointerId.current === null) return;
     const current = gesture.current;
+    if (e.buttons !== 0) resetNibLocate(nibLocate.current);
+    else if (pointerId.current === null && e.target === root.current && shouldLocateNib(nibLocate.current, e.clientX, e.timeStamp, e.buttons)) {
+      triggerNibRipple(e.timeStamp);
+    }
     const samples = readMotion(e.nativeEvent, current?.kind === 'draw' || current?.kind === 'erase' || current?.kind === 'laser');
     const event = samples.at(-1) ?? (motion.current?.pointerId === e.pointerId ? motion.current : null);
     const p = event ? local(event) : undefined;
@@ -2718,6 +2757,7 @@ function InkCanvasTarget({ targetId, paper: configuredPaper, artboard, initialOr
     tabIndex={disabled ? -1 : 0} aria-label="墨迹画布"
     onPointerEnter={updateMaskHover}
     onPointerDownCapture={(e) => {
+      resetNibLocate(nibLocate.current);
       resetMaskHover();
       if (isOtherLassoActive(lassoOwner)) {
         e.preventDefault();
@@ -2764,6 +2804,7 @@ function InkCanvasTarget({ targetId, paper: configuredPaper, artboard, initialOr
     onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={(e) => up(e, true)}
     onLostPointerCapture={(e) => up(e, true)}
     onPointerLeave={(e) => {
+      resetNibLocate(nibLocate.current);
       if (maskHover.current?.pointerId === e.pointerId) resetMaskHover();
       if (pointerId.current !== null) return;
       lastPointer.current = null;
