@@ -513,29 +513,198 @@ def test_share_expiry_and_expiry_bound_session(room_client, monkeypatch):
     assert client.post(unlock, json={"password": "password"}).status_code == 200
 
 
-def test_invalid_tokens_and_wrong_passwords_share_sliding_ip_limit(room_client, monkeypatch):
+def test_invalid_tokens_and_wrong_passwords_share_sliding_ip_limit(tmp_path, monkeypatch):
+    monkeypatch.setenv("INKOS_TRUSTED_PROXY_CIDRS", "10.0.0.0/8")
+    tick = 100.0
+    monkeypatch.setattr(share_rooms, "time", SimpleNamespace(monotonic=lambda: tick, time=lambda: 1_800_000_000))
+    db = Database(f"sqlite:///{tmp_path / 'share.sqlite3'}")
+    accounts = {"owner-token": "owner", "other-token": "other"}
+    base_app = create_app(db, require_auth=True, resolve_bearer=accounts.get, blob_dir=tmp_path / "blobs")
+
+    async def app(scope, receive, send):
+        if scope["type"] in {"http", "websocket"}:
+            scope = {**scope, "client": ("10.0.0.1", 50000)}
+        await base_app(scope, receive, send)
+
+    with TestClient(app) as client:
+        seed_workspace(client)
+        created = create_share(client, password="password")
+        info = f"/api/share/{created['token']}/info"
+        unlock = f"/api/share/{created['token']}/unlock"
+        # Rightmost untrusted hop is selected when peer is in INKOS_TRUSTED_PROXY_CIDRS.
+        first_ip = {"X-Real-IP": "198.51.100.99", "X-Forwarded-For": "198.51.100.20, 203.0.113.10, 10.0.0.2"}
+        second_ip = {"X-Forwarded-For": "203.0.113.10, 192.0.2.30"}
+        unknown = f"/api/share/{'a' * 43}/info"
+        for _ in range(19):
+            assert client.get(unknown, headers=first_ip).status_code == 404
+        tick += 30
+        assert client.post(unlock, json={"password": "wrong"}, headers=first_ip).status_code == 401
+        limited = client.get(info, headers=first_ip)
+        assert limited.status_code == 429
+        assert limited.headers["retry-after"] == "30"
+        assert_private(limited)
+        assert client.get(info, headers=second_ip).status_code == 200
+        assert client.get(info).status_code == 200
+        tick += 30
+        assert client.get(info, headers=first_ip).status_code == 200
+        assert client.get(f"/s/{created['token']}").headers["referrer-policy"] == "no-referrer"
+
+
+def test_spoofed_forwarding_headers_do_not_bypass_share_rate_limit(room_client, monkeypatch):
+    monkeypatch.delenv("INKOS_TRUSTED_PROXY_CIDRS", raising=False)
     client, _ = room_client
     tick = 100.0
     monkeypatch.setattr(share_rooms, "time", SimpleNamespace(monotonic=lambda: tick, time=lambda: 1_800_000_000))
     created = create_share(client, password="password")
-    info = f"/api/share/{created['token']}/info"
     unlock = f"/api/share/{created['token']}/unlock"
-    first_ip = {"X-Real-IP": "203.0.113.10", "X-Forwarded-For": "198.51.100.20"}
-    second_ip = {"X-Forwarded-For": "198.51.100.20, 192.0.2.30"}
-    unknown = f"/api/share/{'a' * 43}/info"
-    for _ in range(19):
-        assert client.get(unknown, headers=first_ip).status_code == 404
-    tick += 30
-    assert client.post(unlock, json={"password": "wrong"}, headers=first_ip).status_code == 401
-    limited = client.get(info, headers=first_ip)
+    for i in range(20):
+        headers = {
+            "X-Real-IP": f"203.0.113.{i + 1}",
+            "X-Forwarded-For": f"198.51.100.{i + 1}",
+        }
+        assert client.post(unlock, json={"password": "wrong"}, headers=headers).status_code == 401
+    limited = client.post(
+        unlock,
+        json={"password": "wrong"},
+        headers={"X-Real-IP": "192.0.2.21", "X-Forwarded-For": "192.0.2.21"},
+    )
     assert limited.status_code == 429
-    assert limited.headers["retry-after"] == "30"
     assert_private(limited)
-    assert client.get(info, headers=second_ip).status_code == 200
-    assert client.get(info).status_code == 200
-    tick += 30
-    assert client.get(info, headers=first_ip).status_code == 200
-    assert client.get(f"/s/{created['token']}").headers["referrer-policy"] == "no-referrer"
+
+
+def test_client_ip_trusted_proxy_right_to_left_and_malformed_fallbacks(monkeypatch):
+    def make_conn(host: str | None, headers: dict[str, str] | None = None):
+        client = SimpleNamespace(host=host) if host is not None else None
+        normalized = {k.lower(): v for k, v in (headers or {}).items()}
+        return SimpleNamespace(client=client, headers=normalized)
+
+    # Default: no trusted proxies configured; forwarding headers are ignored.
+    monkeypatch.delenv("INKOS_TRUSTED_PROXY_CIDRS", raising=False)
+    assert share_rooms._client_ip(make_conn("203.0.113.5", {
+        "X-Real-IP": "198.51.100.1",
+        "X-Forwarded-For": "198.51.100.2",
+    })) == "203.0.113.5"
+    assert share_rooms._client_ip(make_conn(None, {"X-Real-IP": "198.51.100.1"})) == "unknown"
+
+    # Configured trusted proxy CIDRs (including malformed entry ignored safely).
+    monkeypatch.setenv("INKOS_TRUSTED_PROXY_CIDRS", "10.0.0.0/8, 127.0.0.1, ::1, not-a-cidr")
+    # Untrusted peer still ignores forwarding headers.
+    assert share_rooms._client_ip(make_conn("198.51.100.5", {
+        "X-Forwarded-For": "203.0.113.9",
+        "X-Real-IP": "203.0.113.8",
+    })) == "198.51.100.5"
+    # Trusted peer walks X-Forwarded-For right-to-left and skips trusted hops.
+    assert share_rooms._client_ip(make_conn("10.0.0.1", {
+        "X-Forwarded-For": "192.0.2.1, 203.0.113.42, 10.0.0.2, 127.0.0.1",
+        "X-Real-IP": "198.51.100.99",
+    })) == "203.0.113.42"
+    # IPv4-mapped IPv6 peer matches IPv4 CIDR.
+    assert share_rooms._client_ip(make_conn("::ffff:127.0.0.1", {
+        "X-Forwarded-For": "203.0.113.77",
+    })) == "203.0.113.77"
+    # X-Real-IP used only when X-Forwarded-For is absent.
+    assert share_rooms._client_ip(make_conn("10.0.0.1", {
+        "X-Real-IP": "203.0.113.55",
+    })) == "203.0.113.55"
+    # Malformed / non-IP header values fall back safely to connection.client.host.
+    assert share_rooms._client_ip(make_conn("10.0.0.1", {
+        "X-Forwarded-For": "203.0.113.10, not-an-ip",
+        "X-Real-IP": "198.51.100.10",
+    })) == "10.0.0.1"
+    assert share_rooms._client_ip(make_conn("10.0.0.1", {
+        "X-Forwarded-For": "   ",
+        "X-Real-IP": "198.51.100.10",
+    })) == "10.0.0.1"
+    assert share_rooms._client_ip(make_conn("10.0.0.1", {
+        "X-Real-IP": "garbage",
+    })) == "10.0.0.1"
+    assert share_rooms._client_ip(make_conn("10.0.0.1", {
+        "X-Forwarded-For": "10.0.0.2, 127.0.0.1",
+    })) == "10.0.0.1"
+
+
+def test_sliding_window_enforces_max_entries_with_lru_eviction(monkeypatch):
+    tick = 100.0
+    monkeypatch.setattr(share_rooms, "time", SimpleNamespace(monotonic=lambda: tick, time=lambda: 1_800_000_000))
+    window = share_rooms.SlidingWindow(limit=2, window_seconds=60, max_entries=3)
+    window.check("k1", record=True)
+    window.check("k2", record=True)
+    window.check("k3", record=True)
+    assert list(window._entries.keys()) == ["k1", "k2", "k3"]
+    # Accessing k1 refreshes its LRU position so k2 becomes the oldest.
+    window.check("k1")
+    window.check("k4", record=True)
+    assert len(window._entries) == 3
+    assert list(window._entries.keys()) == ["k3", "k1", "k4"]
+    # Filling beyond cap stays strictly bounded at max_entries between sweeps.
+    for i in range(10):
+        window.check(f"extra-{i}", record=True)
+    assert len(window._entries) == 3
+
+
+def test_per_token_failure_bucket_slows_distributed_guesses(tmp_path, monkeypatch):
+    monkeypatch.setenv("INKOS_TRUSTED_PROXY_CIDRS", "10.0.0.0/8")
+    tick = 100.0
+    monkeypatch.setattr(share_rooms, "time", SimpleNamespace(monotonic=lambda: tick, time=lambda: 1_800_000_000))
+    db = Database(f"sqlite:///{tmp_path / 'share.sqlite3'}")
+    accounts = {"owner-token": "owner", "other-token": "other"}
+    base_app = create_app(db, require_auth=True, resolve_bearer=accounts.get, blob_dir=tmp_path / "blobs")
+
+    async def app(scope, receive, send):
+        if scope["type"] in {"http", "websocket"}:
+            scope = {**scope, "client": ("10.0.0.1", 50000)}
+        await base_app(scope, receive, send)
+
+    with TestClient(app) as client:
+        seed_workspace(client)
+        created = create_share(client, password="correct-password")
+        token = created["token"]
+        unlock = f"/api/share/{token}/unlock"
+        # Obtain a valid session first to verify existing valid sessions remain unaffected.
+        valid_session = client.post(
+            unlock,
+            json={"password": "correct-password"},
+            headers={"X-Forwarded-For": "198.51.100.1"},
+        ).json()["sessionToken"]
+
+        # 20 wrong-password guesses from 20 distinct IPs exhaust the per-token bucket.
+        for i in range(20):
+            resp = client.post(
+                unlock,
+                json={"password": f"guess-{i}"},
+                headers={"X-Forwarded-For": f"203.0.113.{i + 1}"},
+            )
+            assert resp.status_code == 401
+
+        # 21st attempt from a brand-new IP is rate-limited on both unlock and fork endpoints.
+        limited_unlock = client.post(
+            unlock,
+            json={"password": "correct-password"},
+            headers={"X-Forwarded-For": "203.0.113.200"},
+        )
+        assert limited_unlock.status_code == 429
+        assert_private(limited_unlock)
+
+        limited_fork = client.post(
+            f"/api/workspaces/{WORKSPACE}/fork",
+            json={"share_token": token, "password": "wrong"},
+            headers={**OTHER, "X-Forwarded-For": "203.0.113.201"},
+        )
+        assert limited_fork.status_code == 429
+
+        # Valid unlocked session still works.
+        assert client.get(
+            f"/api/share/{token}/info",
+            headers={SHARE_SESSION: valid_session, "X-Forwarded-For": "198.51.100.1"},
+        ).status_code == 200
+
+        # After the window expires, unlocking works again.
+        tick += 61
+        assert client.post(
+            unlock,
+            json={"password": "correct-password"},
+            headers={"X-Forwarded-For": "203.0.113.200"},
+        ).status_code == 200
 
 
 def test_bootstrap_replays_lww_and_stays_within_one_workspace(room_client):
@@ -749,6 +918,75 @@ def test_follow_state_snapshot_cycle_resolution_and_disconnect(room_client):
         assert len(a.receive_json()["participants"]) == 1
         with client.websocket_connect(f"{url}?clientId=b") as rejoined:
             assert welcome(rejoined)["followStates"] == {}
+
+
+def test_viewport_extensions_and_avatar_url_sanitization(room_client):
+    client, _ = room_client
+    viewport = share_rooms.Viewport(
+        x=0, y=0, zoom=1, pageCenterXRatio=.5, visiblePageWidth=2, visiblePageHeight=3,
+    )
+    assert viewport.pageCenterXRatio == .5
+    legacy = share_rooms.Viewport(x=0, y=0, zoom=1, pageOffsetRatio=.25)
+    assert legacy.visiblePageWidth is None
+    assert share_rooms._sanitize_avatar_url("https://cdn.example/avatar.png")
+    assert share_rooms._sanitize_avatar_url("javascript:alert(1)") is None
+    token = create_share(client)["token"]
+    with client.websocket_connect(f"/api/share/{token}/ws?clientId=avatar&avatarUrl=https://cdn.example/a.png") as socket:
+        entered = welcome(socket)
+        assert entered["avatarUrl"] == "https://cdn.example/a.png"
+        assert entered["participants"][0]["avatarUrl"] == "https://cdn.example/a.png"
+
+
+def test_presentation_state_lifecycle_and_late_joiner(room_client):
+    client, _ = room_client
+    token = create_share(client)["token"]
+    url = f"/api/share/{token}/ws"
+    with client.websocket_connect(f"{url}?clientId=host&nickname=Host") as host:
+        welcome(host)
+        with client.websocket_connect(f"{url}?clientId=guest&nickname=Guest") as guest:
+            welcome(guest)
+            assert host.receive_json()["type"] == "presence"
+            host.send_json({"type": "presentation_state", "active": True})
+            started_host = host.receive_json()
+            started_guest = guest.receive_json()
+            assert started_host == started_guest
+            assert started_host["active"] is True
+            assert started_host["presenterClientId"] == "host"
+            with client.websocket_connect(f"{url}?clientId=late") as late:
+                entered = welcome(late)
+                assert entered["presentationMode"] is True
+                assert entered["presenterClientId"] == "host"
+                assert host.receive_json()["type"] == guest.receive_json()["type"] == "presence"
+            host.send_json({"type": "presentation_state", "active": False})
+            assert host.receive_json()["type"] == "presence"
+            assert guest.receive_json()["type"] == "presence"
+            assert host.receive_json() == guest.receive_json() == {
+                "type": "presentation_state", "active": False, "presenterClientId": None,
+            }
+
+
+def test_presenter_disconnect_ends_presentation(room_client):
+    client, _ = room_client
+    token = create_share(client)["token"]
+    url = f"/api/share/{token}/ws"
+    with client.websocket_connect(f"{url}?clientId=host") as host:
+        welcome(host)
+        with client.websocket_connect(f"{url}?clientId=guest") as guest:
+            welcome(guest)
+            assert host.receive_json()["type"] == "presence"
+            host.send_json({"type": "presentation_state", "active": True})
+            assert host.receive_json()["type"] == guest.receive_json()["type"] == "presentation_state"
+        # guest leaves, leaving host as presenter. Reconnect a guest to exercise host disconnect below.
+    with client.websocket_connect(f"{url}?clientId=presenter") as presenter:
+        welcome(presenter)
+        with client.websocket_connect(f"{url}?clientId=listener") as listener:
+            welcome(listener)
+            assert presenter.receive_json()["type"] == "presence"
+            presenter.send_json({"type": "presentation_state", "active": True})
+            assert presenter.receive_json()["type"] == listener.receive_json()["type"] == "presentation_state"
+            # Listener remains to observe the presenter's automatic end.
+            presenter.close()
+            assert listener.receive_json() == {"type": "presentation_state", "active": False, "presenterClientId": None}
 
 
 def assert_closed(socket, code):
@@ -1350,8 +1588,12 @@ def test_socket_catch_up_backpressure_and_cursor_order(room_client, monkeypatch,
         if host:
             assert [host.receive_json()["op"]["cursor"] for _ in batch] == cursors
         guest = stack.enter_context(client.websocket_connect(f"{public}/ws?cursor={since}"))
-        assert "catchUpTruncated" not in welcome(guest)
-        assert [guest.receive_json()["op"]["cursor"] for _ in batch] == cursors
+        greeting = welcome(guest)
+        if count <= share_rooms._MAX_CATCHUP_OPS:
+            assert "catchUpTruncated" not in greeting
+            assert [guest.receive_json()["op"]["cursor"] for _ in batch] == cursors
+        else:
+            assert greeting["catchUpTruncated"] is True
         following = operation("notes", "following")
         cursor = push(client, following)[0]
         assert guest.receive_json()["op"] == {**following, "cursor": cursor}
@@ -1400,5 +1642,474 @@ def test_participant_async_backpressure_timeout_closes_queue():
         assert peer.queue.get_nowait() == (None, 4429)
         await peer.send_async({"type": "after-close"})
         assert peer.queue.empty()
+
+    asyncio.run(exercise())
+
+
+def test_share_bootstrap_returns_json_response_via_threadpool_and_bypasses_jsonable_encoder(room_client, monkeypatch):
+    import fastapi.encoders
+    import fastapi.routing
+    from fastapi import Request
+    from fastapi.responses import JSONResponse
+
+    client, _ = room_client
+    created = create_share(client)
+    token = created["token"]
+    url = f"/api/share/{token}/bootstrap"
+
+    route = next(
+        r for r in client.app.routes
+        if getattr(r, "path", None) == "/api/share/{token}/bootstrap" and "GET" in getattr(r, "methods", set())
+    )
+    scope = {
+        "type": "http",
+        "app": client.app,
+        "http_version": "1.1",
+        "method": "GET",
+        "scheme": "http",
+        "path": url,
+        "raw_path": url.encode(),
+        "query_string": b"",
+        "headers": [],
+        "client": ("127.0.0.1", 12345),
+        "server": ("testserver", 80),
+    }
+    direct = asyncio.run(route.endpoint(token, Request(scope)))
+    assert isinstance(direct, JSONResponse)
+    assert direct.status_code == 200
+    assert direct.media_type == "application/json"
+    expected = json.loads(direct.body)
+
+    threadpool_funcs = []
+    real_run_in_threadpool = share_rooms.run_in_threadpool
+
+    async def tracked_run_in_threadpool(func, *args, **kwargs):
+        threadpool_funcs.append(func)
+        return await real_run_in_threadpool(func, *args, **kwargs)
+
+    def fail_jsonable_encoder(*args, **kwargs):
+        raise AssertionError("jsonable_encoder must not be called on GET /api/share/{token}/bootstrap")
+
+    monkeypatch.setattr(share_rooms, "run_in_threadpool", tracked_run_in_threadpool)
+    monkeypatch.setattr(fastapi.routing, "jsonable_encoder", fail_jsonable_encoder)
+    monkeypatch.setattr(fastapi.encoders, "jsonable_encoder", fail_jsonable_encoder)
+
+    response = client.get(url)
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("application/json")
+    assert response.json() == expected
+    assert response.headers["X-Robots-Tag"] == "noindex, nofollow"
+    assert response.headers["Referrer-Policy"] == "no-referrer"
+    assert response.headers["Cache-Control"] == "private, no-store"
+    assert share_rooms._share_bootstrap_response in threadpool_funcs
+
+
+
+
+
+def test_stalled_peer_evicted_non_blocking_during_room_catch_up(room_client, monkeypatch):
+    import asyncio
+    import time
+
+    client, db = room_client
+    created = create_share(client)
+    share_id = created["share"]["id"]
+    service = client.app.state.share_service
+    share = db.get_share_by_id(share_id)
+
+    async def forbid_send_async(self, message, **kwargs):
+        raise AssertionError("send_async must not be called during room catch-up")
+
+    monkeypatch.setattr(share_rooms._Participant, "send_async", forbid_send_async)
+
+    async def exercise():
+        scope = service.scope(share, watermark=True)
+        room = share_rooms._Room(share, scope, scope.cursor)
+        stalled = share_rooms._Participant("stalled", "Stalled", "#111111", "guest")
+        healthy = share_rooms._Participant("healthy", "Healthy", "#222222", "guest")
+        for _ in range(share_rooms._MAX_PENDING_MESSAGES):
+            stalled.send({"type": "ping"})
+        assert stalled.queue.full()
+        room.peers[stalled.client_id] = stalled
+        room.peers[healthy.client_id] = healthy
+        service.hub.rooms[share_id] = room
+
+        op = operation("notes", "non-blocking-fanout")
+        cursor = db.append_operations("owner", [op])[0]
+
+        started = time.perf_counter()
+        async with service._room_changes(share_id):
+            await service._catch_up_room(room)
+        elapsed = time.perf_counter() - started
+
+        assert elapsed < 0.5
+        assert stalled.closing is True
+        assert stalled.queue.get_nowait() == (None, 4429)
+        assert not healthy.closing
+        delivered, code = healthy.queue.get_nowait()
+        assert code is None
+        assert delivered["type"] == "op"
+        assert delivered["op"]["opId"] == op["opId"]
+        assert delivered["op"]["cursor"] == cursor
+
+        # Verify _catch_up_peer also evicts a full queue without blocking on send_async.
+        stalled_reconnect = share_rooms._Participant("stalled-2", "Stalled2", "#333333", "guest")
+        for _ in range(share_rooms._MAX_PENDING_MESSAGES):
+            stalled_reconnect.send({"type": "ping"})
+        peer_start = time.perf_counter()
+        await service._catch_up_peer(room, stalled_reconnect, cursor - 1)
+        assert time.perf_counter() - peer_start < 0.5
+        assert stalled_reconnect.closing is True
+        assert stalled_reconnect.queue.get_nowait() == (None, 4429)
+
+    try:
+        asyncio.run(exercise())
+    finally:
+        service.hub.rooms.pop(share_id, None)
+
+
+def test_notify_commit_non_blocking_coalesced_and_shutdown(room_client, monkeypatch, caplog):
+    import asyncio
+    import logging
+    import threading
+    import time
+
+    client, db = room_client
+    created = create_share(client)
+    share_id = created["share"]["id"]
+    service = client.app.state.share_service
+    share = db.get_share_by_id(share_id)
+
+    loop = asyncio.new_event_loop()
+    ready = threading.Event()
+
+    def run_loop():
+        asyncio.set_event_loop(loop)
+        ready.set()
+        loop.run_forever()
+
+    thread = threading.Thread(target=run_loop, daemon=True)
+    thread.start()
+    ready.wait(timeout=5)
+    previous_loop = service.event_loop
+    service.event_loop = loop
+
+    try:
+        scope = service.scope(share, watermark=True)
+        room = share_rooms._Room(share, scope, scope.cursor)
+        healthy = share_rooms._Participant("healthy", "Healthy", "#222222", "guest")
+        room.peers[healthy.client_id] = healthy
+        service.hub.rooms[share_id] = room
+
+        lock_acquired = asyncio.Event()
+        release_lock = asyncio.Event()
+
+        async def hold_room_lock():
+            async with service._room_changes(share_id):
+                lock_acquired.set()
+                await release_lock.wait()
+
+        holder = asyncio.run_coroutine_threadsafe(hold_room_lock(), loop)
+        asyncio.run_coroutine_threadsafe(lock_acquired.wait(), loop).result(timeout=2)
+
+        # Call notify_commit from a worker thread (this thread) while the room lock is held.
+        ops = [operation("notes", f"async-notify-{i}") for i in range(5)]
+        cursors = [db.append_operations("owner", [op])[0] for op in ops]
+
+        started = time.perf_counter()
+        for op in ops:
+            service.notify_commit("owner", [op])
+        elapsed = time.perf_counter() - started
+        assert elapsed < 0.1
+
+        # Wait until all scheduled callbacks have run on the event loop; verify coalescing.
+        async def inspect_scheduled():
+            await asyncio.sleep(0)
+            return len(service._catch_up_tasks), share_id in service._catch_up_tasks
+
+        task_count, tracked = asyncio.run_coroutine_threadsafe(inspect_scheduled(), loop).result(timeout=2)
+        assert task_count == 1
+        assert tracked is True
+
+        # Release the room lock and verify all operations are delivered in strict cursor order.
+        loop.call_soon_threadsafe(release_lock.set)
+        holder.result(timeout=2)
+
+        async def wait_for_delivery():
+            received = []
+            for _ in ops:
+                message, code = await asyncio.wait_for(healthy.queue.get(), timeout=2.0)
+                assert code is None
+                received.append(message["op"]["cursor"])
+            while share_id in service._catch_up_tasks:
+                await asyncio.sleep(0.005)
+            return received
+
+        assert asyncio.run_coroutine_threadsafe(wait_for_delivery(), loop).result(timeout=5) == cursors
+        assert not service._catch_up_tasks
+
+        # Verify background exceptions are logged by the done callback.
+        original_catch_up_room = service._catch_up_room
+
+        async def failing_catch_up_room(_room, until=None):
+            raise RuntimeError("boom-catch-up")
+
+        monkeypatch.setattr(service, "_catch_up_room", failing_catch_up_room)
+        with caplog.at_level(logging.ERROR, logger=share_rooms.__name__):
+            service.notify_commit("owner", [ops[0]])
+
+            async def wait_tasks_clear():
+                await asyncio.sleep(0.05)
+                while share_id in service._catch_up_tasks:
+                    await asyncio.sleep(0.005)
+
+            asyncio.run_coroutine_threadsafe(wait_tasks_clear(), loop).result(timeout=2)
+        assert any("Background room catch-up failed" in record.message for record in caplog.records)
+        monkeypatch.setattr(service, "_catch_up_room", original_catch_up_room)
+
+        # Verify shutdown cancels and drains tracked tasks cleanly.
+        lock_acquired_2 = asyncio.Event()
+        release_lock_2 = asyncio.Event()
+
+        async def hold_room_lock_2():
+            async with service._room_changes(share_id):
+                lock_acquired_2.set()
+                await release_lock_2.wait()
+
+        holder_2 = asyncio.run_coroutine_threadsafe(hold_room_lock_2(), loop)
+        asyncio.run_coroutine_threadsafe(lock_acquired_2.wait(), loop).result(timeout=2)
+        service.notify_commit("owner", [ops[0]])
+        task_count_2, tracked_2 = asyncio.run_coroutine_threadsafe(inspect_scheduled(), loop).result(timeout=2)
+        assert task_count_2 == 1 and tracked_2 is True
+
+        asyncio.run_coroutine_threadsafe(service.shutdown(), loop).result(timeout=2)
+        assert service.event_loop is None
+        assert not service._catch_up_tasks
+        loop.call_soon_threadsafe(release_lock_2.set)
+        holder_2.result(timeout=2)
+    finally:
+        service.hub.rooms.pop(share_id, None)
+        service.event_loop = previous_loop
+        loop.call_soon_threadsafe(loop.stop)
+        thread.join(timeout=5)
+        loop.close()
+
+
+
+def test_broadcast_serializes_once_per_codec_variant_and_writes_without_reserializing(monkeypatch):
+    async def exercise():
+        real_frame_text = share_rooms._frame_text
+        real_legacy = share_rooms.legacy_room_stroke
+        frame_calls = []
+        legacy_calls = []
+
+        def spy_frame_text(message):
+            frame_calls.append(message)
+            return real_frame_text(message)
+
+        def spy_legacy(op):
+            legacy_calls.append(op)
+            return real_legacy(op)
+
+        monkeypatch.setattr(share_rooms, "_frame_text", spy_frame_text)
+        monkeypatch.setattr(share_rooms, "legacy_room_stroke", spy_legacy)
+
+        class FakeWebSocket:
+            def __init__(self):
+                self.sent = []
+                self.closed = []
+
+            async def send_text(self, text):
+                self.sent.append(text)
+
+            async def close(self, code):
+                self.closed.append(code)
+
+        def make_peers(d1_count, legacy_count):
+            peers = {}
+            for i in range(d1_count):
+                peer = share_rooms._Participant(f"d1-{i}", f"D{i}", "#123456", "guest", compact_strokes=True)
+                peers[peer.client_id] = peer
+            for i in range(legacy_count):
+                peer = share_rooms._Participant(f"leg-{i}", f"L{i}", "#654321", "guest", compact_strokes=False)
+                peers[peer.client_id] = peer
+            return peers
+
+        async def drain_via_write_socket(room):
+            service = share_rooms.ShareService(None)
+            sent_by_peer = {}
+            for client_id, peer in room.peers.items():
+                ws = FakeWebSocket()
+                peer.queue.put_nowait((None, 1000))
+                await service._write_socket(ws, room, peer)
+                sent_by_peer[client_id] = ws.sent
+            return sent_by_peer
+
+        share = {"id": "room-1", "expires_at": None}
+
+        # 1. Non-op frame across mixed codecs serializes exactly once and _write_socket does 0 serializations.
+        mixed_room = share_rooms._Room(share, None, peers=make_peers(3, 3))
+        cursor_msg = {"type": "cursor", "clientId": "sender", "x": 10, "y": 20}
+        mixed_room.broadcast(cursor_msg)
+        assert len(frame_calls) == 1
+        assert len(legacy_calls) == 0
+        sent = await drain_via_write_socket(mixed_room)
+        assert len(frame_calls) == 1
+        expected_cursor_text = real_frame_text(cursor_msg)
+        assert all(texts == [expected_cursor_text] for texts in sent.values())
+
+        # 2. d1 stroke op broadcast to only d1 peers serializes once and skips legacy_room_stroke.
+        stroke = operation("strokes", "s-1", value={
+            "targetId": f"board:{WORKSPACE}",
+            "points": [{"x": 1.25, "y": 2.5, "pressure": 0.5}],
+        })
+        wire_op = {**share_rooms.encode_room_stroke(stroke), "cursor": 7}
+        expected_legacy_op = {**share_rooms.decode_room_stroke(wire_op), "cursor": 7}
+        op_msg = {"type": "op", "clientId": "sender", "op": wire_op}
+
+        frame_calls.clear()
+        legacy_calls.clear()
+        d1_only_room = share_rooms._Room(share, None, peers=make_peers(4, 0))
+        d1_only_room.broadcast(op_msg)
+        assert len(frame_calls) == 1
+        assert len(legacy_calls) == 0
+        sent = await drain_via_write_socket(d1_only_room)
+        assert len(frame_calls) == 1
+        expected_d1_text = real_frame_text(op_msg)
+        assert all(texts == [expected_d1_text] for texts in sent.values())
+
+        # 3. d1 stroke op broadcast to only legacy peers serializes once.
+        frame_calls.clear()
+        legacy_calls.clear()
+        legacy_only_room = share_rooms._Room(share, None, peers=make_peers(0, 4))
+        legacy_only_room.broadcast(op_msg)
+        assert len(frame_calls) == 1
+        assert len(legacy_calls) == 1
+        sent = await drain_via_write_socket(legacy_only_room)
+        assert len(frame_calls) == 1
+        expected_legacy_text = real_frame_text({**op_msg, "op": expected_legacy_op})
+        assert all(texts == [expected_legacy_text] for texts in sent.values())
+
+        # 4. Mixed-codec room (3 d1 + 3 legacy) serializes once per codec variant (2 total).
+        frame_calls.clear()
+        legacy_calls.clear()
+        mixed_op_room = share_rooms._Room(share, None, peers=make_peers(3, 3))
+        mixed_op_room.broadcast(op_msg)
+        assert len(frame_calls) == 2
+        assert len(legacy_calls) == 1
+        sent = await drain_via_write_socket(mixed_op_room)
+        assert len(frame_calls) == 2
+        for cid, texts in sent.items():
+            assert texts == [expected_d1_text if cid.startswith("d1-") else expected_legacy_text]
+
+    asyncio.run(exercise())
+
+
+def test_mixed_codec_room_operation_and_http_catchup_serialize_once_per_codec(room_client, monkeypatch):
+    client, _ = room_client
+    token = create_share(client, permission="edit")["token"]
+    path = f"/api/share/{token}/ws"
+    target = f"board:{WORKSPACE}"
+    original = operation("strokes", "shared-stroke", value={
+        "targetId": target, "points": [{"x": 1.234, "y": 5.678, "pressure": 0.4567}],
+    })
+    wire = share_rooms.encode_room_stroke(original)
+    decoded = share_rooms.decode_room_stroke(wire)
+
+    with ExitStack() as stack:
+        d1_a = stack.enter_context(client.websocket_connect(f"{path}?clientId=d1-a&strokeCodec=d1"))
+        welcome(d1_a)
+        d1_b = stack.enter_context(client.websocket_connect(f"{path}?clientId=d1-b&strokeCodec=d1"))
+        welcome(d1_b)
+        assert d1_a.receive_json()["type"] == "presence"
+        leg_a = stack.enter_context(client.websocket_connect(f"{path}?clientId=leg-a"))
+        welcome(leg_a)
+        for sock in (d1_a, d1_b):
+            assert sock.receive_json()["type"] == "presence"
+        leg_b = stack.enter_context(client.websocket_connect(f"{path}?clientId=leg-b"))
+        welcome(leg_b)
+        for sock in (d1_a, d1_b, leg_a):
+            assert sock.receive_json()["type"] == "presence"
+
+        real_frame_text = share_rooms._frame_text
+        serialized = []
+
+        def spy_frame_text(message):
+            serialized.append(message)
+            return real_frame_text(message)
+
+        monkeypatch.setattr(share_rooms, "_frame_text", spy_frame_text)
+
+        # HTTP catch-up fanout to 2 d1 peers + 2 legacy peers serializes once per codec (2 op frames total).
+        cursor = push(client, original)[0]
+        assert d1_a.receive_json() == {"type": "op", "clientId": "http", "op": {**wire, "cursor": cursor}}
+        assert d1_b.receive_json() == {"type": "op", "clientId": "http", "op": {**wire, "cursor": cursor}}
+        assert leg_a.receive_json() == {"type": "op", "clientId": "http", "op": {**decoded, "cursor": cursor}}
+        assert leg_b.receive_json() == {"type": "op", "clientId": "http", "op": {**decoded, "cursor": cursor}}
+        op_calls = [msg for msg in serialized if msg.get("type") == "op"]
+        assert len(op_calls) == 2
+
+        # Ephemeral cursor broadcast from d1_a to 3 other peers serializes once for fanout.
+        serialized.clear()
+        d1_a.send_json({"type": "cursor", "targetId": target, "x": 3, "y": 4, "tool": "pen", "ts": 1})
+        received = [sock.receive_json() for sock in (d1_b, leg_a, leg_b)]
+        assert all(msg["type"] == "cursor" and msg["clientId"] == "d1-a" for msg in received)
+        broadcast_cursor_calls = [msg for msg in serialized if msg.get("type") == "cursor" and "clientId" in msg]
+        assert len(broadcast_cursor_calls) == 1
+
+
+def test_op_fanout_preserves_per_peer_privacy_filtering_without_leaking(monkeypatch):
+    async def exercise():
+        real_frame_text = share_rooms._frame_text
+        frame_calls = []
+
+        def spy_frame_text(message):
+            frame_calls.append(message)
+            return real_frame_text(message)
+
+        monkeypatch.setattr(share_rooms, "_frame_text", spy_frame_text)
+
+        public_layer = {"id": "layer-pub", "visibility": "public"}
+        private_layer = {"id": "layer-priv", "visibility": "private", "ownerUserId": "owner"}
+        doc = {"id": WORKSPACE, "layers": [public_layer, private_layer]}
+        privacy = share_rooms.CanvasPrivacy(documents=[doc])
+
+        owner = share_rooms._Participant("p-owner", "Owner", "#111111", "owner", user_id="owner", compact_strokes=True)
+        editor = share_rooms._Participant("p-editor", "Editor", "#222222", "editor", user_id="editor", compact_strokes=True)
+        guest_d1 = share_rooms._Participant("p-g1", "G1", "#333333", "guest", user_id=None, compact_strokes=True)
+        guest_leg = share_rooms._Participant("p-g2", "G2", "#444444", "guest", user_id=None, compact_strokes=False)
+
+        doc_op = {
+            **operation("documents", WORKSPACE, value={"layers": [public_layer, private_layer]}),
+            "cursor": 10,
+        }
+        cache = share_rooms._OpFrameCache(doc_op, privacy, client_id="http")
+        owner_frame = cache.frame_for(owner)
+        editor_frame = cache.frame_for(editor)
+        guest_d1_frame = cache.frame_for(guest_d1)
+        guest_leg_frame = cache.frame_for(guest_leg)
+
+        assert [layer["id"] for layer in json.loads(owner_frame.text)["op"]["value"]["layers"]] == [
+            "layer-pub", "layer-priv",
+        ]
+        for restricted in (editor_frame, guest_d1_frame, guest_leg_frame):
+            assert [layer["id"] for layer in json.loads(restricted.text)["op"]["value"]["layers"]] == ["layer-pub"]
+        # Both anonymous guests share the exact same pre-encoded frame (non-stroke op).
+        assert guest_d1_frame is guest_leg_frame
+
+        # Private stroke on owner's private layer is only rendered for owner.
+        frame_calls.clear()
+        priv_stroke = {
+            **operation("strokes", "s-priv", value={
+                "targetId": f"board:{WORKSPACE}", "layerId": "layer-priv", "points": [{"x": 1, "y": 2}],
+            }),
+            "cursor": 11,
+        }
+        priv_cache = share_rooms._OpFrameCache(priv_stroke, privacy, client_id="p-owner")
+        assert priv_cache.frame_for(owner) is not None
+        assert priv_cache.frame_for(editor) is None
+        assert priv_cache.frame_for(guest_d1) is None
+        assert priv_cache.frame_for(guest_leg) is None
+        assert len(frame_calls) == 1
 
     asyncio.run(exercise())

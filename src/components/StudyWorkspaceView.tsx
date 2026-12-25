@@ -1,5 +1,6 @@
 import { ArrowDownLeft, ArrowLeft, ArrowUpRight, Expand, LayoutGrid, Link2, Minus, Plus, X } from 'lucide-react';
-import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type PointerEventHandler, type ReactNode } from 'react';
+import { lazy, memo, Suspense, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type PointerEventHandler, type ReactNode } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { isEditing, useCanvasSurfaceCommands, useWritingState } from '../canvas/canvasInteraction';
 import { CanvasPaneOffscreenContext } from '../canvas/canvasPaneVisibility';
 import { collabStyle } from './CollabPresence';
@@ -14,8 +15,8 @@ import { popOutDockTab, poppedOutTabOwnsAnchor, recallPoppedOutTab, routeAnchorT
 import { focusMainWindow, focusPopoutWindow } from '../runtime/windowManager';
 import { getGuestShareAuthHeaders, useCollabStore } from '../store/collabStore';
 import {
-  addNamedCanvasToWorkspace, dropDockResource, focusDockGroup, focusOrOpenDockResource, openDockTarget, openTab, resizeDockSplit, setDockCompanionPin,
-  convertQuickPdf, openWorkspaceResourceInNextPane, sameValue, updateDocument, updateReadingState,
+  addNamedCanvasToWorkspace, closeDockTab, dropDockResource, focusDockGroup, focusOrOpenDockResource, openDockTarget, openTab, resizeDockSplit, setDockCompanionPin,
+  showLibrary, convertQuickPdf, openWorkspaceResourceInNextPane, sameValue, updateDocument, updateReadingState,
 } from '../store/library';
 import { guestDockLayoutDiffers, guestDockStorageKey, getGuestDockOverride, initializeGuestDockOverride,
   resetGuestDockOverride, subscribeGuestDockOverride } from '../store/guestDockLayout';
@@ -35,19 +36,20 @@ import { registerWorkspacePreview, WorkspaceSyncContext, WorkspaceSyncStateMachi
 import { createSyncClient, documentIdForTarget, SyncHttpError, type BlobDownloadProgress } from '../sync/syncClient';
 import type {
   CanvasTargetId, InkDocument, ReadingState,
-  SpatialAnchor, SpatialLink, StudyWorkspaceConfig, WorkspacePaneSlot, WorkspaceResource,
+  SpatialAnchor, SpatialLink, WorkspacePaneSlot, WorkspaceResource,
 } from '../types/ink';
 import { LiquidPillButton, LiquidSurface } from '../ui/glass';
 import {
   authorizedWorkspaceView, collectWorkspaceDocIds, DEFAULT_GLOBAL_CANVAS_TITLE, extractShortLabel, getDockResources, getVisiblePanes,
   resolveCanvasTargetId, resolveDefaultWorkspaceCanvas, resolveDockTabTargetId, resolvePaneTargetId, resolveStudyWorkspace,
-  resolveClipDestination, resourceForDockTab, targetBelongsToWorkspace, withDockLayout,
+  resolveClipDestination, resourceForDockTab, targetBelongsToWorkspace, withDockLayout, type ResolvedStudyWorkspaceConfig,
 } from '../store/workspaceModel';
 import { createDockGroup, findGroup, listAllGroups, listAllTabs, type DockTab, type DockTabGroupNode } from '../store/dockLayout';
 import { AiBatchUndoBanner } from './AiBatchUndoBanner';
 import { CompanionNotesHeader } from './CompanionScratchpad';
 import { DockGroup } from './DockGroup';
 import { DockViewport } from './DockViewport';
+import { PaneErrorBoundary } from './ErrorBoundary';
 import { PaperSettingsPopover } from './PaperSettingsPopover';
 import { SpatialLinkContext, type SpatialLinkContextValue } from './spatialLinkContext';
 import { TimeMachineDrawer, TimeMachineRestoreFeedback, type TimeMachineRestoreStatus } from './TimeMachineDrawer';
@@ -201,9 +203,9 @@ function StudyPaneSurface({ isFocused, children, onPointerDown, onPointerDownCap
   }, []);
 
   return <div ref={surface} className="study-pane-content" onPointerDown={onPointerDown} onPointerDownCapture={onPointerDownCapture}>
-    <CanvasPaneOffscreenContext.Provider value={!isFocused && outside}>
+    <CanvasPaneOffscreenContext value={!isFocused && outside}>
       {children}
-    </CanvasPaneOffscreenContext.Provider>
+    </CanvasPaneOffscreenContext>
   </div>;
 }
 
@@ -211,6 +213,7 @@ interface PaneContentProps {
   onOpenPageNotes?: () => void;
   workspaceId: string;
   paneId: string;
+  tabId?: string;
   readOnly: boolean;
   previewing: boolean;
   restoring: boolean;
@@ -225,6 +228,7 @@ interface PaneContentProps {
   organizerOpen: boolean;
   onOrganizerToggle(): void;
   onRetryBlob(docId: string): void;
+  onClosePane?(paneId: string, tabId?: string): void;
   registerFit?(fit: (() => void) | null): void;
   onExportPages?(docId: string, pages: number[]): void;
   onImportPageFrames?(docId: string, pages: readonly ImportPageSize[]): Promise<void>;
@@ -261,8 +265,8 @@ const CanvasPaneContent = memo(function CanvasPaneContent({ workspaceId, targetI
   </StudyPaneSurface>;
 });
 
-const PaneContent = memo(function PaneContent({ workspaceId, paneId, readOnly, previewing, restoring, resource, doc, blob, canvasTarget, onFocus, isFocused, onPageChange, onClipSource,
-  organizerOpen, onOrganizerToggle, onRetryBlob, registerFit, onExportPages, onImportPageFrames, onShowImportCanvas, onCanvasZoom,
+const PaneContent = memo(function PaneContent({ workspaceId, paneId, tabId, readOnly, previewing, restoring, resource, doc, blob, canvasTarget, onFocus, isFocused, onPageChange, onClipSource,
+  organizerOpen, onOrganizerToggle, onRetryBlob, onClosePane, registerFit, onExportPages, onImportPageFrames, onShowImportCanvas, onCanvasZoom,
   resolveClipTarget, thumbnailConcurrency, onOpenPageNotes }: PaneContentProps) {
   const { getCanvasCenter } = useCanvasSurfaceCommands();
   const docId = doc?.id ?? resource?.docId ?? resource?.id ?? '';
@@ -283,6 +287,7 @@ const PaneContent = memo(function PaneContent({ workspaceId, paneId, readOnly, p
   const saveCover = useCallback((coverDataUrl: string) => void updateDocument(docId, { coverDataUrl }, false), [docId]);
   const changeVirtualPages = useCallback((virtualPages: NonNullable<InkDocument['virtualPages']>) => void updateDocument(docId, { virtualPages }), [docId]);
   const retry = useCallback(() => onRetryBlob(docId), [docId, onRetryBlob]);
+  const closePane = useMemo(() => onClosePane ? () => onClosePane(paneId, tabId) : undefined, [onClosePane, paneId, tabId]);
   const exportPages = useCallback((pages: number[]) => onExportPages?.(docId, pages), [docId, onExportPages]);
   const showImportCanvas = useCallback(async () => { await onShowImportCanvas?.(paneId); }, [onShowImportCanvas, paneId]);
   const fit = isFocused && registerFit ? registerFit : noop;
@@ -314,27 +319,29 @@ const PaneContent = memo(function PaneContent({ workspaceId, paneId, readOnly, p
     }
     return <StudyPaneSurface isFocused={isFocused} onPointerDownCapture={previewing && !isFocused ? onFocus : undefined}
       onPointerDown={!previewing && resource.kind === 'docx' ? onFocus : undefined}>
-      <Suspense fallback={<div className="study-pane-status">正在加载…</div>}>
-        {resource.kind === 'pdf' ? <PdfWorkspace key={docId} source={blob.source}
-          readOnly={readOnly || previewing} paneId={paneId}
-          zoom={doc.readingState?.zoom ?? 1} setZoom={setZoom}
-          registerFit={fit} onOpen={noop}
-          embeddedInMultiPane isFocusedPane={isFocused} organizerOpen={organizerOpen}
-          onOrganizerChange={onOrganizerToggle} docLabel={resource.label}
-          onFocusPane={onFocus} onPageChange={changePage} onOpenPageNotes={onOpenPageNotes}
-          readingState={doc.readingState} onReadingStateChange={reading}
-          onPageCount={changePageCount} onCover={doc.workspace?.dockRoot || doc.workspace?.layout ? undefined : saveCover}
-          onExportPages={onExportPages ? exportPages : undefined}
-          onImportPageFrames={onImportPageFrames} onShowImportCanvas={onShowImportCanvas ? showImportCanvas : undefined}
-          onClipSource={onClipSource} virtualPages={doc.virtualPages} hiddenPages={doc.hiddenPages}
-          onVirtualPagesChange={readOnly ? undefined : changeVirtualPages} resolveClipTarget={resolveClipTarget}
-          thumbnailConcurrency={thumbnailConcurrency} />
-          : <DocxWorkspace key={docId} source={'bytes' in blob.source ? blob.source : null} zoom={doc.readingState?.zoom ?? 1} setZoom={setZoom}
-             readOnly={readOnly || previewing} paneId={paneId} embeddedInMultiPane isFocusedPane={isFocused} onPageChange={changePage}
-            registerFit={fit} readingState={doc.readingState} onReadingStateChange={reading}
-             onPageCount={readOnly ? undefined : changePageCount}
-            resolveClipTarget={resolveClipTarget} onClipSource={onClipSource} />}
-      </Suspense>
+      <PaneErrorBoundary resetKey={docId} kindLabel={kindLabel} onClosePane={closePane}>
+        <Suspense fallback={<div className="study-pane-status">正在加载…</div>}>
+          {resource.kind === 'pdf' ? <PdfWorkspace key={docId} source={blob.source}
+            readOnly={readOnly || previewing} paneId={paneId}
+            zoom={doc.readingState?.zoom ?? 1} setZoom={setZoom}
+            registerFit={fit} onOpen={noop}
+            embeddedInMultiPane isFocusedPane={isFocused} organizerOpen={organizerOpen}
+            onOrganizerChange={onOrganizerToggle} docLabel={resource.label}
+            onFocusPane={onFocus} onPageChange={changePage} onOpenPageNotes={onOpenPageNotes}
+            readingState={doc.readingState} onReadingStateChange={reading}
+            onPageCount={changePageCount} onCover={doc.workspace?.dockRoot || doc.workspace?.layout ? undefined : saveCover}
+            onExportPages={onExportPages ? exportPages : undefined}
+            onImportPageFrames={onImportPageFrames} onShowImportCanvas={onShowImportCanvas ? showImportCanvas : undefined}
+            onClipSource={onClipSource} virtualPages={doc.virtualPages} hiddenPages={doc.hiddenPages}
+            onVirtualPagesChange={readOnly ? undefined : changeVirtualPages} resolveClipTarget={resolveClipTarget}
+            thumbnailConcurrency={thumbnailConcurrency} />
+            : <DocxWorkspace key={docId} source={'bytes' in blob.source ? blob.source : null} zoom={doc.readingState?.zoom ?? 1} setZoom={setZoom}
+               readOnly={readOnly || previewing} paneId={paneId} embeddedInMultiPane isFocusedPane={isFocused} onPageChange={changePage}
+              registerFit={fit} readingState={doc.readingState} onReadingStateChange={reading}
+               onPageCount={readOnly ? undefined : changePageCount}
+              resolveClipTarget={resolveClipTarget} onClipSource={onClipSource} />}
+        </Suspense>
+      </PaneErrorBoundary>
     </StudyPaneSurface>;
   }
 
@@ -431,6 +438,124 @@ function FollowDockTarget({ workspaceId, peerId, workspaceDocIds, focusedTarget,
   return null;
 }
 
+function WorkspaceSyncProvider({ machine, children }: { machine: WorkspaceSyncStateMachine; children: ReactNode }) {
+  const state = useSyncExternalStore(machine.subscribe, machine.getState);
+  const value = useMemo(() => ({ machine, state }), [machine, state]);
+  return <WorkspaceSyncContext value={value}>{children}</WorkspaceSyncContext>;
+}
+
+function WorkspaceSyncStatus() {
+  const sync = useContext(WorkspaceSyncContext);
+  if (!sync || sync.state.phase === 'EDITING') return null;
+  return <LiquidSurface tier="control" bucket="lg-refract-pill-sm"
+    className="study-stage-pill study-sync-pill" role="status" data-phase={sync.state.phase}>
+    <span className="study-sync-spinner" aria-hidden="true" />正在同步云端更新…
+  </LiquidSurface>;
+}
+
+const WorkspaceCoverSync = memo(function WorkspaceCoverSync({ config, documents, currentPageByDoc }: {
+  config: ResolvedStudyWorkspaceConfig; documents: InkDocument[]; currentPageByDoc: Record<string, number>;
+}) {
+  const doc = documents[0];
+  const latestDoc = useRef(doc);
+  latestDoc.current = doc;
+  const coverTargetIds = useMemo(() => [...new Set(listAllGroups(config.dockRoot).flatMap((group) => group.activeTabId
+    ? [group.tabs.find(({ id }) => id === group.activeTabId)] : [])
+    .filter((tab): tab is DockTab => Boolean(tab))
+    .map((tab) => resolveDockTabTargetId(tab, config, documents, currentPageByDoc))
+    .filter((targetId): targetId is CanvasTargetId => Boolean(targetId)))], [config, documents, currentPageByDoc]);
+  const coverLayoutKey = useMemo(() => JSON.stringify({
+    activeGroupId: config.activeGroupId,
+    dockRoot: config.dockRoot,
+    resources: config.resources,
+  }), [config.activeGroupId, config.dockRoot, config.resources]);
+  const coverContentSources = useInkStore(useShallow((state) => coverTargetIds.flatMap((targetId) => [
+    state.strokesByTarget[targetId], state.notesByTarget[targetId], state.clipsByTarget[targetId],
+    state.imagesByTarget[targetId], state.pageFramesByTarget[targetId],
+  ])));
+  const coverSourceTokens = useRef(new WeakMap<object, number>());
+  const nextCoverSourceToken = useRef(0);
+  const coverContentKey = useMemo(() => coverContentSources.map((source) => {
+    if (!source || typeof source !== 'object') return '0';
+    let token = coverSourceTokens.current.get(source);
+    if (!token) {
+      token = ++nextCoverSourceToken.current;
+      coverSourceTokens.current.set(source, token);
+    }
+    return String(token);
+  }).join(','), [coverContentSources]);
+  const coverVisualKey = `${coverLayoutKey}|${coverTargetIds.join(',')}|${coverContentKey}`;
+  const previousCoverVisualKey = useRef(coverVisualKey);
+  const savedCoverVisualKey = useRef(doc.coverDataUrl ? coverVisualKey : null);
+  const immediateCoverVisualKey = useRef<string | null>(null);
+  const coverDirty = useRef(!Boolean(doc.coverDataUrl));
+  const coverComposition = useRef<Promise<void> | null>(null);
+
+  const saveWorkspaceCover = useCallback(async () => {
+    if (!coverDirty.current || coverComposition.current) return;
+    const target = latestDoc.current;
+    const visualKey = previousCoverVisualKey.current;
+    const composition = composeWorkspaceCover(target).then((cover) => {
+      if (!cover || visualKey !== previousCoverVisualKey.current) return;
+      coverDirty.current = false;
+      savedCoverVisualKey.current = visualKey;
+      return updateDocument(target.id, { coverDataUrl: cover }, false);
+    }).catch(noop).then(() => undefined);
+    coverComposition.current = composition;
+    await composition;
+    if (coverComposition.current === composition) coverComposition.current = null;
+  }, []);
+  const coverTriggers = useMemo(() => createWorkspaceCoverTriggers(saveWorkspaceCover), [saveWorkspaceCover]);
+
+  useEffect(() => {
+    if (!doc.coverDataUrl) {
+      coverDirty.current = true;
+      coverTriggers.idle();
+    }
+  }, [doc.coverDataUrl, coverTriggers]);
+
+  const activeCoverKey = `${doc.id}:${findGroup(config.dockRoot, config.activeGroupId)?.activeTabId ?? ''}`;
+  const previousActiveCoverKey = useRef(activeCoverKey);
+  useEffect(() => {
+    if (previousActiveCoverKey.current === activeCoverKey) return;
+    previousActiveCoverKey.current = activeCoverKey;
+    immediateCoverVisualKey.current = coverVisualKey;
+    coverDirty.current = true;
+    coverTriggers.immediate();
+  }, [activeCoverKey, coverTriggers, coverVisualKey]);
+
+  useEffect(() => {
+    if (previousCoverVisualKey.current === coverVisualKey) return;
+    previousCoverVisualKey.current = coverVisualKey;
+    if (immediateCoverVisualKey.current === coverVisualKey) {
+      immediateCoverVisualKey.current = null;
+      return;
+    }
+    if (savedCoverVisualKey.current === coverVisualKey) {
+      coverDirty.current = false;
+      coverTriggers.dispose();
+      return;
+    }
+    coverDirty.current = true;
+    coverTriggers.idle();
+  }, [coverTriggers, coverVisualKey]);
+
+  useEffect(() => {
+    const pagehide = () => {
+      if (coverDirty.current) coverTriggers.immediate();
+    };
+    window.addEventListener('pagehide', pagehide);
+    return () => window.removeEventListener('pagehide', pagehide);
+  }, [coverTriggers]);
+
+  useEffect(() => () => {
+    if (coverDirty.current) coverTriggers.immediate();
+    coverTriggers.dispose();
+  }, [coverTriggers]);
+
+  return null;
+});
+
 export const StudyWorkspaceView = memo(function StudyWorkspaceView({ doc: rootDoc, documents: allDocuments,
   pptxToast, onDismissPptxToast, preloadedSource, onImport, onAttachFiles, onImportFolders, onClipSource,
   registerFit, onAuthExpired, onExportPages, readOnly: readOnlyProp = false, onCanvasZoom, renderDockTabActions, popout,
@@ -495,9 +620,6 @@ export const StudyWorkspaceView = memo(function StudyWorkspaceView({ doc: rootDo
     previewDocIds.current = workspaceDocIds;
     return registerWorkspacePreview(machine, workspaceDocIds);
   }, [machine, workspaceDocIds]);
-  const syncState = useSyncExternalStore(machine.subscribe, machine.getState);
-  const syncContext = useMemo(() => ({ machine, state: syncState }), [machine, syncState]);
-  const catchingUp = syncState.phase !== 'EDITING';
   const readOnly = readOnlyProp;
   const browseOnly = readOnly || guest;
   const following = useCollabStore((state) => state.workspaceId === doc.id ? state.followingClientId : null);
@@ -545,113 +667,6 @@ export const StudyWorkspaceView = memo(function StudyWorkspaceView({ doc: rootDo
   blobsRef.current = blobs;
   const latest = useRef({ config, documents, currentPageByDoc });
   latest.current = { config, documents, currentPageByDoc };
-  const coverTargetIds = useMemo(() => [...new Set(listAllGroups(config.dockRoot).flatMap((group) => group.activeTabId
-    ? [group.tabs.find(({ id }) => id === group.activeTabId)] : [])
-    .filter((tab): tab is DockTab => Boolean(tab))
-    .map((tab) => resolveDockTabTargetId(tab, config, documents, currentPageByDoc))
-    .filter((targetId): targetId is CanvasTargetId => Boolean(targetId)))], [config, documents, currentPageByDoc]);
-  const coverLayoutKey = useMemo(() => JSON.stringify({
-    activeGroupId: config.activeGroupId,
-    dockRoot: config.dockRoot,
-    resources: config.resources,
-  }), [config]);
-  const strokesByTarget = useInkStore((state) => state.strokesByTarget);
-  const notesByTarget = useInkStore((state) => state.notesByTarget);
-  const clipsByTarget = useInkStore((state) => state.clipsByTarget);
-  const imagesByTarget = useInkStore((state) => state.imagesByTarget);
-  const pageFramesByTarget = useInkStore((state) => state.pageFramesByTarget);
-  const previousCoverSources = useRef<readonly unknown[]>([]);
-  const coverContentSources = useMemo(() => {
-    const next = coverTargetIds.flatMap((targetId) => [
-      strokesByTarget[targetId], notesByTarget[targetId], clipsByTarget[targetId],
-      imagesByTarget[targetId], pageFramesByTarget[targetId],
-    ]);
-    const previous = previousCoverSources.current;
-    if (previous.length === next.length && next.every((source, index) => source === previous[index])) return previous;
-    previousCoverSources.current = next;
-    return next;
-  }, [coverTargetIds, strokesByTarget, notesByTarget, clipsByTarget, imagesByTarget, pageFramesByTarget]);
-  const coverSourceTokens = useRef(new WeakMap<object, number>());
-  const nextCoverSourceToken = useRef(0);
-  const coverContentKey = useMemo(() => coverContentSources.map((source) => {
-    if (!source || typeof source !== 'object') return '0';
-    let token = coverSourceTokens.current.get(source);
-    if (!token) {
-      token = ++nextCoverSourceToken.current;
-      coverSourceTokens.current.set(source, token);
-    }
-    return String(token);
-  }).join(','), [coverContentSources]);
-  const coverVisualKey = `${coverLayoutKey}|${coverTargetIds.join(',')}|${coverContentKey}`;
-  const previousCoverVisualKey = useRef(coverVisualKey);
-  const savedCoverVisualKey = useRef(doc.coverDataUrl ? coverVisualKey : null);
-  const immediateCoverVisualKey = useRef<string | null>(null);
-  const coverDirty = useRef(!Boolean(doc.coverDataUrl));
-  const coverComposition = useRef<Promise<void> | null>(null);
-
-  const saveWorkspaceCover = useCallback(async () => {
-    if (allowedResourceIds != null) return;
-    if (!coverDirty.current || coverComposition.current) return;
-    const target = latest.current.documents[0];
-    if (!target) return;
-    const visualKey = previousCoverVisualKey.current;
-    const composition = composeWorkspaceCover(target).then((cover) => {
-      if (!cover || visualKey !== previousCoverVisualKey.current) return;
-      coverDirty.current = false;
-      savedCoverVisualKey.current = visualKey;
-      return updateDocument(target.id, { coverDataUrl: cover }, false);
-    }).catch(noop).then(() => undefined);
-    coverComposition.current = composition;
-    await composition;
-    if (coverComposition.current === composition) coverComposition.current = null;
-  }, [allowedResourceIds]);
-  const coverTriggers = useMemo(() => createWorkspaceCoverTriggers(saveWorkspaceCover), [doc.id, saveWorkspaceCover]);
-
-  useEffect(() => {
-    if (!doc.coverDataUrl) {
-      coverDirty.current = true;
-      coverTriggers.idle();
-    }
-  }, [doc.coverDataUrl, coverTriggers]);
-
-  const activeCoverKey = `${doc.id}:${findGroup(config.dockRoot, config.activeGroupId)?.activeTabId ?? ''}`;
-  const previousActiveCoverKey = useRef(activeCoverKey);
-  useEffect(() => {
-    if (previousActiveCoverKey.current === activeCoverKey) return;
-    previousActiveCoverKey.current = activeCoverKey;
-    immediateCoverVisualKey.current = coverVisualKey;
-    coverDirty.current = true;
-    coverTriggers.immediate();
-  }, [activeCoverKey, coverTriggers, coverVisualKey]);
-
-  useEffect(() => {
-    if (previousCoverVisualKey.current === coverVisualKey) return;
-    previousCoverVisualKey.current = coverVisualKey;
-    if (immediateCoverVisualKey.current === coverVisualKey) {
-      immediateCoverVisualKey.current = null;
-      return;
-    }
-    if (savedCoverVisualKey.current === coverVisualKey) {
-      coverDirty.current = false;
-      coverTriggers.dispose();
-      return;
-    }
-    coverDirty.current = true;
-    coverTriggers.idle();
-  }, [coverTriggers, coverVisualKey]);
-
-  useEffect(() => {
-    const pagehide = () => {
-      if (coverDirty.current) coverTriggers.immediate();
-    };
-    window.addEventListener('pagehide', pagehide);
-    return () => window.removeEventListener('pagehide', pagehide);
-  }, [coverTriggers]);
-
-  useEffect(() => () => {
-    if (coverDirty.current) coverTriggers.immediate();
-    coverTriggers.dispose();
-  }, [coverTriggers]);
 
   const updateBlob = useCallback((docId: string, entry: ResourceBlob) => {
     setBlobs((prev) => { const next = new Map(prev); next.set(docId, entry); return next; });
@@ -1172,6 +1187,18 @@ export const StudyWorkspaceView = memo(function StudyWorkspaceView({ doc: rootDo
   const resize = useCallback((splitId: string, dividerIndex: number, sizes: number[]) => {
     void resizeDockSplit(doc.id, splitId, dividerIndex, sizes).catch(() => notify('无法调整窗格大小'));
   }, [doc.id, notify]);
+  const handleClosePane = useCallback((groupId: string, tabId?: string) => {
+    if (popout) {
+      window.close();
+      return;
+    }
+    if (latest.current.config.mode === 'quick-pdf') {
+      showLibrary();
+      return;
+    }
+    if (!tabId) return;
+    void closeDockTab(doc.id, groupId, tabId).catch(() => notify('无法关闭面板'));
+  }, [doc.id, notify, popout]);
   const onPopout = (groupId: string, tab: DockTab) => {
     const title = tab.title ?? resourceForDockTab(tab, config)?.label;
     void popOutDockTab(doc.id, doc.title, groupId, { ...tab, title }).then((opened) => {
@@ -1208,13 +1235,13 @@ export const StudyWorkspaceView = memo(function StudyWorkspaceView({ doc: rootDo
     </div> : undefined;
     const content = <PaneContent key={active?.id} workspaceId={doc.id} resource={resource} doc={paneDoc}
       blob={paneDoc && (paneDoc.id === preloadedSource?.id ? preloadedBlob : blobs.get(paneDoc.id))} canvasTarget={canvasTarget}
-      isFocused={focused} paneId={group.id} readOnly={readOnly || restoring || Boolean(guest && active?.resourceId)}
+      isFocused={focused} paneId={group.id} tabId={active?.id} readOnly={readOnly || restoring || Boolean(guest && active?.resourceId)}
       previewing={previewing} restoring={restoring}
       onCanvasZoom={previewing ? reportPreviewCanvasZoom : onCanvasZoom}
       onPageChange={handlePageChange} onClipSource={handleClipSource}
       onOpenPageNotes={!browseOnly && !previewing && companionId ? openPageNotes : undefined}
       onFocus={actions.focus} resolveClipTarget={resolveClipTarget}
-      onRetryBlob={retryBlob} registerFit={registerReaderFit} thumbnailConcurrency={thumbnailConcurrency}
+      onRetryBlob={retryBlob} onClosePane={handleClosePane} registerFit={registerReaderFit} thumbnailConcurrency={thumbnailConcurrency}
       onExportPages={onExportPages ? exportPanePages : undefined}
       onImportPageFrames={canImportPages ? importPageFrames : undefined}
       onShowImportCanvas={canImportPages && !browseOnly && defaultImportCanvas && !visibleImportTargets.length ? showImportCanvas : undefined}
@@ -1271,7 +1298,8 @@ export const StudyWorkspaceView = memo(function StudyWorkspaceView({ doc: rootDo
     </DockGroup>;
   };
 
-  return <WorkspaceSyncContext.Provider value={syncContext}><SpatialLinkContext.Provider value={linkContext}>
+  return <WorkspaceSyncProvider machine={machine}><SpatialLinkContext value={linkContext}>
+    {allowedResourceIds == null && <WorkspaceCoverSync key={doc.id} config={config} documents={documents} currentPageByDoc={currentPageByDoc} />}
     <div className={popout ? 'study-workspace ink-popout-workspace' : 'study-workspace'} data-linking={linkingDraft ? 'true' : undefined} data-following={following ? 'true' : undefined}
       data-time-machine-open={timeMachineOpen ? 'true' : undefined}
       onDragOver={(event) => {
@@ -1334,10 +1362,7 @@ export const StudyWorkspaceView = memo(function StudyWorkspaceView({ doc: rootDo
           <button type="button" className="tm-preview-btn" onClick={restoreOwnerLayout}>恢复房主排版</button>
         </LiquidSurface>}
         {!browseOnly && !timeMachinePreview && !restoring && <AiBatchUndoBanner workspaceDocIds={workspaceDocIds} />}
-        {catchingUp && <LiquidSurface tier="control" bucket="lg-refract-pill-sm"
-          className="study-stage-pill study-sync-pill" role="status" data-phase={syncState.phase}>
-          <span className="study-sync-spinner" aria-hidden="true" />正在同步云端更新…
-        </LiquidSurface>}
+        <WorkspaceSyncStatus />
         {timeMachinePreview && <LiquidSurface tier="control" bucket="lg-refract-pill-sm" className="study-stage-pill tm-preview-banner" role="region" aria-label="时光机预览">
           <span className="tm-preview-badge" title={timeMachinePreview.snapshot.label}>时光机预览 · {timeMachinePreview.snapshot.label}</span>
           {timeMachinePreview.showDiff && <span className="tm-diff-legend">
@@ -1409,5 +1434,5 @@ export const StudyWorkspaceView = memo(function StudyWorkspaceView({ doc: rootDo
         <button type="button" className="study-handoff-dismiss" onClick={dismissHandoff}>忽略</button>
       </LiquidSurface>}
     </div>
-  </SpatialLinkContext.Provider></WorkspaceSyncContext.Provider>;
+  </SpatialLinkContext></WorkspaceSyncProvider>;
 }, sameWorkspaceViewProps);

@@ -86,6 +86,26 @@ describe('author filters', () => {
     expect(useInkStore.getState().strokesByTarget[targetId]).toBe(strokes);
   });
 
+  it('counts AI ink once across document targets without rescanning for filter or other-document edits', async () => {
+    const readAuthor = vi.fn(() => 'Bo');
+    const page = 'pdf-page:authors:2';
+    const extra: Stroke = { ...legacy, id: 'both', targetId: page, layerId: 'ai-notes', via: 'mcp',
+      get authorUserId() { return readAuthor(); } };
+    const byTarget = { [targetId]: strokes, [page]: [extra] };
+    useInkStore.setState({ strokesByTarget: byTarget });
+    await act(() => root.render(panel));
+    const counts = () => buttons().map((button) => button.lastElementChild?.textContent);
+    expect(counts()).toEqual(['1', '3', '3']);
+    readAuthor.mockClear();
+    toggleVisibility('AI');
+    await act(() => useInkStore.setState({ strokesByTarget: { ...byTarget,
+      'board:other': [{ ...strokes[3], id: 'other', targetId: 'board:other' }] } }));
+    expect(counts()).toEqual(['1', '3', '3']);
+    expect(readAuthor).not.toHaveBeenCalled();
+    await act(() => useInkStore.setState({ strokesByTarget: { [targetId]: strokes } }));
+    expect(counts()).toEqual(['1', '2', '2']);
+  });
+
   it('hides empty controls until the default AI layer contains ink', async () => {
     useInkStore.setState({ strokesByTarget: { [targetId]: [legacy] } });
     await act(() => root.render(panel));

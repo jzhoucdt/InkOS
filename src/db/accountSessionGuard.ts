@@ -1,7 +1,8 @@
 import { inkDb, personalInkDb, type AccountOwned, type CachedDocument, type InkOSDB } from './inkDb';
 import { workspaceContentScope, workspaceContainsTarget } from './workspaceContent';
 import { clearActiveSuiteProfile } from '../sync/ssoClient';
-import { abortAuthenticatedSyncRequests, isObservedSyncRequest, isSameTrustedOrigin } from '../sync/syncClient';
+import { abortAuthenticatedSyncRequests, isObservedSyncRequest, isSameTrustedOrigin, markTransientAuthResponse } from '../sync/syncClient';
+import { accountOwnerScope, authenticatedAccountId, isLegacyBareAccountId, matchesAccountOwner, syncOperationOwner } from '../sync/accountOwnerScope';
 import { cancelBlobUploadsForDocuments } from '../sync/smartBlobUpload';
 import { allDocumentBlobHashes } from '../sync/workspaceBlobReferences';
 import { useInkStore } from '../store/useInkStore';
@@ -9,7 +10,13 @@ import { useTransferStore } from '../store/transferStore';
 import type { WorkspaceSettings } from '../types/ink';
 
 export type CacheDisposition = 'wipe' | 'keep-locked' | 'keep-local' | 'wipe-device';
-type Session = { authToken?: string; accountId?: string; serverUrl?: string };
+type Session = {
+  authToken?: string;
+  accountId?: string;
+  serverUrl?: string;
+  refreshToken?: string;
+  syncMode?: WorkspaceSettings['syncMode'];
+};
 type SignOut = { id: string; accountId: string | null; disposition: CacheDisposition; revoked: boolean };
 type GuardState = 'ready' | 'signing-out' | 'revoked';
 
@@ -89,9 +96,7 @@ function personalSession(): Session {
   return explicitGuestAccount ?? {};
 }
 
-export function authenticatedAccountId(session: Session): string | undefined {
-  return session.authToken?.trim() ? session.accountId?.trim() || undefined : undefined;
-}
+export { authenticatedAccountId } from '../sync/accountOwnerScope';
 
 /** Only explicit guest-to-account actions should read personal session preferences. */
 export async function readPersonalAccountSettings(): Promise<Partial<WorkspaceSettings> | undefined> {
@@ -106,7 +111,7 @@ export async function readPersonalAccountSettings(): Promise<Partial<WorkspaceSe
 }
 
 export function isAccountRecordVisible(record: AccountOwned, session: Session): boolean {
-  return !record.ownerAccountId || record.ownerAccountId === authenticatedAccountId(session);
+  return !record.ownerAccountId || matchesAccountOwner(record.ownerAccountId, authenticatedAccountId(session));
 }
 
 export function filterAccountDocuments(rows: CachedDocument[], session: Session): CachedDocument[] {
@@ -221,6 +226,30 @@ function lockMap(value: unknown): Record<string, true> {
   return value && typeof value === 'object' ? value as Record<string, true> : {};
 }
 
+function isLocked(locked: Record<string, true>, owner: string): boolean {
+  return Object.keys(locked).some((key) => matchesAccountOwner(key, owner) || matchesAccountOwner(owner, key));
+}
+
+async function pinLegacyAccountRecords(db: InkOSDB, activeOwner?: string) {
+  if (!activeOwner || isLegacyBareAccountId(activeOwner)) return;
+  const isMatchingLegacy = (owner?: string | null) =>
+    Boolean(owner && isLegacyBareAccountId(owner) && matchesAccountOwner(owner, activeOwner));
+  const ownedDocuments = await db.documents.filter((row) => matchesAccountOwner(row.ownerAccountId, activeOwner)).toArray();
+  const ownedFolders = await db.folders.filter((row) => matchesAccountOwner(row.ownerAccountId, activeOwner)).toArray();
+  const documentIds = new Set(ownedDocuments.map(({ id }) => id));
+  const folderIds = new Set(ownedFolders.map(({ id }) => id));
+  await Promise.all([
+    db.documents.bulkPut(ownedDocuments.filter((row) => isMatchingLegacy(row.ownerAccountId))
+      .map((row) => ({ ...row, ownerAccountId: activeOwner }))),
+    db.folders.bulkPut(ownedFolders.filter((row) => isMatchingLegacy(row.ownerAccountId))
+      .map((row) => ({ ...row, ownerAccountId: activeOwner }))),
+    db.syncOps.filter((op) => {
+      const owner = syncOperationOwner(op);
+      return owner ? isMatchingLegacy(owner) : (op.collection === 'folders' ? folderIds : documentIds).has(op.documentId);
+    }).modify({ ownerAccountId: activeOwner }),
+  ]);
+}
+
 function localWorkspaceIds() {
   return new Set(useInkStore.getState().documents.filter((document: CachedDocument) =>
     document.syncState === 'local-only' && !document.ownerAccountId).map(({ id }) => id));
@@ -229,7 +258,7 @@ function localWorkspaceIds() {
 export async function prepareAccountCache(session: Session, db = personalInkDb): Promise<void> {
   if (db !== personalInkDb) return;
   const accountId = authenticatedAccountId(session);
-  const { stale, hasForeign } = await db.transaction('rw', [db.documents, db.folders, db.kv, db.syncVersions], async () => {
+  const { stale, hasForeign } = await db.transaction('rw', [db.documents, db.folders, db.kv, db.syncVersions, db.syncOps], async () => {
     const { documents, folders, ownersByScope, cursors } = await tagLegacyRecords(db, accountId || session.accountId);
     const locked = lockMap((await db.kv.get(lockedKey))?.value);
     if (accountId) await db.kv.put({ key: lastAccountKey, value: accountId });
@@ -238,9 +267,14 @@ export async function prepareAccountCache(session: Session, db = personalInkDb):
     for (const { key } of cursors) {
       owners.add(ownersByScope.get(key.slice(cursorPrefix.length)) ?? (typeof last === 'string' ? last : unknownOwner));
     }
+    await db.syncOps.each((op) => {
+      const owner = syncOperationOwner(op);
+      if (owner) owners.add(owner);
+    });
+    await pinLegacyAccountRecords(db, accountId);
     return {
-      stale: session.authToken?.trim() ? [] : [...owners].filter((owner) => !Object.hasOwn(locked, owner)),
-      hasForeign: [...owners].some((owner) => owner !== accountId),
+      stale: session.authToken?.trim() ? [] : [...owners].filter((owner) => !isLocked(locked, owner)),
+      hasForeign: [...owners].some((owner) => !matchesAccountOwner(owner, accountId)),
     };
   });
   foreignCache = hasForeign;
@@ -288,13 +322,15 @@ export async function purgeAccountLocalCache(accountId?: string | null, db = per
   }
   const { ids, hashes, all } = await db.transaction('rw', db.tables, async () => {
     const { documents, folders, ownersByScope, cursors } = await tagLegacyRecords(db, accountId || undefined);
-    const included = ({ ownerAccountId }: AccountOwned) => !!ownerAccountId &&
-      (!accountId || ownerAccountId === accountId || ownerAccountId === unknownOwner && accountId !== unknownOwner);
+    const owns = (owner?: string | null) => Boolean(owner && (!accountId || matchesAccountOwner(owner, accountId) || owner === unknownOwner));
+    const included = ({ ownerAccountId }: AccountOwned) => owns(ownerAccountId);
     const removed = documents.filter(included);
     const ids = new Set(removed.map(({ id }) => id));
     const remaining = documents.filter(({ id }) => !ids.has(id));
     const folderIds = new Set(folders.filter(included).map(({ id }) => id));
-    const all = !remaining.some(({ ownerAccountId }) => ownerAccountId) && !folders.some((f) => f.ownerAccountId && !folderIds.has(f.id));
+    const foreignOps = await db.syncOps.filter((op) => Boolean(syncOperationOwner(op) && !owns(syncOperationOwner(op)))).limit(1).count();
+    const all = !remaining.some(({ ownerAccountId }) => ownerAccountId) && !folders.some((f) => f.ownerAccountId && !folderIds.has(f.id)) &&
+      ![...ownersByScope.values()].some((owner) => !owns(owner)) && !foreignOps;
     const roots = removed.filter(({ parentWorkspaceId }) => !parentWorkspaceId || !ids.has(parentWorkspaceId));
     const scopes = roots.map(({ id }) => workspaceContentScope(id, removed));
     const privateTarget = (target: Parameters<typeof workspaceContainsTarget>[1]) => scopes.some((scope) => workspaceContainsTarget(scope, target));
@@ -307,9 +343,9 @@ export async function purgeAccountLocalCache(accountId?: string | null, db = per
     const scopesToDelete = new Set<string>();
     for (const { key } of cursors) {
       const scope = key.slice(cursorPrefix.length);
-      if (all || !ownersByScope.has(scope) || ownersByScope.get(scope) === accountId) scopesToDelete.add(scope);
+      if (all || !ownersByScope.has(scope) || owns(ownersByScope.get(scope))) scopesToDelete.add(scope);
     }
-    for (const [scope, owner] of ownersByScope) if (all || owner === accountId) scopesToDelete.add(scope);
+    for (const [scope, owner] of ownersByScope) if (all || owns(owner)) scopesToDelete.add(scope);
     for (const table of [db.images, db.clips]) {
       await table.each(({ targetId, imageSha256, imageBlobHash }) => {
         for (const hash of [imageSha256, imageBlobHash]) {
@@ -334,17 +370,23 @@ export async function purgeAccountLocalCache(accountId?: string | null, db = per
       const hashes = removeId(workspaceId) ? snapshotMediaToDelete : snapshotMediaToKeep;
       for (const hash of mediaHashes) hashes.add(hash);
     }
-    const removeOp = (op: AccountOwned & { documentId: string; collection: string }) =>
-      included(op) || (op.collection === 'folders'
-        ? folderIds.has(op.documentId) || all && !keptFolders.has(op.documentId) : removeId(op.documentId));
+    const removeOp = (op: AccountOwned & { documentId: string; collection: string; value?: unknown }) => {
+      const owner = syncOperationOwner(op);
+      if (owner) return owns(owner);
+      return op.collection === 'folders'
+        ? folderIds.has(op.documentId) || all && !keptFolders.has(op.documentId) : removeId(op.documentId);
+    };
     await Promise.all([
       db.documents.bulkDelete([...ids]), db.folders.bulkDelete([...folderIds]),
       db.blobs.filter(({ sha256 }) => removeHash(sha256)).delete(),
       db.blob_chunks.filter(({ sha256 }) => removeHash(sha256)).delete(),
       db.thumbnails.filter(({ sha256 }) => removeHash(sha256)).delete(),
       db.syncOps.filter(removeOp).delete(),
-      db.syncVersions.filter(({ key, documentId }) => scopesToDelete.has(key.split(':', 1)[0]) ||
-        (documentId ? ids.has(documentId) || folderIds.has(documentId) : all)).delete(),
+      db.syncVersions.filter(({ key, documentId }) => {
+        const scope = key.split(':', 1)[0];
+        return scopesToDelete.has(scope) || !ownersByScope.has(scope) &&
+          (documentId ? ids.has(documentId) || folderIds.has(documentId) : all);
+      }).delete(),
       db.ftsEntries.filter(({ docId }) => removeId(docId)).delete(),
       db.spatialLinks.filter(({ workspaceId, from, to }) => removeId(workspaceId) || privateTarget(from.targetId) || privateTarget(to.targetId)).delete(),
       db.workspaceSnapshots.filter(({ workspaceId }) => removeId(workspaceId)).delete(),
@@ -370,7 +412,7 @@ export async function purgeAccountLocalCache(accountId?: string | null, db = per
         (all || snapshotMediaToDelete.has(key.slice(snapshotMediaPrefix.length)))) ||
       [...scopesToDelete].some((scope) => key === cursorPrefix + scope || key === scopePrefix + scope)).delete();
     const locked = lockMap((await db.kv.get(lockedKey))?.value);
-    if (accountId) delete locked[accountId];
+    if (accountId) for (const owner of Object.keys(locked)) if (matchesAccountOwner(owner, accountId)) delete locked[owner];
     await db.kv.put({ key: lockedKey, value: all ? {} : locked });
     return { ids, hashes, all };
   });
@@ -390,16 +432,17 @@ function storedEvent(value: string | null) {
 
 async function updateStoredSession(event: SignOut) {
   const db = personalInkDb;
-  await db.transaction('rw', [db.kv, db.documents, db.folders, db.syncVersions], async () => {
+  await db.transaction('rw', [db.kv, db.documents, db.folders, db.syncVersions, db.syncOps], async () => {
     await tagLegacyRecords(db, event.accountId || undefined);
     if (event.disposition === 'keep-local') {
-      const owns = (row: AccountOwned) => !row.ownerAccountId || row.ownerAccountId === event.accountId || row.ownerAccountId === unknownOwner;
+      const owns = (row: AccountOwned) => !row.ownerAccountId || matchesAccountOwner(row.ownerAccountId, event.accountId) || row.ownerAccountId === unknownOwner;
       const localDocuments = await db.documents.filter(owns).toArray();
       const localFolders = await db.folders.filter(owns).toArray();
       const localIds = new Set([...localDocuments, ...localFolders].map(({ id }) => id));
       const scopeOwners = await db.kv.where('key').startsWith(scopePrefix).toArray();
       const knownScopes = new Set(scopeOwners.map(({ key }) => key.slice(scopePrefix.length)));
-      const detachedScopes = new Set(scopeOwners.filter(({ value }) => !event.accountId || value === event.accountId || value === unknownOwner)
+      const detachedScopes = new Set(scopeOwners.filter(({ value }) => !event.accountId ||
+        typeof value === 'string' && (matchesAccountOwner(value, event.accountId) || value === unknownOwner))
         .map(({ key }) => key.slice(scopePrefix.length)));
       for (const { key } of await db.kv.where('key').startsWith(cursorPrefix).toArray()) {
         const scope = key.slice(cursorPrefix.length);
@@ -419,26 +462,33 @@ async function updateStoredSession(event: SignOut) {
       await db.kv.filter(({ key }) => detachedScopes.has(key.slice(cursorPrefix.length)) && key.startsWith(cursorPrefix) ||
         detachedScopes.has(key.slice(scopePrefix.length)) && key.startsWith(scopePrefix) ||
         key === legacyBindingKey || key === lastAccountKey).delete();
-      await db.syncVersions.filter(({ key, documentId }) => detachedScopes.has(key.split(':', 1)[0]) ||
-        !!documentId && localIds.has(documentId)).delete();
+      await db.syncVersions.filter(({ key, documentId }) => {
+        const scope = key.split(':', 1)[0];
+        return detachedScopes.has(scope) || !knownScopes.has(scope) && !!documentId && localIds.has(documentId);
+      }).delete();
       const locked = lockMap((await db.kv.get(lockedKey))?.value);
       delete locked[event.accountId || unknownOwner];
       await db.kv.put({ key: lockedKey, value: locked });
     }
     const stored = (await db.kv.get(settingsKey))?.value as { workspaceSettings?: Session & Record<string, unknown> } | undefined;
     if (stored?.workspaceSettings && (!event.accountId || !stored.workspaceSettings.accountId ||
-        stored.workspaceSettings.accountId === event.accountId)) {
+        matchesAccountOwner(event.accountId, sessionOwner(stored.workspaceSettings)))) {
       const { accountProfile: _profile, ...settings } = stored.workspaceSettings;
       await db.kv.put({ key: settingsKey, value: { ...stored,
-        workspaceSettings: { ...settings, authToken: '', accountId: undefined, syncEnabled: false,
+        workspaceSettings: { ...settings, authToken: '', refreshToken: undefined, accountId: undefined, syncEnabled: false,
           ...(['keep-local', 'wipe-device'].includes(event.disposition) && { syncMode: 'local', defaultSyncMode: 'local' }) } } });
     }
     if (event.accountId && event.disposition !== 'keep-local') await db.kv.put({ key: lastAccountKey, value: event.accountId });
     if (event.disposition === 'keep-locked') {
+      await pinLegacyAccountRecords(db, event.accountId || undefined);
       const locked = lockMap((await db.kv.get(lockedKey))?.value);
       await db.kv.put({ key: lockedKey, value: { ...locked, [event.accountId || unknownOwner]: true } });
     }
   });
+}
+
+function sessionOwner(session: Session): string | undefined {
+  try { return accountOwnerScope(session.serverUrl, session.accountId); } catch { return undefined; }
 }
 
 function receive(event: SignOut): Promise<void> {
@@ -446,7 +496,7 @@ function receive(event: SignOut): Promise<void> {
   seen.add(event.id);
   const current = personalSession();
   explicitGuestAccount = undefined;
-  const affectsCurrent = !current.accountId || !event.accountId || current.accountId === event.accountId;
+  const affectsCurrent = !current.accountId || !event.accountId || matchesAccountOwner(event.accountId, sessionOwner(current));
   const localIds = affectsCurrent && inkDb === personalInkDb
     ? event.disposition === 'wipe-device' ? new Set<string>() : event.disposition === 'wipe' ? localWorkspaceIds() : undefined
     : undefined;
@@ -458,7 +508,7 @@ function receive(event: SignOut): Promise<void> {
     if (inkDb === personalInkDb) {
       const store = useInkStore.getState();
       if (localIds) store.discardPrivatePendingEdits(localIds);
-      store.setWorkspaceSettings({ authToken: '', accountId: undefined, syncEnabled: false,
+      store.setWorkspaceSettings({ authToken: '', refreshToken: undefined, accountId: undefined, accountProfile: undefined, syncEnabled: false,
         ...(['keep-local', 'wipe-device'].includes(event.disposition) && { syncMode: 'local', defaultSyncMode: 'local' }) });
       store.clearAccountWorkspaceMemory();
       useTransferStore.getState().resetTransferStore();
@@ -507,6 +557,62 @@ function receive(event: SignOut): Promise<void> {
 
 let channel: BroadcastChannel | undefined;
 
+let activeRefresh: Promise<string | null> | undefined;
+
+function toRefreshOutcome(outcome: string | null): 'failed' | 'transient' | string {
+  return outcome === '' ? 'transient' : outcome ?? 'failed';
+}
+
+async function tryRefreshAccessToken(
+  rawFetch: typeof fetch,
+  session: Session,
+): Promise<'failed' | 'transient' | string> {
+  const base = session.serverUrl?.trim().replace(/\/+$/, '');
+  const refreshToken = session.refreshToken?.trim();
+  const isNative = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+  if (!base || (!refreshToken && isNative)) return 'failed';
+  if (activeRefresh) {
+    return toRefreshOutcome(await activeRefresh);
+  }
+  const expectedToken = session.authToken?.trim();
+  const expectedAccount = session.accountId;
+  const expectedServerUrl = useInkStore.getState().workspaceSettings.serverUrl;
+  const run = (async (): Promise<string | null> => {
+    try {
+      const response = await rawFetch(`${base}/api/id/refresh`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(refreshToken ? { refresh_token: refreshToken } : {}),
+        credentials: isNative ? 'omit' : 'include',
+        cache: 'no-store',
+        redirect: 'error',
+      });
+      if (!response.ok) return response.status >= 500 ? '' : null;
+      const body = await response.json().catch(() => undefined) as Record<string, unknown> | undefined;
+      const nextAccess = typeof body?.access_token === 'string' ? body.access_token.trim() : '';
+      const nextRefresh = typeof body?.refresh_token === 'string' ? body.refresh_token.trim() : refreshToken;
+      if (!nextAccess) return null;
+      const current = useInkStore.getState().workspaceSettings;
+      if (current.authToken?.trim() !== expectedToken || current.accountId !== expectedAccount || current.serverUrl !== expectedServerUrl) return null;
+      const applied = useInkStore.getState().replaceRefreshedTokens({
+        authToken: nextAccess,
+        refreshToken: nextRefresh,
+        expectedAuthToken: expectedToken,
+        expectedAccountId: expectedAccount,
+        expectedServerUrl,
+      });
+      if (!applied) return null;
+      return nextAccess;
+    } catch {
+      return '';
+    }
+  })().finally(() => {
+    if (activeRefresh === run) activeRefresh = undefined;
+  });
+  activeRefresh = run;
+  return toRefreshOutcome(await run);
+}
+
 export function installAccountSessionGuard(): () => void {
   const onStorage = ({ key, newValue }: StorageEvent) => {
     const event = key === eventKey ? storedEvent(newValue) : undefined;
@@ -523,7 +629,7 @@ export function installAccountSessionGuard(): () => void {
   // Bearer failures without consuming response bodies or changing anonymous requests.
   const fetchRequest = globalThis.fetch;
   const observeResponse: typeof fetch = async (input, init) => {
-    if (isObservedSyncRequest(init?.headers)) return fetchRequest.call(globalThis, input, init);
+    const observedSync = isObservedSyncRequest(init?.headers);
     const request = typeof Request !== 'undefined' && input instanceof Request ? input : undefined;
     const headers = init?.headers ?? request?.headers;
     const authorization = headers ? new Headers(headers).get('Authorization') : null;
@@ -534,6 +640,44 @@ export function installAccountSessionGuard(): () => void {
     if (![401, 403].includes(response.status) || response.redirected || !session?.authToken ||
         authorization !== `Bearer ${session.authToken.trim()}` || !isSameTrustedOrigin(requestUrl, trusted) ||
         !isSameTrustedOrigin(response.url || requestUrl, trusted)) return response;
+    const isRefreshCall = /\/api\/id\/refresh(?:\?|$)/i.test(requestUrl);
+    if (response.status === 401 && !isRefreshCall) {
+      const storeSession = useInkStore.getState().workspaceSettings;
+      const sameAccount = storeSession.accountId === session.accountId &&
+        isSameTrustedOrigin(storeSession.serverUrl, trusted);
+      const currentAccessToken = storeSession.authToken?.trim();
+      const supportsRefresh = Boolean(storeSession.refreshToken?.trim() || session.accountId?.startsWith('dailyos:'));
+      let refreshed: 'failed' | 'transient' | string | undefined;
+      if (sameAccount && supportsRefresh && currentAccessToken && currentAccessToken !== session.authToken.trim()) {
+        // Another concurrent request already rotated the access token while this request was in flight.
+        refreshed = currentAccessToken;
+      } else {
+        const refreshToken = currentAccessToken === session.authToken.trim() &&
+          storeSession.accountId === session.accountId
+          ? storeSession.refreshToken?.trim()
+          : undefined;
+        const canRefresh = Boolean(refreshToken || session.accountId?.startsWith('dailyos:'));
+        if (canRefresh) {
+          refreshed = await tryRefreshAccessToken(fetchRequest, {
+            ...session,
+            refreshToken,
+          });
+        }
+      }
+      if (refreshed === 'transient') {
+        markTransientAuthResponse(response);
+        return response;
+      }
+      if (refreshed && refreshed !== 'failed') {
+        if (init?.signal?.aborted || request?.signal?.aborted) {
+          throw new DOMException('Aborted', 'AbortError');
+        }
+        const retryHeaders = new Headers(headers);
+        retryHeaders.set('Authorization', `Bearer ${refreshed}`);
+        return fetchRequest.call(globalThis, input, { ...init, headers: retryHeaders });
+      }
+    }
+    if (observedSync) return response;
     const body = response.status === 403 ? await response.clone().json().catch(() => undefined) : undefined;
     revokeAccountSession({ status: response.status, code: body?.code ?? response.headers.get('X-InkOS-Error-Code'),
       detail: body?.detail ?? body?.message }, session);
@@ -562,10 +706,96 @@ export function finishAccountLogin(): void {
   setGuard('ready');
 }
 
+export async function exitRevokedGateToLocal(): Promise<void> {
+  if (transition) await transition.catch(() => undefined);
+  blocked = false;
+  writeStorage(gateKey, null);
+  if (inkDb === personalInkDb) {
+    const store = useInkStore.getState();
+    store.setWorkspaceSettings({
+      authToken: '',
+      refreshToken: undefined,
+      accountId: undefined,
+      accountProfile: undefined,
+      syncEnabled: false,
+      syncMode: 'local',
+      defaultSyncMode: 'local',
+    });
+    store.clearAccountWorkspaceMemory();
+  }
+  clearActiveSuiteProfile();
+  try {
+    const stored = (await personalInkDb.kv.get(settingsKey))?.value as { workspaceSettings?: Record<string, unknown> } | undefined;
+    if (stored?.workspaceSettings) {
+      const { accountProfile: _profile, ...settings } = stored.workspaceSettings;
+      await personalInkDb.kv.put({
+        key: settingsKey,
+        value: {
+          ...stored,
+          workspaceSettings: {
+            ...settings,
+            authToken: '',
+            refreshToken: undefined,
+            accountId: undefined,
+            syncEnabled: false,
+            syncMode: 'local',
+            defaultSyncMode: 'local',
+          },
+        },
+      });
+    }
+  } catch {
+    // Keep going so the user can always return to the local bookshelf.
+  }
+  setGuard('ready');
+  if (inkDb === personalInkDb) {
+    const { refreshLibrary } = await import('../store/library');
+    await refreshLibrary().catch(() => undefined);
+    useInkStore.setState({ libraryReady: true });
+  }
+}
+
+function revokeServerSession(session: Session): void {
+  const token = session.authToken?.trim();
+  const base = session.serverUrl?.trim().replace(/\/+$/, '');
+  if (!base || typeof fetch !== 'function') return;
+  const isNative = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+  const headers = token ? { Authorization: `Bearer ${token}` } : undefined;
+  const credentials: RequestCredentials = isNative ? 'omit' : 'include';
+  if (token) {
+    void fetch(`${base}/api/auth/logout`, {
+      method: 'POST', headers, credentials, cache: 'no-store', redirect: 'error',
+    }).catch(() => undefined);
+  }
+  const isFolvenId = Boolean(session.accountId?.startsWith('dailyos:') || session.refreshToken?.trim() || session.syncMode === 'cloud');
+  if (!isNative || isFolvenId) {
+    void fetch(`${base}/api/id/logout`, {
+      method: 'POST', headers, credentials, cache: 'no-store', redirect: 'error',
+    }).catch(() => undefined);
+  }
+}
+
+function cleanupWebPanes(disposition: CacheDisposition, revoked: boolean, ownerScope?: string): void {
+  void import('../runtime/adapter').then(({ runtimeAdapter }) => {
+    const webPane = runtimeAdapter.webPane;
+    if (!webPane) return;
+    if (!revoked && disposition === 'wipe-device') {
+      void webPane.clearProfile(undefined).catch(() => undefined);
+    } else if (!revoked && disposition === 'wipe' && ownerScope) {
+      void webPane.clearProfile(ownerScope).catch(() => undefined);
+    } else {
+      void webPane.closeAll().catch(() => undefined);
+    }
+  }).catch(() => undefined);
+}
+
 export function signOutAccount(disposition: CacheDisposition, revoked = false): Promise<void> {
-  const { authToken, accountId } = personalSession();
-  if (!authToken?.trim() && !['keep-local', 'wipe-device'].includes(disposition)) return transition ?? Promise.resolve();
-  const event: SignOut = { id: crypto.randomUUID(), accountId: accountId?.trim() || null, disposition, revoked };
+  const session = personalSession();
+  if (!session.authToken?.trim() && !['keep-local', 'wipe-device'].includes(disposition)) return transition ?? Promise.resolve();
+  const owner = sessionOwner(session);
+  if (!revoked) revokeServerSession(session);
+  cleanupWebPanes(disposition, revoked, owner);
+  const event: SignOut = { id: crypto.randomUUID(), accountId: owner || null, disposition, revoked };
   // Publish before IndexedDB work so other windows immediately drop the live session.
   const work = receive(event);
   writeStorage(eventKey, JSON.stringify(event));
@@ -576,7 +806,9 @@ export function signOutAccount(disposition: CacheDisposition, revoked = false): 
 export function revokeAccountSession(error: unknown, sent: Session): boolean {
   const current = personalSession();
   if (!sent.authToken?.trim() || sent.authToken.trim() !== current.authToken?.trim() ||
-      (sent.accountId && current.accountId && sent.accountId !== current.accountId) || !classifyAuthRevocation(error)) return false;
+      (sent.serverUrl?.trim() && current.serverUrl?.trim() && !isSameTrustedOrigin(sent.serverUrl, current.serverUrl)) ||
+      (sent.accountId && current.accountId && !matchesAccountOwner(sessionOwner(sent), sessionOwner(current))) ||
+      !classifyAuthRevocation(error)) return false;
   void signOutAccount('wipe', true).catch(() => {
     if (inkDb === personalInkDb) {
       useInkStore.setState({ persistenceError: '无法清除本机账号缓存，请重新加载后重试' });

@@ -6,6 +6,7 @@ import type { RestoreProgress } from '../store/timeMachine';
 import type { InkDocument, WorkspaceSnapshotEntry } from '../types/ink';
 import { LiquidPillButton } from '../ui/glass/LiquidPillButton';
 import { useNativeDialogFocus } from '../ui/glass/useNativeDialogFocus';
+import { useNativeWebPaneOverlayFreeze } from '../web/nativePaneOverlayFreeze';
 import './timeMachine.css';
 
 interface TimeMachineDrawerProps {
@@ -59,6 +60,7 @@ function formatHHMM(ts: number): string {
 }
 
 export function TimeMachineDrawer({ doc, onClose, onRestore, restoring, restoreStatus, onCancelRestore }: TimeMachineDrawerProps) {
+  useNativeWebPaneOverlayFreeze(true);
   const allSnapshots = useInkStore((s) => s.workspaceSnapshots);
   const snapshots = useMemo(() => allSnapshots
     .filter((snap) => snap.workspaceId === doc.id)

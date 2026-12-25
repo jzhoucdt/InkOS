@@ -6,6 +6,7 @@ import { shapePaint, traceShapeStroke, type StrokePath } from './shapePaint';
 
 const paths = new WeakMap<Stroke | PreparedStrokeGeometry, Path2D>();
 const preparedByStroke = new WeakMap<Stroke, PreparedStrokeGeometry>();
+const darkSurfaceColors = new Map<string, string>();
 
 function arrow(path: StrokePath, start: Point, end: Point, size: number): void {
   const direction = Math.atan2(end.y - start.y, end.x - start.x);
@@ -142,7 +143,16 @@ function dimmedStrokeColor(color: string, darkPaper: boolean): string {
 /** Auto-adapts dark neutral ink (black/charcoal) to crisp chalk-white on dark paper, matching Apple Notes/Freeform. */
 export function adaptStrokeColorForSurface(color: string, isDarkSurface: boolean, brushKind: Stroke['brush']['kind']): string {
   if (!isDarkSurface || brushKind === 'highlighter' || brushKind === 'neon') return color;
+  const cached = darkSurfaceColors.get(color);
+  if (cached !== undefined) return cached;
   if (!/^#(?:[\da-f]{3,4}|[\da-f]{6}|[\da-f]{8})$/i.test(color)) return color;
+  const adapted = adaptDarkInk(color);
+  if (darkSurfaceColors.size >= 128) darkSurfaceColors.clear();
+  darkSurfaceColors.set(color, adapted);
+  return adapted;
+}
+
+function adaptDarkInk(color: string): string {
   const hex = color.length <= 5 ? Array.from(color.slice(1), (digit) => digit.repeat(2)).join('') : color.slice(1);
   const red = Number.parseInt(hex.slice(0, 2), 16);
   const green = Number.parseInt(hex.slice(2, 4), 16);
@@ -190,6 +200,7 @@ export function drawStroke(
   geometry?: PreparedStrokeGeometry,
   layerOpacity = 1,
   dimmed = false,
+  opaqueComposite = false,
 ): void {
   const { brush, snappedShape, shape } = stroke;
   if (!shape && !stroke.points.length) return;
@@ -197,11 +208,11 @@ export function drawStroke(
   const color = dimmed ? dimmedStrokeColor(brush.color, isDarkSurface) : adaptStrokeColorForSurface(brush.color, isDarkSurface, brush.kind);
   ctx.fillStyle = ctx.strokeStyle = color;
   const style = strokeStyle(stroke);
-  ctx.globalAlpha = style.opacity * layerOpacity * (dimmed ? .34 : 1);
-  if (brush.kind === 'highlighter' && !shape) ctx.globalCompositeOperation = isDarkSurface ? 'screen' : 'multiply';
+  ctx.globalAlpha = opaqueComposite ? 1 : style.opacity * layerOpacity * (dimmed ? .34 : 1);
+  if (!opaqueComposite && brush.kind === 'highlighter' && !shape) ctx.globalCompositeOperation = isDarkSurface ? 'screen' : 'multiply';
   const cacheKey = geometry ?? stroke;
   let path = cache ? paths.get(cacheKey) : undefined;
-  const pencilGrain = brush.kind === 'pencil' && !snappedShape && !shape;
+  const pencilGrain = !opaqueComposite && brush.kind === 'pencil' && !snappedShape && !shape;
   let prepared = geometry ?? (cache ? preparedByStroke.get(stroke) : undefined);
   if (!prepared && (!path || pencilGrain)) {
     prepared = prepareStrokeGeometry(stroke, 1);

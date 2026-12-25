@@ -8,6 +8,7 @@ import { runtimeAdapter, TauriRuntimeAdapter } from '../../runtime/adapter';
 import * as library from '../../store/library';
 import * as anchors from '../../store/resourceAnchors';
 import type { SpatialAnchor, WorkspaceResource } from '../../types/ink';
+import { Popover } from '../../components/Popover';
 import { WebPaneWorkspace } from '../WebPaneWorkspace';
 
 const invoke = vi.fn();
@@ -103,6 +104,21 @@ describe('web learning pane', () => {
     expect(invoke.mock.calls.filter(([name]) => name === 'web_pane_open')).toHaveLength(1);
     unmount();
     await waitFor(() => expect(invoke).toHaveBeenCalledWith('web_pane_close', { paneId }));
+  });
+
+  it('freezes a native child while a top-bar popover is open and restores it after close', async () => {
+    desktop();
+    render(<><WebPaneWorkspace {...props} /><Popover label="更多操作" trigger={<span>menu</span>}><button type="button">item</button></Popover></>);
+    const paneId = invoke.mock.calls.find(([name]) => name === 'web_pane_open')?.[1].paneId;
+    expect(paneId).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '更多操作' }));
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith('web_pane_set_bounds', {
+      paneId, bounds: { x: 0, y: 0, width: 0, height: 0 },
+    }));
+    fireEvent.click(screen.getByRole('button', { name: '更多操作' }));
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith('web_pane_set_bounds', {
+      paneId, bounds: { x: 20, y: 30, width: 640, height: 420 },
+    }));
   });
 
   it('tracks the child URL and controls its history without writing read-only resources', async () => {

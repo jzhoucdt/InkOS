@@ -12,8 +12,9 @@ import { useInkStore } from './useInkStore';
 import { resolveCanvasTargetId, targetBelongsToWorkspace } from './workspaceModel';
 import {
   cacheSnapshotMetadata, collectSnapshotMediaGarbage, decodeStoredWorkspaceSnapshot, dehydrateSnapshotPayload,
-  encodeStoredWorkspaceSnapshot, extractSnapshotMediaHashes, readSnapshotMetadata, rehydrateSnapshotPayload,
-  rehydrateWorkspaceSnapshot, scheduleSnapshotMediaGarbageCollection, snapshotContentHash, snapshotMetadata, snapshotMetaKey,
+  encodeStoredWorkspaceSnapshot, extractSnapshotMediaHashes, persistSnapshotMediaBlobs, prepareDehydratedSnapshotPayload,
+  readSnapshotMetadata, rehydrateSnapshotPayload, rehydrateWorkspaceSnapshot, scheduleSnapshotMediaGarbageCollection,
+  snapshotContentHash, snapshotMetadata, snapshotMetaKey,
   type SnapshotMetadataRow,
 } from './snapshotMedia';
 import { putCoalescedSyncOps } from '../sync/pendingSyncOps';
@@ -27,9 +28,9 @@ export const AUTO_SNAPSHOT_MIN_EDITS = 12;
 export const AUTO_SNAPSHOT_MIN_INTERVAL_MS = 180_000;
 
 type TargetEntity = { id: string; targetId: CanvasTargetId };
-const historyTables = () => [inkDb.workspaceSnapshots, inkDb.kv];
-const snapshotTables = () => [inkDb.documents, inkDb.strokes, inkDb.notes, inkDb.clips, inkDb.images, inkDb.docRefs, inkDb.pageFrames,
-  inkDb.spatialLinks, ...historyTables()];
+const historyTables = (db: InkOSDB = inkDb) => [db.workspaceSnapshots, db.kv];
+const snapshotTables = (db: InkOSDB = inkDb) => [db.documents, db.strokes, db.notes, db.clips, db.images, db.docRefs, db.pageFrames,
+  db.spatialLinks, ...historyTables(db)];
 const deletionPrefix = 'snapshot-delete:';
 const labels: Record<SnapshotKind, string> = { auto: '自动快照', manual: '手动快照', safety: '恢复前自动备份' };
 
@@ -65,19 +66,19 @@ function groupByTarget<T extends TargetEntity>(rows: readonly T[]): Record<strin
   return groups;
 }
 
-async function workspacePayload(root: InkDocument, exactLiveRows = false): Promise<WorkspaceSnapshotPayload> {
-  // parentWorkspaceId is intentionally unindexed in v5. Only read full records for matching children.
-  const childDocs = await inkDb.documents.filter(({ parentWorkspaceId, id }) => parentWorkspaceId === root.id && id !== root.id).toArray();
+async function workspacePayload(root: InkDocument, exactLiveRows = false, db: InkOSDB = inkDb): Promise<WorkspaceSnapshotPayload> {
+  const childDocs = (await db.documents.where('parentWorkspaceId').equals(root.id).toArray())
+    .filter(({ id }) => id !== root.id);
   const docIds = new Set([root.id, ...childDocs.map(({ id }) => id)]);
   const canvasTargets = snapshotCanvasTargets(root);
   const contentScope = workspaceContentScope(root.id, [root, ...childDocs], root);
   const [strokes, notes, clips, images, docRefs, pageFrames, spatialLinks] = await Promise.all([
-    exactLiveRows ? readTargetRows(inkDb.strokes, contentScope) : readTargetStrokes(inkDb, contentScope),
-    rowsForWorkspace(inkDb.notes, root.id, docIds, canvasTargets),
-    rowsForWorkspace(inkDb.clips, root.id, docIds, canvasTargets), rowsForWorkspace(inkDb.images, root.id, docIds, canvasTargets),
-    rowsForWorkspace(inkDb.docRefs, root.id, docIds, canvasTargets),
-    rowsForWorkspace(inkDb.pageFrames, root.id, docIds, canvasTargets),
-    inkDb.spatialLinks.where('workspaceId').equals(root.id).toArray(),
+    exactLiveRows ? readTargetRows(db.strokes, contentScope) : readTargetStrokes(db, contentScope),
+    rowsForWorkspace(db.notes, root.id, docIds, canvasTargets),
+    rowsForWorkspace(db.clips, root.id, docIds, canvasTargets), rowsForWorkspace(db.images, root.id, docIds, canvasTargets),
+    rowsForWorkspace(db.docRefs, root.id, docIds, canvasTargets),
+    rowsForWorkspace(db.pageFrames, root.id, docIds, canvasTargets),
+    db.spatialLinks.where('workspaceId').equals(root.id).toArray(),
   ]);
   return {
     rootDoc: { id: root.id, ...rootSnapshotFields(root) }, childDocs,
@@ -124,11 +125,15 @@ function stripSnapshotPayload(payload: WorkspaceSnapshotPayload): WorkspaceSnaps
   return changed ? { ...payload, strokesByTarget } : payload;
 }
 
-async function readWorkspaceSnapshots(workspaceId: string): Promise<WorkspaceSnapshotEntry[]> {
-  const ids = await inkDb.workspaceSnapshots.where('workspaceId').equals(workspaceId).primaryKeys();
-  const snapshots = await readSnapshotMetadata(ids as string[]);
+async function readWorkspaceSnapshotMetadata(workspaceId: string, db: InkOSDB = inkDb): Promise<SnapshotMetadataRow[]> {
+  const ids = await db.workspaceSnapshots.where('workspaceId').equals(workspaceId).primaryKeys();
+  const snapshots = await readSnapshotMetadata(ids as string[], db);
   snapshots.sort(newestFirst);
-  return snapshots as WorkspaceSnapshotEntry[];
+  return snapshots;
+}
+
+async function readWorkspaceSnapshots(workspaceId: string, db: InkOSDB = inkDb): Promise<WorkspaceSnapshotEntry[]> {
+  return (await readWorkspaceSnapshotMetadata(workspaceId, db)) as WorkspaceSnapshotEntry[];
 }
 
 function excessSnapshotIds(snapshots: readonly { id: string; kind: SnapshotKind; createdAt: number }[]): string[] {
@@ -136,14 +141,14 @@ function excessSnapshotIds(snapshots: readonly { id: string; kind: SnapshotKind;
     .slice(AUTO_SNAPSHOT_MAX_COUNT).map(({ id }) => id);
 }
 
-async function pruneSnapshotIds(ids: string[]): Promise<void> {
+async function pruneSnapshotIds(ids: string[], db: InkOSDB = inkDb): Promise<void> {
   if (!ids.length) return;
-  const snapshots = await readSnapshotMetadata(ids);
-  await inkDb.workspaceSnapshots.bulkDelete(ids);
+  const snapshots = await readSnapshotMetadata(ids, db);
+  await db.workspaceSnapshots.bulkDelete(ids);
   const tombstones = snapshots.filter(({ kind }) => kind !== 'auto')
     .map(({ id, workspaceId }) => ({ key: deletionPrefix + id, value: workspaceId }));
-  if (tombstones.length) await inkDb.kv.bulkPut(tombstones);
-  await inkDb.kv.bulkDelete(ids.map(snapshotMetaKey));
+  if (tombstones.length) await db.kv.bulkPut(tombstones);
+  await db.kv.bulkDelete(ids.map(snapshotMetaKey));
 }
 
 export async function pruneWorkspaceSnapshots(workspaceId: string): Promise<void> {
@@ -223,18 +228,145 @@ async function saveSnapshot(workspaceId: string, kind: SnapshotKind, payload: Wo
   return snapshot;
 }
 
-async function getRoot(workspaceId: string): Promise<InkDocument> {
-  const root = await inkDb.documents.get(workspaceId);
+async function getRoot(workspaceId: string, db: InkOSDB = inkDb): Promise<InkDocument> {
+  const root = await db.documents.get(workspaceId);
   if (!root || root.parentWorkspaceId) throw new Error('工作区不存在');
   return root;
 }
 
+class SnapshotDatabaseSwitchedError extends Error {
+  constructor() {
+    super('快照保存期间工作区数据库已切换');
+    this.name = 'SnapshotDatabaseSwitchedError';
+  }
+}
+
+function assertActiveSnapshotDb(db: InkOSDB): void {
+  if (db !== inkDb) throw new SnapshotDatabaseSwitchedError();
+}
+
+async function resolveSnapshotContentHashOffLock(entry: SnapshotMetadataRow, db: InkOSDB): Promise<string | undefined> {
+  if (entry.contentHash) return entry.contentHash;
+  assertActiveSnapshotDb(db);
+  const stored = await db.workspaceSnapshots.get(entry.id);
+  if (!stored || stored.cloudOnly) return undefined;
+  const decoded = await decodeStoredWorkspaceSnapshot(stored);
+  const latestHash = await snapshotContentHash(JSON.stringify(decoded.payload));
+  assertActiveSnapshotDb(db);
+  await cacheSnapshotMetadata(
+    { ...snapshotMetadata(stored), mediaHashes: extractSnapshotMediaHashes(decoded.payload), contentHash: latestHash },
+    db,
+  );
+  return latestHash;
+}
+
+type PreparedCommitOutcome =
+  | { status: 'committed'; snapshot: WorkspaceSnapshot }
+  | { status: 'duplicate'; snapshot: SnapshotMetadataRow }
+  | { status: 'throttled'; nextCheckAt: number };
+
+async function encodeAndCommitSnapshot(
+  db: InkOSDB,
+  workspaceId: string,
+  kind: SnapshotKind,
+  payload: WorkspaceSnapshotPayload,
+  initialExisting: readonly SnapshotMetadataRow[],
+  label = labels[kind],
+  minIntervalMs?: number,
+): Promise<PreparedCommitOutcome> {
+  assertActiveSnapshotDb(db);
+  const stripped = stripSnapshotPayload(payload);
+  const { payload: dehydratedPayload, mediaBlobs } = await prepareDehydratedSnapshotPayload(stripped);
+  const serializedPayload = JSON.stringify(dehydratedPayload);
+  const mediaHashes = extractSnapshotMediaHashes(dehydratedPayload);
+  const contentHash = kind === 'auto' ? await snapshotContentHash(serializedPayload) : undefined;
+  const checkedLatestIds = new Set<string>();
+
+  if (kind === 'auto' && contentHash && initialExisting[0]) {
+    const latestHash = await resolveSnapshotContentHashOffLock(initialExisting[0], db);
+    checkedLatestIds.add(initialExisting[0].id);
+    if (latestHash === contentHash) {
+      assertActiveSnapshotDb(db);
+      return { status: 'duplicate', snapshot: initialExisting[0] };
+    }
+  }
+
+  assertActiveSnapshotDb(db);
+  const draftSnapshot: WorkspaceSnapshot = {
+    id: crypto.randomUUID(),
+    workspaceId,
+    kind,
+    label,
+    createdAt: Math.max(Date.now(), (initialExisting[0]?.createdAt ?? -1) + 1),
+    summary: summarize(payload, initialExisting[0]?.summary),
+    payload: dehydratedPayload,
+  };
+  const encodedDraft = await encodeStoredWorkspaceSnapshot(draftSnapshot, serializedPayload);
+
+  for (;;) {
+    assertActiveSnapshotDb(db);
+    const outcome = await db.transaction('rw', historyTables(db), async (): Promise<
+      PreparedCommitOutcome | { status: 'needs-latest-hash'; latest: SnapshotMetadataRow }
+    > => {
+      assertActiveSnapshotDb(db);
+      const currentExisting = await readWorkspaceSnapshotMetadata(workspaceId, db);
+      const latest = currentExisting[0];
+      if (minIntervalMs !== undefined && latest && Date.now() - latest.createdAt < minIntervalMs) {
+        return { status: 'throttled', nextCheckAt: latest.createdAt + minIntervalMs };
+      }
+      if (kind === 'auto' && contentHash && latest) {
+        if (latest.contentHash === contentHash) {
+          return { status: 'duplicate', snapshot: latest };
+        }
+        if (!latest.contentHash && !checkedLatestIds.has(latest.id)) {
+          return { status: 'needs-latest-hash', latest };
+        }
+      }
+      const createdAt = Math.max(Date.now(), (latest?.createdAt ?? -1) + 1);
+      const summary = summarize(payload, latest?.summary);
+      const finalSnapshot: WorkspaceSnapshot = { ...draftSnapshot, createdAt, summary };
+      const finalStored = 'payloadGzip' in encodedDraft
+        ? { ...encodedDraft, createdAt, summary }
+        : finalSnapshot;
+      await persistSnapshotMediaBlobs(mediaBlobs, db);
+      await db.workspaceSnapshots.add(finalStored);
+      await cacheSnapshotMetadata({ ...snapshotMetadata(finalStored), mediaHashes, contentHash }, db);
+      await pruneSnapshotIds(excessSnapshotIds([finalSnapshot, ...currentExisting]), db);
+      return { status: 'committed', snapshot: finalSnapshot };
+    });
+
+    if (outcome.status === 'needs-latest-hash') {
+      const latestHash = await resolveSnapshotContentHashOffLock(outcome.latest, db);
+      checkedLatestIds.add(outcome.latest.id);
+      if (latestHash === contentHash) {
+        assertActiveSnapshotDb(db);
+        return { status: 'duplicate', snapshot: outcome.latest };
+      }
+      continue;
+    }
+    return outcome;
+  }
+}
+
 export async function captureWorkspaceSnapshot(workspaceId: string, kind: SnapshotKind, label?: string): Promise<WorkspaceSnapshot> {
   await flushWorkspaceWrites();
-  const snapshot = await inkDb.transaction('rw', snapshotTables(), async () =>
-    saveSnapshot(workspaceId, kind, await workspacePayload(await getRoot(workspaceId)), label));
-  scheduleSnapshotMediaGarbageCollection();
-  if (kind !== 'auto') scheduleWorkspaceDiskSnapshotSync(workspaceId);
+  const db = inkDb;
+  const { payload, existing } = await db.transaction('r', snapshotTables(db), async () => {
+    const root = await getRoot(workspaceId, db);
+    const [workspaceData, snapshots] = await Promise.all([
+      workspacePayload(root, false, db),
+      readWorkspaceSnapshotMetadata(workspaceId, db),
+    ]);
+    return { payload: workspaceData, existing: snapshots };
+  });
+  const outcome = await encodeAndCommitSnapshot(db, workspaceId, kind, payload, existing, label);
+  const snapshot = outcome.status === 'committed'
+    ? outcome.snapshot
+    : await loadWorkspaceSnapshot((outcome as { status: 'duplicate'; snapshot: SnapshotMetadataRow }).snapshot as WorkspaceSnapshotEntry);
+  if (db === inkDb) {
+    scheduleSnapshotMediaGarbageCollection(db);
+    if (kind !== 'auto') scheduleWorkspaceDiskSnapshotSync(workspaceId);
+  }
   return snapshot;
 }
 
@@ -730,32 +862,47 @@ async function captureAutomatically(workspaceId: string, state: AutoSnapshotStat
   const edits = state.edits;
   try {
     await flushWorkspaceWrites();
-    const captured = await inkDb.transaction('rw', snapshotTables(), async () => {
-      const recentIds = new Set((await inkDb.workspaceSnapshots
-        .where('createdAt').above(Date.now() - AUTO_SNAPSHOT_MIN_INTERVAL_MS).primaryKeys()) as string[]);
+    const db = inkDb;
+    const readResult = await db.transaction('r', snapshotTables(db), async () => {
+      const now = Date.now();
+      const recentIds = new Set((await db.workspaceSnapshots
+        .where('createdAt').above(now - AUTO_SNAPSHOT_MIN_INTERVAL_MS).primaryKeys()) as string[]);
       if (recentIds.size) {
-        const wsIds = (await inkDb.workspaceSnapshots.where('workspaceId').equals(workspaceId).primaryKeys()) as string[];
+        const wsIds = (await db.workspaceSnapshots.where('workspaceId').equals(workspaceId).primaryKeys()) as string[];
         if (wsIds.some((id) => recentIds.has(id))) {
-          state.nextCheckAt = Date.now() + Math.min(30_000, AUTO_SNAPSHOT_MIN_INTERVAL_MS);
-          return false;
+          return { status: 'skip' as const, nextCheckAt: now + Math.min(30_000, AUTO_SNAPSHOT_MIN_INTERVAL_MS) };
         }
       }
-      const [latest] = await listWorkspaceSnapshots(workspaceId);
-      if (latest && Date.now() - latest.createdAt < AUTO_SNAPSHOT_MIN_INTERVAL_MS) {
-        state.nextCheckAt = latest.createdAt + AUTO_SNAPSHOT_MIN_INTERVAL_MS;
-        return false;
+      const existing = await readWorkspaceSnapshotMetadata(workspaceId, db);
+      const latest = existing[0];
+      if (latest && now - latest.createdAt < AUTO_SNAPSHOT_MIN_INTERVAL_MS) {
+        return { status: 'skip' as const, nextCheckAt: latest.createdAt + AUTO_SNAPSHOT_MIN_INTERVAL_MS };
       }
-      const root = await inkDb.documents.get(workspaceId);
+      const root = await db.documents.get(workspaceId);
       if (!root || root.parentWorkspaceId || root.trashedAt !== null) {
-        autoSnapshots.delete(workspaceId);
-        return false;
+        return { status: 'remove' as const };
       }
-      const snapshot = await saveSnapshot(workspaceId, 'auto', await workspacePayload(root));
-      state.edits -= edits;
-      state.nextCheckAt = snapshot.createdAt + AUTO_SNAPSHOT_MIN_INTERVAL_MS;
-      return true;
+      const payload = await workspacePayload(root, false, db);
+      return { status: 'ready' as const, payload, existing };
     });
-    if (captured) await useInkStore.getState().refreshWorkspaceSnapshots(workspaceId);
+    if (readResult.status === 'remove') {
+      autoSnapshots.delete(workspaceId);
+      return;
+    }
+    if (readResult.status === 'skip') {
+      state.nextCheckAt = readResult.nextCheckAt;
+      return;
+    }
+    const outcome = await encodeAndCommitSnapshot(
+      db, workspaceId, 'auto', readResult.payload, readResult.existing, labels.auto, AUTO_SNAPSHOT_MIN_INTERVAL_MS,
+    );
+    if (outcome.status === 'throttled') {
+      state.nextCheckAt = outcome.nextCheckAt;
+      return;
+    }
+    state.edits -= edits;
+    state.nextCheckAt = outcome.snapshot.createdAt + AUTO_SNAPSHOT_MIN_INTERVAL_MS;
+    if (db === inkDb) await useInkStore.getState().refreshWorkspaceSnapshots(workspaceId);
   } catch {
     // A later edit retries a background capture after a transient persistence failure.
   } finally {
