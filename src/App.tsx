@@ -22,6 +22,7 @@ import { StylusHud } from './components/StylusHud';
 import { TopBar } from './components/TopBar';
 import { VersionUpdateBanner } from './components/VersionUpdateBanner';
 import { WindowControls, WindowDragRegion } from './components/WindowControls';
+import { WorkspaceExpandOverlay } from './components/WorkspaceExpandOverlay';
 import { bindWorkspaceSidebarShortcut, hasWorkspaceFileDrag } from './components/WorkspaceExplorer';
 import { suiteConfig, useAppTheme } from './config/suiteConfig';
 import { t as translate, useI18n, useI18nStore } from './i18n';
@@ -967,6 +968,16 @@ function AppWorkspace({ onImport, prepareSource, pptxToast, onDismissPptxToast, 
     return file ? (await attachFiles(workspaceId, [file]))[0] : undefined;
   }, [attachFiles, notify]);
   const attachFromShelf = useCallback(async (workspaceId: string, files: File[]) => { await attachFiles(workspaceId, files); }, [attachFiles]);
+  const attachInitialFiles = useCallback(async (workspaceId: string, files: File[]) => {
+    const [first, ...rest] = await attachFiles(workspaceId, files);
+    if (!first) return;
+    try {
+      await openWorkspaceResourceInNextPane(workspaceId, first.id);
+      for (const resource of rest) await focusOrOpenDockResource(workspaceId, resource.id);
+    } catch {
+      notify('无法打开已添加的资料');
+    }
+  }, [attachFiles, notify]);
   const importWorkspaceResource = useCallback(() => docId ? attachToWorkspace(docId) : undefined, [attachToWorkspace, docId]);
   const attachToActiveWorkspace = useCallback((files: File[], groupId?: string | null, origins?: ExternalFileOrigin[]) =>
     docId ? attachFiles(docId, files, groupId, origins) : Promise.resolve([]), [attachFiles, docId]);
@@ -1341,7 +1352,7 @@ function AppWorkspace({ onImport, prepareSource, pptxToast, onDismissPptxToast, 
         onExportAll={openBackupExport}
         onSettings={() => setModal('settings')} onAbout={() => setModal('about')} onCommand={() => setModal('command')}
         onCloudAuth={showCloudAuth} onCancelSync={cancelSync}
-        onAttach={(id) => void attachToWorkspace(id)} onAttachFiles={attachFromShelf}
+        onAttach={(id) => void attachToWorkspace(id)} onAttachFiles={attachFromShelf} onAttachInitialFiles={attachInitialFiles}
         onAttachFolders={importFolders} onImportFolders={importFoldersOnShelf} />}
       {doc && <StudyWorkspaceView key={doc.id} doc={doc} documents={documents} onImport={importWorkspaceResource} onAttachFiles={attachToActiveWorkspace}
         onImportFolders={importFoldersInActiveWorkspace} enablePopout incomingNavigation={incomingNavigation}
@@ -1453,10 +1464,13 @@ export function App({ pathname = typeof window === 'undefined' ? '' : window.loc
   // Keep the destination across the account guard's sign-out screen.
   const [switchLoginServer, setSwitchLoginServer] = useState<string>();
   const route = parsePathname(pathname);
-  if (route.kind === 'share') return <PublicShare token={route.token} />;
+  if (route.kind === 'share') return <><PublicShare token={route.token} /><WorkspaceExpandOverlay /></>;
   const popout = typeof window !== 'undefined' ? parsePopoutParams(window.location.search) : null;
-  return <AccountSessionBoundary>{popout ? <PopoutWindowView params={popout} /> : <PersonalApp initialPathname={pathname}
-    switchLoginServer={switchLoginServer} setSwitchLoginServer={setSwitchLoginServer} />}</AccountSessionBoundary>;
+  return <>
+    <AccountSessionBoundary>{popout ? <PopoutWindowView params={popout} /> : <PersonalApp initialPathname={pathname}
+      switchLoginServer={switchLoginServer} setSwitchLoginServer={setSwitchLoginServer} />}</AccountSessionBoundary>
+    <WorkspaceExpandOverlay />
+  </>;
 }
 
 function PublicShare({ token }: { token: string }) {
