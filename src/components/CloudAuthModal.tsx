@@ -21,6 +21,7 @@ import { LiquidSegmented } from '../ui/glass/LiquidSegmented';
 import { BrandMark } from './BrandMark';
 import { Dialog } from './Dialog';
 import './cloudAuthModal.css';
+import '@folven/auth/aliyun-shield.css';
 
 const dialString = (value: string) => value.trim().replace(/[\s()-]/g, '');
 const mainlandPhone = /^1\d{10}$/;

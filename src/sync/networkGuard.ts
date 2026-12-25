@@ -1,3 +1,5 @@
+import { isCaptivePortalResponse } from '@folven/auth';
+
 export type NetworkErrorKind = 'captive_portal' | 'server_unavailable' | 'malformed_response' | 'offline' | 'timeout';
 
 const messages = {
@@ -87,6 +89,15 @@ export async function parseApiJsonResponse<T>(response: Response, requestUrl?: s
   let text: string;
   try { text = await response.text(); } catch (cause) { throw new NetworkResilienceError('malformed_response', { status: response.status, cause }); }
   const html = isHtmlPayload(text, response.headers.get('content-type'));
+  let expectedOrigin: string | undefined;
+  if (requestUrl) {
+    try {
+      expectedOrigin = new URL(requestUrl, globalThis.location?.href ?? 'http://localhost').origin;
+    } catch {
+      expectedOrigin = undefined;
+    }
+  }
+  if (isCaptivePortalResponse(response, text, { expectedOrigin })) fail('captive_portal', response);
   if (html && (response.ok || response.status < 400 || response.status === 407)) fail('captive_portal', response);
   if (!response.ok) {
     if (html) fail('server_unavailable', response);
