@@ -4,6 +4,7 @@ import { runtimeAdapter, type WebPaneAction, type WebPaneAnchor, type WebPaneNav
 import { updateWorkspaceConfig } from '../store/library';
 import { captureResourceAnchor, useResourceJump, type ResourcePaneProps } from '../store/resourceAnchors';
 import { mountNativePane } from './nativePane';
+import { useNativeWebPaneOverlayFrozen } from './nativePaneOverlayFreeze';
 import { RegionCapture } from './RegionCapture';
 import { parseWebPaneUrl, webPaneEmbedUrl } from './webPaneUrl';
 import './webPaneWorkspace.css';
@@ -46,6 +47,7 @@ function WebPane({ workspaceId, paneId, resource, readOnly, getCanvasCenter }: R
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
   const [capture, setCapture] = useState<{ anchor: WebPaneAnchor; screenshot: string }>();
+  const overlayFrozen = useNativeWebPaneOverlayFrozen();
   const previousUrl = useRef(savedUrl);
   const hasAddress = !!address.url;
   const currentUrl = navigation?.url ?? address.url;
@@ -60,14 +62,18 @@ function WebPane({ workspaceId, paneId, resource, readOnly, getCanvasCenter }: R
         if (url) setNavigation({ ...state, url: url.href });
       });
     native.current = child;
+    child.freeze(overlayFrozen || !!capture);
     return () => {
       native.current = null;
       child.dispose();
     };
   }, [bridge, resource.id, hasAddress]);
 
+  useEffect(() => {
+    native.current?.freeze(overlayFrozen || !!capture);
+  }, [overlayFrozen, capture]);
+
   function endCapture() {
-    native.current?.freeze(false);
     setCapture(undefined);
   }
 
