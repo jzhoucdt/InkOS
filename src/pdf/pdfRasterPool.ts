@@ -6,7 +6,8 @@ export const MAX_PDF_RASTER_IN_FLIGHT = 2;
 export const MAX_PDF_POOL_PIXELS = 48_000_000;
 
 export enum PdfRasterPriority {
-  Background,
+  CachedPreview = -1,
+  Background = 0,
   Thumbnail,
   Overscan,
   Visible,
@@ -72,6 +73,18 @@ export class PdfRasterPool {
     this.wake();
   }
 
+  transfer(from: PdfRasterSurface, to: PdfRasterSurface, dispose: DisposeRaster): boolean {
+    const raster = this.retained.get(from);
+    if (!raster) return false;
+    if (from !== to) {
+      this.drop(to, false);
+      this.retained.delete(from);
+    }
+    this.retained.set(to, { pixels: raster.pixels, dispose });
+    this.wake();
+    return true;
+  }
+
   schedule<T>({ pixels, priority, surface, signal, run }: RasterRequest<T>): { promise: Promise<T> } {
     const promise = new Promise<T>((resolve, reject) => {
       signal.throwIfAborted();
@@ -117,8 +130,8 @@ export class PdfRasterPool {
   private drop(surface: PdfRasterSurface, evicted: boolean) {
     const raster = this.retained.get(surface);
     if (!raster) return;
-    raster.dispose(evicted);
     this.retained.delete(surface);
+    raster.dispose(evicted);
   }
 
   private wake() {
@@ -175,12 +188,18 @@ export class PdfRasterPool {
     let needed = Math.max(totalPixels + job.pixels - this.maxPixels, displayOverflow);
     if (needed <= 0) return true;
 
-    const victims: PdfRasterSurface[] = [];
+    const candidates: Array<{ surface: PdfRasterSurface; pixels: number }> = [];
     for (const [surface, raster] of this.retained) {
       if (surface === job.surface || activeSurfaces.has(surface) ||
         surface.priority > PdfRasterPriority.Overscan || surface.priority >= priority) continue;
-      victims.push(surface);
-      needed -= raster.pixels;
+      candidates.push({ surface, pixels: raster.pixels });
+    }
+    candidates.sort((a, b) => a.surface.priority - b.surface.priority);
+
+    const victims: PdfRasterSurface[] = [];
+    for (const candidate of candidates) {
+      victims.push(candidate.surface);
+      needed -= candidate.pixels;
       if (needed <= 0) break;
     }
     if (needed > 0) return false;

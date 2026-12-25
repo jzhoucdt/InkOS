@@ -2,7 +2,10 @@
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { useCollabStore, type RemoteViewportEvent } from '../../store/collabStore';
-import { canvasViewport, fitCanvasViewport, followedScrollTop, pageOffsetRatio, useDocumentFollow, useFollowCamera } from '../collabViewport';
+import {
+  canvasViewport, documentViewport, fitCanvasViewport, fitDocumentViewport,
+  followedScrollTop, pageOffsetRatio, useDocumentFollow, useFollowCamera,
+} from '../collabViewport';
 
 afterEach(() => {
   cleanup();
@@ -42,6 +45,33 @@ describe('viewport adaptation', () => {
     expect(followedScrollTop(view, 600, local)).toBe(900);
     expect(followedScrollTop({ ...view, scrollY: 0 }, 600, local)).toBe(0);
   });
+  it('guards zero or invalid page frame heights without returning NaN', () => {
+    expect(pageOffsetRatio(100, 400, { top: 0, height: 0 })).toBe(0);
+    expect(pageOffsetRatio(100, 0, { top: 0, height: 1000 })).toBe(0);
+    const fallback = fitDocumentViewport({ x: 10, y: 20, zoom: 1.2 }, 0, 0, 1, { top: 0, height: 0 }, 0);
+    expect(Number.isFinite(fallback.x) && Number.isFinite(fallback.y) && Number.isFinite(fallback.zoom)).toBe(true);
+  });
+
+  it('contain-fits normalized PDF/DOCX document viewports across different pane sizes', () => {
+    // Leader: 1600x900 pane, zoomed 2x on 800x1000 base page (1600x2000 zoomed page)
+    const leaderView = documentViewport(400, 650, 1600, 900, 2, { top: 100, height: 2000, width: 1600 }, 1600);
+    expect(leaderView.visiblePageWidth).toBeCloseTo(1);
+    expect(leaderView.visiblePageHeight).toBeCloseTo(0.45);
+    expect(leaderView.pageCenterXRatio).toBeCloseTo(0.75);
+    expect(leaderView.pageOffsetRatio).toBeCloseTo(0.5);
+
+    // Follower: 800x600 pane at currentZoom=1 (800x1000 page) -> contain-fit zoom should be 1.0
+    const fitted = fitDocumentViewport(leaderView, 800, 600, 1, { top: 50, height: 1000, width: 800 }, 800);
+    expect(fitted.zoom).toBeCloseTo(1);
+    expect(fitted.x).toBeCloseTo(200);
+    expect(fitted.y).toBeCloseTo(250);
+
+    // Legacy v0.9.x payload without visiblePageWidth/visiblePageHeight falls back cleanly
+    const legacy = fitDocumentViewport({ x: 40, y: 100, zoom: 1.5, pageOffsetRatio: 0.5 }, 800, 600, 1.5, { top: 50, height: 1500, width: 1200 }, 1200);
+    expect(legacy.zoom).toBeCloseTo(1.5);
+    expect(legacy.x).toBe(40);
+    expect(legacy.y).toBe(500);
+  });
 });
 
 function followPeer() {
@@ -69,20 +99,46 @@ it('tracks a changed target on the already scheduled frame with time-based expon
   expect(vi.getTimerCount()).toBe(0);
 });
 
-it('defers reader motion under ink, ignores its own asynchronous scroll and pauses for a manual scroll', () => {
+it('snaps immediately on initial follow when snapOnStart is enabled, then damps subsequent moves', () => {
+  followPeer();
+  let camera = { x: 0, y: 0, zoom: 1 };
+  const { rerender } = renderHook((x: number) => useFollowCamera('peer', { x, y: 0, zoom: 1 },
+    () => camera, (next) => { camera = next; }, () => false, true, 'board:1'), { initialProps: 300 });
+  act(() => vi.advanceTimersByTime(24));
+  expect(camera.x).toBe(300);
+  rerender(400);
+  act(() => vi.advanceTimersByTime(24));
+  expect(camera.x).toBeGreaterThan(300);
+  expect(camera.x).toBeLessThan(400);
+});
+
+it('defers reader motion under ink, ignores subpixel drift, pauses on manual scroll, and locks during presentation mode', () => {
   followPeer();
   const pane = { current: document.createElement('div') };
   let writing = true;
   const event: RemoteViewportEvent = { type: 'viewport', clientId: 'peer', ts: 0, activeTargetId: 'pdf-page:doc:1',
     viewport: { x: 20, y: 10, zoom: 1, pageOffsetRatio: .5 } };
-  const { result } = renderHook(() => useDocumentFollow(event, pane, { top: 20, height: 1000 }, 400, 1, vi.fn(), () => writing));
+  const { result } = renderHook(() => useDocumentFollow(event, pane, { top: 20, height: 1000, width: 800 }, 400, 1, vi.fn(), () => writing, 800, 800));
   act(() => vi.advanceTimersByTime(100));
   expect(pane.current.scrollTop).toBe(0);
   writing = false;
   act(() => vi.advanceTimersByTime(500));
   expect(pane.current.scrollTop).toBe(320);
+
+  // Subpixel rounding drift (<= 1.5px) must NOT self-cancel follow
+  pane.current.scrollTop = 321;
   result.current();
   expect(useCollabStore.getState().followPaused).toBe(false);
+
+  // Locked presentation mode must NOT detach on manual wheel/scroll (and restores camera)
+  useCollabStore.setState({ presentationMode: true, presenterClientId: 'peer', presentationDetached: false });
+  pane.current.scrollTop = 500;
+  result.current();
+  expect(useCollabStore.getState().followPaused).toBe(false);
+  expect(pane.current.scrollTop).toBe(320);
+
+  // Normal follow (non-presentation) pauses on genuine manual scroll
+  useCollabStore.setState({ presentationMode: false, presenterClientId: null });
   pane.current.scrollTop = 400;
   result.current();
   expect(useCollabStore.getState()).toMatchObject({ followingClientId: 'peer', followPaused: true });

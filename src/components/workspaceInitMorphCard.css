@@ -1,0 +1,253 @@
+.ink-workspace-init-dialog {
+  --workspace-init-duration: 280ms;
+  --workspace-init-ease: cubic-bezier(0.20, 1.06, 0.32, 1);
+  --workspace-init-gutter: clamp(12px, 4vw, 24px);
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: var(--workspace-init-gutter);
+  border: 0;
+  overflow: hidden;
+  background: transparent;
+  color: var(--ink-text-primary);
+}
+
+.ink-workspace-init-dialog[open] {
+  display: grid;
+  place-items: center;
+}
+
+.ink-workspace-init-dialog::backdrop { background: transparent; }
+
+.ink-workspace-init-backdrop {
+  position: absolute;
+  inset: 0;
+  background: var(--lg-scrim);
+  transition: opacity var(--workspace-init-duration) var(--workspace-init-ease);
+}
+
+.ink-workspace-init-layout {
+  position: relative;
+  width: min(100%, 512px);
+}
+
+.ink-workspace-init-card {
+  display: grid;
+  gap: 18px;
+  max-height: calc(100dvh - 2 * var(--workspace-init-gutter));
+  padding: clamp(18px, 4vw, 26px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--lg-outer-border);
+  border-radius: 22px;
+  background: var(--lg-modal-bg, var(--fv-bg-canvas));
+  backdrop-filter: blur(var(--lg-modal-blur, 24px)) saturate(var(--lg-modal-sat, 135%));
+  -webkit-backdrop-filter: blur(var(--lg-modal-blur, 24px)) saturate(var(--lg-modal-sat, 135%));
+  box-shadow: inset 0 1px 0 var(--lg-rim-top), var(--lg-shadow-lg);
+  transform-origin: top left;
+  transition:
+    transform var(--workspace-init-duration) var(--workspace-init-ease),
+    border-radius var(--workspace-init-duration) var(--workspace-init-ease),
+    opacity var(--workspace-init-duration) var(--workspace-init-ease);
+}
+
+.ink-workspace-init-dialog:is([data-phase="opening"], [data-phase="closing"]) .ink-workspace-init-card {
+  transform: var(--workspace-init-flip, translate3d(0, 10px, 0) scale(0.98));
+  border-radius: var(--workspace-init-start-radius, 16px);
+  opacity: 0;
+  will-change: transform, opacity;
+}
+
+.ink-workspace-init-dialog:is([data-phase="opening"], [data-phase="closing"]) .ink-workspace-init-backdrop { opacity: 0; }
+.ink-workspace-init-dialog[data-phase="opening"] :is(.ink-workspace-init-card, .ink-workspace-init-backdrop) { transition: none; }
+
+.ink-workspace-init-card > h2 {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 650;
+  line-height: var(--fv-leading-tight);
+}
+
+.ink-workspace-init-fields,
+.ink-workspace-init-papers {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.ink-workspace-init-fields {
+  display: grid;
+  gap: 14px;
+}
+
+.ink-workspace-init-field {
+  display: grid;
+  gap: 6px;
+}
+
+.ink-workspace-init-field,
+.ink-workspace-init-papers legend {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-text-secondary);
+}
+
+.ink-workspace-init-field > input {
+  width: 100%;
+  height: 38px;
+  padding-inline: 11px;
+  border: 1px solid var(--lg-outer-border);
+  border-radius: var(--fv-r-sm);
+  background: var(--lg-control-bg);
+  color: var(--ink-text-primary);
+  font-size: 14px;
+  font-weight: 400;
+}
+
+.ink-workspace-init-field > input::placeholder { color: var(--ink-text-muted); }
+
+.ink-workspace-init-card :is(button, input):focus-visible {
+  outline: 2px solid var(--fv-focus-ring);
+  outline-offset: 2px;
+}
+
+.ink-workspace-init-papers {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ink-workspace-init-papers legend { margin-bottom: 6px; }
+
+.ink-workspace-init-papers button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 32px;
+  padding-inline: 8px;
+  border: 1px solid var(--lg-outer-border);
+  border-radius: var(--fv-r-pill);
+  background: var(--lg-control-bg);
+  color: var(--ink-text-secondary);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.ink-workspace-init-papers button[aria-pressed="true"] {
+  border-color: var(--fv-border-control);
+  background: var(--fv-accent-soft);
+  color: var(--ink-text-primary);
+}
+
+.ink-workspace-init-drop {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 44px;
+  padding: 6px;
+  border: 1px dashed var(--fv-border-control);
+  border-radius: var(--fv-r-sm);
+  background: var(--fv-bg-raised);
+  color: var(--ink-text-muted);
+  font-weight: 400;
+}
+
+.ink-workspace-init-drop[data-dragging="true"] { background: var(--fv-accent-soft); }
+
+.ink-workspace-init-drop button {
+  padding: 2px 4px;
+  border-radius: var(--fv-r-xs);
+  color: var(--ink-text-primary);
+  font-weight: 650;
+}
+
+.ink-workspace-init-files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  max-height: 88px;
+  margin: 0;
+  padding: 2px;
+  overflow: auto;
+  list-style: none;
+}
+
+.ink-workspace-init-files li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 2px 4px 2px 9px;
+  border: 1px solid var(--lg-outer-border);
+  border-radius: var(--fv-r-pill);
+  background: var(--fv-bg-raised);
+  font-weight: 400;
+}
+
+.ink-workspace-init-files li > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ink-workspace-init-files small {
+  color: var(--ink-text-muted);
+  white-space: nowrap;
+}
+
+.ink-workspace-init-files button {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 21px;
+  height: 21px;
+  border-radius: 50%;
+  color: var(--ink-text-muted);
+}
+
+.ink-workspace-init-error {
+  margin: 0;
+  color: var(--fv-danger);
+  font-size: 12px;
+}
+
+.ink-workspace-init-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.ink-workspace-init-actions button {
+  min-height: 36px;
+  padding-inline: 15px;
+  border: 1px solid var(--lg-outer-border);
+  border-radius: var(--fv-r-pill);
+  background: var(--lg-control-bg);
+  color: var(--ink-text-primary);
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.ink-workspace-init-card button:enabled { cursor: pointer; }
+.ink-workspace-init-card button:enabled:hover { background: var(--lg-control-hover); }
+.ink-workspace-init-card button:disabled { opacity: 0.55; }
+
+.ink-workspace-init-actions button[type="submit"] {
+  background: var(--lg-prominent-bg);
+  color: var(--lg-prominent-fg);
+}
+
+.ink-workspace-init-actions button[type="submit"]:enabled:hover { background: var(--fv-accent-fill-hover); }
+
+@media (prefers-reduced-motion: reduce) {
+  .ink-workspace-init-dialog .ink-workspace-init-card,
+  .ink-workspace-init-dialog .ink-workspace-init-backdrop {
+    transition: none;
+  }
+}

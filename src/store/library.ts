@@ -40,7 +40,7 @@ import { addResourceToConfig, addWorkspaceGroupToConfig, collectWorkspaceDocIds,
   deleteWorkspaceGroupFromConfig, dockTabForResource, extractShortLabel, getDockResources, isTopLevelWorkspace, legacyCanvasContentCandidates,
   moveWorkspaceGroupInConfig, moveWorkspaceResourceInConfig,
   removeResourceFromConfig, renameResourceInConfig, renameWorkspaceGroupInConfig, reorderResourcesInConfig,
-  promoteLegacyDocumentScratchpads, resolveCanvasTargetId, resolveStudyWorkspace, resourceForDockTab, retainMissingWorkspaceGroups,
+  promoteLegacyDocumentScratchpads, resolveCanvasTargetId, resolveDefaultWorkspaceCanvas, resolveStudyWorkspace, resourceForDockTab, retainMissingWorkspaceGroups,
   isDocumentResource, promoteQuickPdf, quickPdfWorkspace, toggleWorkspaceGroupInConfig, withDockLayout, workspaceTargetFilter,
   type ResolvedStudyWorkspaceConfig, type WorkspaceDropZone } from './workspaceModel';
 
@@ -663,12 +663,33 @@ export function promoteDocumentPaper(id: string, target: PaperTarget): Promise<v
   return updateDocumentPaper(id, target);
 }
 
-export async function createStudyWorkspace(title = '未命名工作区', folderId: string | null = null): Promise<InkDocument> {
-  const root = { ...newDocument('board', title.trim() || '未命名工作区'), folderId, pageCount: 0 };
-  const doc = { ...root, workspace: resolveStudyWorkspace(root, []), toolWheel: newWorkspaceWheel(root) };
+export interface CreateStudyWorkspaceOptions {
+  description?: string;
+  paperOverride?: PaperConfig;
+  open?: boolean;
+}
+
+export async function createStudyWorkspace(
+  title = '未命名工作区',
+  folderId: string | null = null,
+  options?: CreateStudyWorkspaceOptions,
+): Promise<InkDocument> {
+  const description = options?.description?.trim();
+  const paperOverride = options?.paperOverride;
+  const root = {
+    ...newDocument('board', title.trim() || '未命名工作区'), folderId, pageCount: 0,
+    ...(description && { description }),
+    ...(paperOverride && { paperOverride }),
+  };
+  const workspace = resolveStudyWorkspace(root, []);
+  if (paperOverride) {
+    const primary = resolveDefaultWorkspaceCanvas(workspace.resources, root.id);
+    workspace.resources = workspace.resources.map((resource) => resource === primary ? { ...resource, paperOverride } : resource);
+  }
+  const doc = { ...root, workspace, toolWheel: newWorkspaceWheel(root) };
   await enqueue(() => putDocument(doc));
   store.setState(({ documents }) => ({ documents: [...documents, doc] }));
-  openTab(doc.id);
+  if (options?.open !== false) openTab(doc.id);
   return doc;
 }
 

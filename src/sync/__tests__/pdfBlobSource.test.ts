@@ -148,6 +148,49 @@ describe('PDF source waterfall', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it('clears a zombie download error when opening a local PDF source', async () => {
+    const { bytes, sha256, options } = await makePdf(12);
+    await inkDb.blobs.put({ sha256, blob: new Blob([bytes]) });
+    useTransferStore.getState().startTransfer({ id: 'zombie', sha256, name: options.name,
+      direction: 'download', channel: 'direct', loadedBytes: 0, totalBytes: bytes.length });
+    useTransferStore.getState().failTransfer('zombie', 'Failed to fetch');
+    await expect(openPdfSourceWithWaterfall(config, options)).resolves.toMatchObject({ mode: 'bytes', channel: 'local' });
+    expect(useTransferStore.getState().items.zombie).toBeUndefined();
+  });
+
+  it('opens cached PDF chunks as a range source when HEAD is offline', async () => {
+    const { bytes, sha256, options } = await makePdf(RANGE_STREAM_THRESHOLD + 1);
+    const chunkSize = 512 * 1024;
+    for (let begin = 0; begin < bytes.length; begin += chunkSize) {
+      await inkDb.blob_chunks.put({ sha256, chunkIndex: begin / chunkSize, totalLength: bytes.length,
+        data: new Blob([bytes.slice(begin, Math.min(begin + chunkSize, bytes.length))]), cachedAt: Date.now(), lastAccessedAt: Date.now() });
+    }
+    useTransferStore.getState().startTransfer({ id: 'zombie-range', sha256, name: options.name,
+      direction: 'download', channel: 'direct', loadedBytes: 0, totalBytes: bytes.length });
+    useTransferStore.getState().failTransfer('zombie-range', 'Failed to fetch');
+    const fetchMock = vi.fn().mockRejectedValue(new TypeError('Failed to fetch'));
+    vi.stubGlobal('fetch', fetchMock);
+    const source = await openPdfSourceWithWaterfall(config, options);
+    expect(source.mode).toBe('range');
+    if (source.mode !== 'range') throw new Error('Expected cached range source');
+    const event = deferred<unknown>();
+    source.rangeTransport.transportReady(event.resolve);
+    source.rangeTransport.requestDataRange(0, bytes.length);
+    expect(await event.promise).toMatchObject({ type: 'range', begin: 0 });
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(useTransferStore.getState().items['zombie-range']).toBeUndefined();
+  });
+
+  it('passes PDF metadata to full downloads and seeds transfer totalBytes', async () => {
+    const { bytes, sha256, options } = await makePdf(128);
+    const fetchMock = pdfServer(bytes);
+    await openPdfSourceWithWaterfall(config, options);
+    expect(fetchMock.mock.calls.filter(([url]) => !url.includes('/url?'))).toHaveLength(2);
+    expect(Object.values(useTransferStore.getState().items)).toContainEqual(expect.objectContaining({
+      sha256, direction: 'download', totalBytes: bytes.length, status: 'done',
+    }));
+  });
+
   it('opens two viewers without starting any whole-file downloads', async () => {
     const { bytes, sha256, options } = await makePdf(RANGE_STREAM_THRESHOLD + 1);
     const fetchMock = pdfServer(bytes);
@@ -208,7 +251,8 @@ describe('PDF source waterfall', () => {
       const fetchMock = pdfServer(bytes, { acceptRanges, headStatus });
       const source = await openPdfSourceWithWaterfall(config, options);
       expect(source).toEqual({ mode: 'bytes', channel: 'direct', bytes });
-      expect(fetchMock.mock.calls.filter(([url]) => !url.includes('/url?'))).toHaveLength(2);
+      expect(fetchMock.mock.calls.filter(([url]) => !url.includes('/url?')))
+        .toHaveLength(headStatus === 405 ? 3 : 2);
     });
 
   it('propagates a HEAD 401 for the existing reauthentication flow', async () => {

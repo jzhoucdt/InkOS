@@ -136,6 +136,14 @@ export function resolveIntegrationsConfig(): IntegrationsConfig {
   return { serverUrl, authToken, accountId, syncEnabled };
 }
 
+function freshIntegrationsConfig(fallback: IntegrationsConfig): IntegrationsConfig {
+  const live = resolveIntegrationsConfig();
+  if (!live.serverUrl?.trim() && !live.authToken?.trim()) return fallback;
+  return { ...fallback, ...live, serverUrl: live.serverUrl?.trim() ? live.serverUrl : fallback.serverUrl,
+    authToken: live.authToken?.trim() ? live.authToken : undefined,
+    accountId: live.accountId ?? fallback.accountId };
+}
+
 export function integrationsServerUrl(config: IntegrationsConfig): string {
   const input = config.serverUrl.trim() || (!isDesktop() ? globalThis.location?.origin : undefined);
   if (!input) throw new ExternalDriveError(0, 'NO_SERVER', '请先在云存储与同步中配置素幅服务器');
@@ -163,9 +171,10 @@ async function responseError(response: Response): Promise<ExternalDriveError> {
 const bearerCredentials = new Map<string, RequestCredentials>();
 
 async function request(config: IntegrationsConfig, path: string, init?: RequestInit): Promise<Response> {
-  const base = integrationsServerUrl(config);
+  const freshConfig = freshIntegrationsConfig(config);
+  const base = integrationsServerUrl(freshConfig);
   const headers = new Headers(init?.headers);
-  const token = config.authToken?.trim();
+  const token = freshConfig.authToken?.trim();
   if (token) headers.set('Authorization', `Bearer ${token}`);
   if (/^(POST|PUT|PATCH|DELETE)$/i.test(init?.method ?? '')) headers.set('X-Requested-With', 'InkOS');
   const requestOptions: RequestInit = { ...init, headers, cache: 'no-store', redirect: 'error' };
@@ -397,8 +406,9 @@ async function listBaiduTreeFromDirectories(config: IntegrationsConfig, dir: str
   return result;
 }
 
-export function getBaiduDirectLink(config: IntegrationsConfig, fsId: string, signal?: AbortSignal): Promise<BaiduDirectLink> {
-  return json(config, '/baidu/direct-link', postJson({ fs_id: fsId }, signal));
+export function getBaiduDirectLink(config: IntegrationsConfig, fsId: string, signal?: AbortSignal,
+  options?: { forceRefresh?: boolean }): Promise<BaiduDirectLink> {
+  return json(config, '/baidu/direct-link', postJson({ fs_id: fsId, ...(options?.forceRefresh ? { force_refresh: true } : {}) }, signal));
 }
 
 export function createBaiduStreamTicket(config: IntegrationsConfig, fsId: string, signal?: AbortSignal): Promise<ExternalStreamTicket> {

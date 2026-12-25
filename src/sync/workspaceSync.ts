@@ -25,7 +25,7 @@ import {
 } from './sessionHandoff';
 import {
   createSyncClient, createSyncOperation, documentIdForTarget, isCursorGapError, isMissingSyncEndpoint,
-  normalizeSyncUrl, SyncHttpError,
+  normalizeSyncUrl, resolveFreshSyncConfig, SyncHttpError,
   type BlobDownloadProgress, type MetadataBootstrapResponse, type SyncCollection, type SyncConfig,
   type SyncEntityVersionMeta, type SyncOperation, type SyncSnapshot, type SyncVersion,
   type SyncProgress,
@@ -678,7 +678,7 @@ export async function downloadDocumentBlob(config: SyncConfig, hash: string, onP
             ...(progress.total !== null ? { totalBytes: progress.total } : {}) });
           for (const listener of listeners) notifyBlobProgress(listener, progress);
         };
-        let length = options.pdf ? await cachedPdfLength(inkDb, hash) : undefined;
+        let length = options.pdf ? (options.totalBytes ?? await cachedPdfLength(inkDb, hash)) : undefined;
         if (options.pdf && !length) {
           const head = await client.headBlob(hash, controller.signal).catch(() => undefined);
           if (head?.acceptRanges && head.contentLength) length = head.contentLength;
@@ -721,7 +721,7 @@ export async function downloadDocumentBlob(config: SyncConfig, hash: string, onP
       }, (error: unknown) => {
         if (controller.signal.aborted) transfers.removeTransfer(id);
         else transfers.failTransfer(id, error instanceof Error ? error.message : String(error), async () => {
-          await downloadDocumentBlob(config, hash, onProgress, { ...options, signal: undefined });
+          await downloadDocumentBlob(resolveFreshSyncConfig(config), hash, onProgress, { ...options, signal: undefined });
           if (useTransferStore.getState().items[id]?.status === 'error') transfers.removeTransfer(id);
         });
         throw error;
@@ -852,9 +852,20 @@ async function pushLocalChanges(config: SyncConfig, client: Client, scope: strin
     const queued = await accountQueue(await readLatestPendingSyncOps(), accountId);
     const legacySnapshots = queued.filter(({ collection }) => collection === 'workspaceSnapshots');
     if (legacySnapshots.length) await inkDb.syncOps.bulkDelete(legacySnapshots.map(({ opId }) => opId));
+    const groupLookupIds = [...new Set(queued.filter(needsQueuedWorkspaceGroups).map(({ entityId }) => entityId))];
+    const storedForGroups = groupLookupIds.length
+      ? new Map((await inkDb.documents.bulkGet(groupLookupIds)).flatMap((doc) => doc ? [[doc.id, doc]] : []))
+      : undefined;
     const operations: SyncOperation[] = [];
     for (const operation of queued) {
-      if (operation.collection !== 'workspaceSnapshots') operations.push(await retainQueuedWorkspaceGroups(operation, inkDb));
+      if (operation.collection === 'workspaceSnapshots') continue;
+      if (storedForGroups && needsQueuedWorkspaceGroups(operation)) {
+        const document = operation.value as InkDocument;
+        const merged = retainMissingWorkspaceGroups(document, storedForGroups.get(operation.entityId));
+        operations.push(merged === document ? operation : { ...operation, value: merged });
+      } else {
+        operations.push(operation);
+      }
     }
     if (share && !operations.some((op) => op.collection === 'documents' && op.entityId === share.workspaceId && !isStarterDocumentPut(op)) &&
         !(await inkDb.syncVersions.get(`${scope}:documents:${share.workspaceId}`))) {
@@ -964,13 +975,20 @@ async function pushLocalChanges(config: SyncConfig, client: Client, scope: strin
         const conflict = error.conflict ?? { code: 'conflict', opId: batch[0]?.newest.opId,
           collection: batch[0]?.newest.collection };
         await inkDb.transaction('rw', inkDb.syncOps, async () => {
-          for (const group of batch) {
-            for (const opId of group.ids) {
-              const queued = await inkDb.syncOps.get(opId);
-              if (queued) await inkDb.syncOps.put({ ...queued, lastConflict: { ...conflict,
-                clientRequestId: error.clientRequestId, attempts: (queued.lastConflict?.attempts ?? 0) + 1, at: Date.now() } });
-            }
-          }
+          const opIds = batch.flatMap(({ ids }) => ids);
+          if (!opIds.length) return;
+          const queuedRows = await inkDb.syncOps.bulkGet(opIds);
+          const now = Date.now();
+          const updated = queuedRows.flatMap((queued) => queued ? [{
+            ...queued,
+            lastConflict: {
+              ...conflict,
+              clientRequestId: error.clientRequestId,
+              attempts: (queued.lastConflict?.attempts ?? 0) + 1,
+              at: now,
+            },
+          }] : []);
+          if (updated.length) await inkDb.syncOps.bulkPut(updated);
         });
       }
       if (!isUnsupportedCollectionResponse(error, operations)) throw error;
@@ -1081,10 +1099,15 @@ export function retainRoomNavigation(document: InkDocument, current?: InkDocumen
   return { ...document, readingState, workspace };
 }
 
+function needsQueuedWorkspaceGroups(operation: SyncOperation): boolean {
+  if (operation.collection !== 'documents' || operation.action !== 'put') return false;
+  const document = operation.value as InkDocument | undefined;
+  return Boolean(document?.workspace) && document!.workspace!.groups === undefined;
+}
+
 async function retainQueuedWorkspaceGroups(operation: SyncOperation, db: InkOSDB): Promise<SyncOperation> {
-  if (operation.collection !== 'documents' || operation.action !== 'put') return operation;
+  if (!needsQueuedWorkspaceGroups(operation)) return operation;
   const document = operation.value as InkDocument;
-  if (!document.workspace || document.workspace.groups !== undefined) return operation;
   const merged = retainMissingWorkspaceGroups(document, await db.documents.get(operation.entityId));
   return merged === document ? operation : { ...operation, value: merged };
 }

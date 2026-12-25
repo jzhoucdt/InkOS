@@ -1067,4 +1067,59 @@ describe('cloud sync', () => {
     expect(pushIndex).toBeGreaterThan(0);
     expect(pullIndex).toBeGreaterThan(pushIndex);
   });
+
+  it('pushes >100 queued stroke ops alongside a document/starter op without Dexie PrematureCommitError', async () => {
+    const cloud = api();
+    const board = newDocument('board', 'Field Notes', 'study');
+    const storedBoard = {
+      ...board,
+      workspace: {
+        version: 1 as const,
+        isStudyWorkspace: true as const,
+        layout: 'single' as const,
+        ratios: {
+          'split-2': [0.5, 0.5] as [number, number],
+          'split-3-t': { leftWidth: 0.5, leftTopHeight: 0.5 },
+          'split-3-col': [1 / 3, 1 / 3, 1 / 3] as [number, number, number],
+        },
+        panes: [],
+        focusedPaneId: 'pane-1',
+        focusedDocId: null,
+        resources: [],
+        groups: [{ id: 'g-1', name: 'Group 1', order: 0 }],
+      },
+    };
+    await inkDb.documents.put(storedBoard);
+    await syncWorkspace(config);
+
+    // Queue >100 stroke ops (exceeding Dexie ZONE_ECHO_LIMIT = 100) followed by
+    // a legacy queued document op (without workspace.groups) and a default-board op.
+    const ops: SyncOperation[] = [];
+    const baseTs = Date.now() + 100;
+    for (let i = 0; i < 120; i++) {
+      const id = `stroke-${String(i).padStart(3, '0')}`;
+      ops.push(createSyncOperation('strokes', storedBoard.id, id, { ...sampleStroke, id }, baseTs + i));
+    }
+    const { groups: _omitted, ...workspaceWithoutGroups } = storedBoard.workspace;
+    ops.push(createSyncOperation('documents', storedBoard.id, storedBoard.id, {
+      ...storedBoard,
+      updatedAt: baseTs + 200,
+      workspace: workspaceWithoutGroups,
+    }, baseTs + 200));
+    ops.push(createSyncOperation('strokes', 'default', 'starter-stroke', {
+      ...sampleStroke,
+      id: 'starter-stroke',
+      targetId: 'board:default',
+    }, baseTs + 201));
+    await inkDb.syncOps.bulkPut(ops);
+
+    const stages: string[] = [];
+    await syncWorkspace(config, undefined, { onProgress: ({ stage }) => stages.push(stage) });
+
+    expect(stages).toContain('push');
+    expect(stages.at(-1)).toBe('done');
+    expect(await inkDb.syncOps.count()).toBe(0);
+    const pushedDoc = cloud.pushed.find((op) => op.collection === 'documents' && op.entityId === storedBoard.id);
+    expect((pushedDoc?.value as { workspace?: { groups?: unknown[] } })?.workspace?.groups).toEqual(storedBoard.workspace.groups);
+  });
 });

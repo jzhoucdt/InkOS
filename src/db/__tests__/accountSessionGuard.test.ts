@@ -197,6 +197,66 @@ describe('account session guard', () => {
       expect(getAccountGuardState()).toBe('ready');
     });
 
+    it('shares one refresh across blob HEAD, URL and presign requests', async () => {
+      rawFetch.mockImplementation(async (input, init) => {
+        const url = String(input);
+        if (url === refreshUrl) return refresh();
+        if (new Headers(init?.headers).get('Authorization') !== 'Bearer rotated-a') {
+          return Response.json({}, { status: 401 });
+        }
+        if (url.endsWith('/api/blobs/hash') && init?.method === 'HEAD') {
+          return new Response(null, { status: 200, headers: { 'Content-Length': '4', 'Accept-Ranges': 'bytes' } });
+        }
+        if (url.endsWith('/api/blobs/hash/url?ttl=1800&purpose=export')) {
+          return Response.json({ direct: true, url: 'https://cdn.example.test/hash', expires_at: Math.ceil(Date.now() / 1000) + 600,
+            supports_range: true, size: 4 });
+        }
+        if (url.endsWith('/api/blobs/hash/presign-upload')) return Response.json({ already_exists: true });
+        return Response.json({}, { status: 404 });
+      });
+      refresh.mockResolvedValueOnce(Response.json({ access_token: 'rotated-a', refresh_token: 'rotated-refresh-a' }));
+      const client = createSyncClient(session);
+      const [head, url, plan] = await Promise.all([
+        client.headBlob('hash'), client.getBlobUrl('hash', 'export'),
+        client.presignBlobUpload('hash', { size: 4, content_type: 'application/pdf', multipart_threshold: 1 }),
+      ]);
+      expect(head).toMatchObject({ exists: true, contentLength: 4, acceptRanges: true });
+      expect(url?.size).toBe(4);
+      expect(plan).toEqual({ already_exists: true });
+      expect(refresh).toHaveBeenCalledOnce();
+      expect(rawFetch.mock.calls.filter(([input]) => String(input) === refreshUrl)).toHaveLength(1);
+      expect(rawFetch.mock.calls.filter(([input, init]) => String(input).includes('/api/blobs/') &&
+        new Headers(init?.headers).get('Authorization') === 'Bearer rotated-a')).toHaveLength(3);
+    });
+
+    it('retries an in-flight blob 401 with the already-rotated token without re-refreshing', async () => {
+      let releaseSlowBlob401!: () => void;
+      const slowBlob401 = new Promise<void>((resolve) => { releaseSlowBlob401 = resolve; });
+      rawFetch.mockImplementation(async (input, init) => {
+        const url = String(input);
+        const auth = new Headers(init?.headers).get('Authorization');
+        if (url === refreshUrl) return refresh();
+        if (url.endsWith('/api/blobs/slow-hash') && init?.method === 'HEAD' && auth !== 'Bearer rotated-a') {
+          await slowBlob401;
+          return Response.json({}, { status: 401 });
+        }
+        if (auth !== 'Bearer rotated-a') return Response.json({}, { status: 401 });
+        if (url.endsWith('/api/blobs/slow-hash') && init?.method === 'HEAD') {
+          return new Response(null, { status: 200, headers: { 'Content-Length': '8', 'Accept-Ranges': 'bytes' } });
+        }
+        return Response.json({ ok: true });
+      });
+      refresh.mockResolvedValueOnce(Response.json({ access_token: 'rotated-a', refresh_token: 'rotated-refresh-a' }));
+      const client = createSyncClient(session);
+      const slowHead = client.headBlob('slow-hash');
+      await fetch(`${session.serverUrl}/api/sync/pull`, { headers: { Authorization: `Bearer ${session.authToken}` } });
+      expect(useInkStore.getState().workspaceSettings.authToken).toBe('rotated-a');
+      releaseSlowBlob401();
+      await expect(slowHead).resolves.toMatchObject({ exists: true, contentLength: 8, acceptRanges: true });
+      expect(refresh).toHaveBeenCalledOnce();
+      expect(getAccountGuardState()).toBe('ready');
+    });
+
     it.each(['HTTP 500', 'network error'])('shares a deferred refresh on %s without retrying or revoking either request', async (failure) => {
       let started!: () => void;
       let release!: () => void;

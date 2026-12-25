@@ -5,6 +5,7 @@ import { AboutModal } from './components/AboutModal';
 import { createAndOpenBlockDocument } from './store/blockDocuments';
 import { CommandPalette } from './components/CommandPalette';
 import { Dialog } from './components/Dialog';
+import { ErrorRecoveryCard, formatErrorDetails, ModalErrorBoundary, SharedViewErrorBoundary } from './components/ErrorBoundary';
 import { JoinCollabModal } from './components/JoinCollabModal';
 import { LogoutConfirmModals, SessionRevokedGate } from './components/LogoutConfirmModals';
 import { OfflineDetachWizardHost, requestOfflineDetachWizard } from './components/OfflineDetachWizardModal';
@@ -22,6 +23,7 @@ import { StylusHud } from './components/StylusHud';
 import { TopBar } from './components/TopBar';
 import { VersionUpdateBanner } from './components/VersionUpdateBanner';
 import { WindowControls, WindowDragRegion } from './components/WindowControls';
+import { WorkspaceExpandOverlay } from './components/WorkspaceExpandOverlay';
 import { bindWorkspaceSidebarShortcut, hasWorkspaceFileDrag } from './components/WorkspaceExplorer';
 import { suiteConfig, useAppTheme } from './config/suiteConfig';
 import { allowsSingleKeyShortcuts, boardTarget, CanvasInteractionProvider, isEditing, isShortcutBlocked, useCanvasInteraction } from './canvas/canvasInteraction';
@@ -56,6 +58,7 @@ import { resolveBoardPaper, resolveScratchpadPaper, selectActiveLayers, subscrib
 import { collectWorkspaceDocIds, dockTabForResource, getDockResources, isTopLevelWorkspace, resolveBoardCanvasTarget, resolveDockTabTargetId,
   isDocumentResource, mediaFileKind, resolveStudyWorkspace, targetBelongsToWorkspace } from './store/workspaceModel';
 import { resolveFocusedContext, useFocusedPages } from './store/focusedContext';
+import { resolvePenWheelTarget } from './components/orbitalOrientation';
 import { multiWindowSync } from './sync/multiWindowSync';
 import { oidcCallbackPath } from './auth/oidcClient';
 import { applyVerifiedAccount, useSuiteProfile } from './sync/ssoClient';
@@ -244,7 +247,7 @@ function useOwnerRoom(workspaceId: string | undefined, ready: boolean, serverUrl
 }
 
 function AppWorkspace({ onImport, prepareSource, pptxToast, onDismissPptxToast, filter, navigateLibrary, onJoinCollab, onJoinLink,
-  collaborationTabs, switchLoginServer, setSwitchLoginServer }: {
+  collaborationTabs, switchLoginServer, setSwitchLoginServer, startupError, onRetryStartup }: {
   onImport(file: File, options?: { mode?: PdfImportMode; folderId?: string }): void;
   prepareSource(file: File, quiet?: boolean): Promise<SourceImport | undefined>;
   pptxToast: { kind: 'converting'; name: string; percent: number } | { kind: 'error'; message: string } | null;
@@ -256,6 +259,8 @@ function AppWorkspace({ onImport, prepareSource, pptxToast, onDismissPptxToast, 
   collaborationTabs: ReactNode;
   switchLoginServer?: string;
   setSwitchLoginServer(serverUrl?: string): void;
+  startupError: { message: string; details: string } | null;
+  onRetryStartup(): void;
 }) {
   const doc = useInkStore((state) => state.documents.find(({ id }) => id === state.activeTabId) ?? null);
   const libraryReady = useInkStore((state) => state.libraryReady);
@@ -279,8 +284,8 @@ function AppWorkspace({ onImport, prepareSource, pptxToast, onDismissPptxToast, 
     if (status) announceLiveMessage(status, 'polite');
   }, [status]);
   useEffect(() => {
-    if (error) announceLiveMessage(`无法保存工作区 · ${error}`, 'assertive');
-  }, [error]);
+    if (error && (libraryReady || !startupError)) announceLiveMessage(`无法保存工作区 · ${error}`, 'assertive');
+  }, [error, libraryReady, startupError]);
   const [modal, setModal] = useState<'settings' | 'about' | 'command' | null>(null);
   const [settingsTab, setSettingsTab] = useState<'sync' | undefined>();
   useEffect(() => {
@@ -375,6 +380,23 @@ function AppWorkspace({ onImport, prepareSource, pptxToast, onDismissPptxToast, 
   const focusedContext = useMemo(() => resolveFocusedContext(doc, documents, focusedPages), [doc, documents, focusedPages]);
   const activeReader = focusedContext?.readerDoc ?? undefined;
   const historyTarget = focusedContext?.targetId ?? boardTarget;
+  const visibleWritableTargets = useMemo(() => {
+    if (!workspace) return [] as CanvasTargetId[];
+    const targets: CanvasTargetId[] = [];
+    for (const group of listAllGroups(workspace.dockRoot)) {
+      const tab = group.tabs.find(({ id }) => id === group.activeTabId);
+      if (!tab || !['canvas', 'pdf', 'docx', 'companion-notes'].includes(tab.kind)) continue;
+      const target = resolveDockTabTargetId(tab, workspace, documents, focusedPages);
+      if (target) targets.push(target);
+    }
+    return targets;
+  }, [workspace, documents, focusedPages]);
+  const lastWritableTarget = useRef<{ docId: string | undefined; targetId?: CanvasTargetId }>({ docId });
+  if (lastWritableTarget.current.docId !== docId) lastWritableTarget.current = { docId };
+  const writableFocused = Boolean(focusedContext?.targetId && ['canvas', 'pdf', 'docx', 'companion'].includes(focusedContext.kind));
+  if (writableFocused && focusedContext?.targetId) lastWritableTarget.current.targetId = focusedContext.targetId;
+  const wheelTarget = resolvePenWheelTarget(focusedContext?.kind, focusedContext?.targetId,
+    lastWritableTarget.current.targetId, visibleWritableTargets);
   const workspaceHydrated = useInkStore((state) => Boolean(docId && state.hydratedWorkspaceIds.includes(docId)));
   useWorkspaceIndex(libraryReady);
 
@@ -955,6 +977,16 @@ function AppWorkspace({ onImport, prepareSource, pptxToast, onDismissPptxToast, 
     return file ? (await attachFiles(workspaceId, [file]))[0] : undefined;
   }, [attachFiles, notify]);
   const attachFromShelf = useCallback(async (workspaceId: string, files: File[]) => { await attachFiles(workspaceId, files); }, [attachFiles]);
+  const attachInitialFiles = useCallback(async (workspaceId: string, files: File[]) => {
+    const [first, ...rest] = await attachFiles(workspaceId, files);
+    if (!first) return;
+    try {
+      await openWorkspaceResourceInNextPane(workspaceId, first.id);
+      for (const resource of rest) await focusOrOpenDockResource(workspaceId, resource.id);
+    } catch {
+      notify('无法打开已添加的资料');
+    }
+  }, [attachFiles, notify]);
   const importWorkspaceResource = useCallback(() => docId ? attachToWorkspace(docId) : undefined, [attachToWorkspace, docId]);
   const attachToActiveWorkspace = useCallback((files: File[], groupId?: string | null, origins?: ExternalFileOrigin[]) =>
     docId ? attachFiles(docId, files, groupId, origins) : Promise.resolve([]), [attachFiles, docId]);
@@ -1167,25 +1199,27 @@ function AppWorkspace({ onImport, prepareSource, pptxToast, onDismissPptxToast, 
   const clipAvailable = workspace?.resources.some(isDocumentResource) ?? false;
   const exitGuard = runtimeAdapter.platform === 'tauri' && <ExitSyncGuardModal {...desktopExit} push={pushOnExit} />;
 
-  const loginDialog = shouldShowCloudAuth && <Suspense fallback={null}>
-    <CloudAuthModal serverUrl={switchLoginServer} onClose={closeCloudAuth} onSuccess={() => {
-      const { serverUrl, authToken, accountId } = useInkStore.getState().workspaceSettings;
-      checkedSession.current = { serverUrl, authToken, accountId };
-      setInitialSyncAttempt(undefined);
-      closeCloudAuth();
-      const settings = useInkStore.getState().workspaceSettings;
-      void prepareAccountCache(settings).then(async () => {
-        await initializeLibrary();
-        await refreshLibrary();
-        await runSync();
-      }).catch(() => {
-        if (mounted.current && matchesSyncConnection({ serverUrl, authToken }, useInkStore.getState().workspaceSettings)) {
-          setInitialSyncAttempt({ serverUrl, authToken });
-          notify('无法载入本机账号缓存');
-        }
-      });
-    }} />
-  </Suspense>;
+  const loginDialog = shouldShowCloudAuth && <ModalErrorBoundary label="云端登录" onClose={closeCloudAuth}>
+    <Suspense fallback={null}>
+      <CloudAuthModal serverUrl={switchLoginServer} onClose={closeCloudAuth} onSuccess={() => {
+        const { serverUrl, authToken, accountId } = useInkStore.getState().workspaceSettings;
+        checkedSession.current = { serverUrl, authToken, accountId };
+        setInitialSyncAttempt(undefined);
+        closeCloudAuth();
+        const settings = useInkStore.getState().workspaceSettings;
+        void prepareAccountCache(settings).then(async () => {
+          await initializeLibrary();
+          await refreshLibrary();
+          await runSync();
+        }).catch(() => {
+          if (mounted.current && matchesSyncConnection({ serverUrl, authToken }, useInkStore.getState().workspaceSettings)) {
+            setInitialSyncAttempt({ serverUrl, authToken });
+            notify('无法载入本机账号缓存');
+          }
+        });
+      }} />
+    </Suspense>
+  </ModalErrorBoundary>;
   const logoutDialog = <><OfflineDetachWizardHost onComplete={() => { setModal(null); showLibrary(); }} /><LogoutConfirmModals onRequestOfflineDetach={requestOfflineDetachWizard} countPending={async () => {
     await flushLibrary();
     return countPendingLogout();
@@ -1297,14 +1331,27 @@ function AppWorkspace({ onImport, prepareSource, pptxToast, onDismissPptxToast, 
           <InkMark size={38} />
         </LiquidSurface>
         <h1 className="ink-launch-title">素幅 · Folven Canvas</h1>
-        <LiquidSurface tier="control" bucket="lg-refract-pill-sm" className="ink-launch-stage" role="status">
-          <span className={`ink-loading-dot${databaseUpgradeBlocked ? ' is-amber' : ' is-pulsing'}`} aria-hidden="true" />
-          <div>
-            {databaseUpgradeBlocked ? '正在等待其他素幅标签页关闭以完成本地库升级…' : '正在载入书架与本地工作区…'}
-            {databaseUpgradeBlocked && <p>关闭其他已打开的素幅标签页后，这里会自动继续。</p>}
-          </div>
-        </LiquidSurface>
-        <span className="ink-launch-progress-track" aria-hidden="true"><span className="ink-launch-progress-fill" /></span>
+        {startupError ? (
+          <ErrorRecoveryCard
+            variant="startup"
+            title="本地工作区加载失败"
+            description="无法读取本地书架与文档数据，您的本地文件不会被清除。请检查浏览器存储权限或磁盘空间后重试。"
+            details={startupError.details}
+            primaryAction={{ label: '重试加载', onClick: onRetryStartup }}
+            showCopyButton
+          />
+        ) : (
+          <>
+            <LiquidSurface tier="control" bucket="lg-refract-pill-sm" className="ink-launch-stage" role="status">
+              <span className={`ink-loading-dot${databaseUpgradeBlocked ? ' is-amber' : ' is-pulsing'}`} aria-hidden="true" />
+              <div>
+                {databaseUpgradeBlocked ? '正在等待其他素幅标签页关闭以完成本地库升级…' : '正在载入书架与本地工作区…'}
+                {databaseUpgradeBlocked && <p>关闭其他已打开的素幅标签页后，这里会自动继续。</p>}
+              </div>
+            </LiquidSurface>
+            <span className="ink-launch-progress-track" aria-hidden="true"><span className="ink-launch-progress-fill" /></span>
+          </>
+        )}
       </div>}
       {libraryReady && !doc && <LibraryView filter={filter} onFilter={navigateLibrary} onOpen={open}
         isInitialCloudHydrating={isInitialCloudHydrating}
@@ -1314,16 +1361,16 @@ function AppWorkspace({ onImport, prepareSource, pptxToast, onDismissPptxToast, 
         onExportAll={openBackupExport}
         onSettings={() => setModal('settings')} onAbout={() => setModal('about')} onCommand={() => setModal('command')}
         onCloudAuth={showCloudAuth} onCancelSync={cancelSync}
-        onAttach={(id) => void attachToWorkspace(id)} onAttachFiles={attachFromShelf}
+        onAttach={(id) => void attachToWorkspace(id)} onAttachFiles={attachFromShelf} onAttachInitialFiles={attachInitialFiles}
         onAttachFolders={importFolders} onImportFolders={importFoldersOnShelf} />}
       {doc && <StudyWorkspaceView key={doc.id} doc={doc} documents={documents} onImport={importWorkspaceResource} onAttachFiles={attachToActiveWorkspace}
         onImportFolders={importFoldersInActiveWorkspace} enablePopout incomingNavigation={incomingNavigation}
         onClipSource={clipSource} registerFit={registerFit} onAuthExpired={showCloudAuth}
         onExportPages={exportPages} onCanvasZoom={setCanvasZoom}
         pptxToast={pptxToast} onDismissPptxToast={onDismissPptxToast} />}
-      {doc && focusedContext?.targetId && <FloatingPenBox historyTarget={historyTarget} clipAvailable={clipAvailable} />}
+      {doc && wheelTarget && <FloatingPenBox historyTarget={wheelTarget} clipAvailable={clipAvailable} />}
       {stylusHudOpen && <StylusHud />}
-      {(status || error) && <LiquidSurface tier="control" bucket="lg-refract-pill-sm" className="ink-workspace-status" role="status">
+      {(status || (error && (libraryReady || !startupError))) && <LiquidSurface tier="control" bucket="lg-refract-pill-sm" className="ink-workspace-status" role="status">
         {status || `无法保存工作区 · ${error}`}
       </LiquidSurface>}
     </main>
@@ -1382,19 +1429,21 @@ function AppWorkspace({ onImport, prepareSource, pptxToast, onDismissPptxToast, 
       </div>
     </Dialog>}
     {loginDialog}
-    {!shouldShowCloudAuth && modal === 'settings' && <Suspense fallback={
-      <LiquidSurface tier="control" bucket="lg-refract-pill-sm" className="ink-workspace-status" role="status">正在加载设置…</LiquidSurface>
-    }>
-      <SettingsModal initialTab={settingsTab} onClose={() => { setModal(null); setSettingsTab(undefined); }} onSync={() => void runSync()} onAbout={() => setModal('about')}
-        onBackupExport={openBackupExport}
-        externalDriveWorkspace={docId ? { workspaceId: docId, onAttachFiles: attachToActiveWorkspace, onMounted: (resource) => {
-          void focusOrOpenDockResource(docId, resource.id).catch(() => notify('无法打开已添加的云盘资料'));
-        } } : undefined}
-        stylusHudOpen={stylusHudOpen} onToggleStylusHud={() => setStylusHudOpen((open) => !open)} onCloudAuth={(serverUrl) => {
-          if (serverUrl) setSwitchLoginServer(serverUrl);
-          else showCloudAuth();
-        }} updater={updater} />
-    </Suspense>}
+    {!shouldShowCloudAuth && modal === 'settings' && <ModalErrorBoundary label="设置窗口" onClose={() => { setModal(null); setSettingsTab(undefined); }}>
+      <Suspense fallback={
+        <LiquidSurface tier="control" bucket="lg-refract-pill-sm" className="ink-workspace-status" role="status">正在加载设置…</LiquidSurface>
+      }>
+        <SettingsModal initialTab={settingsTab} onClose={() => { setModal(null); setSettingsTab(undefined); }} onSync={() => void runSync()} onAbout={() => setModal('about')}
+          onBackupExport={openBackupExport}
+          externalDriveWorkspace={docId ? { workspaceId: docId, onAttachFiles: attachToActiveWorkspace, onMounted: (resource) => {
+            void focusOrOpenDockResource(docId, resource.id).catch(() => notify('无法打开已添加的云盘资料'));
+          } } : undefined}
+          stylusHudOpen={stylusHudOpen} onToggleStylusHud={() => setStylusHudOpen((open) => !open)} onCloudAuth={(serverUrl) => {
+            if (serverUrl) setSwitchLoginServer(serverUrl);
+            else showCloudAuth();
+          }} updater={updater} />
+      </Suspense>
+    </ModalErrorBoundary>}
     {modal === 'about' && <AboutModal onClose={() => setModal(null)} updater={updater} />}
     {modal === 'command' && <CommandPalette activePdf={activeReader?.kind === 'pdf' ? activeReader : undefined} onClose={() => setModal(null)}
       onFilter={navigateLibrary} onJump={jumpToSearchResult} onInsertDocRef={insertDocRef} actions={[
@@ -1408,13 +1457,15 @@ function AppWorkspace({ onImport, prepareSource, pptxToast, onDismissPptxToast, 
       { label: '切换禅模式', keywords: 'zen', run: () => useInkStore.getState().toggleZenMode() },
     ]} />}
     {docRefSource && <DocRefDestinationDialog source={docRefSource} onClose={() => setDocRefSource(null)} />}
-    {exportRequest && <Suspense fallback={
-      <LiquidSurface tier="control" bucket="lg-refract-pill-sm" className="ink-workspace-status" role="status">正在加载导出工具…</LiquidSurface>
-    }>
-      <ExportModal {...exportRequest} documents={exportRequest.allWorkspaces
-        ? documents.filter((document) => isTopLevelWorkspace(document) && document.trashedAt === null)
-        : exportRequest.documents} onClose={() => setExportRequest(null)} />
-    </Suspense>}
+    {exportRequest && <ModalErrorBoundary label="导出工具" onClose={() => setExportRequest(null)}>
+      <Suspense fallback={
+        <LiquidSurface tier="control" bucket="lg-refract-pill-sm" className="ink-workspace-status" role="status">正在加载导出工具…</LiquidSurface>
+      }>
+        <ExportModal {...exportRequest} documents={exportRequest.allWorkspaces
+          ? documents.filter((document) => isTopLevelWorkspace(document) && document.trashedAt === null)
+          : exportRequest.documents} onClose={() => setExportRequest(null)} />
+      </Suspense>
+    </ModalErrorBoundary>}
   </div></SyncDisplayContext>;
 }
 
@@ -1432,16 +1483,19 @@ export function App({ pathname = typeof window === 'undefined' ? '' : window.loc
   return <>
     <LiveAnnouncer />
     {content}
+    <WorkspaceExpandOverlay />
   </>;
 }
 
 function PublicShare({ token }: { token: string }) {
   useAppTheme();
-  return <Suspense fallback={<p role="status">正在载入协作房间…</p>}>
-    <SharedWorkspaceView token={token}
-      onOpenWorkspace={(workspaceId) => window.location.assign(routeToPathname({ kind: 'workspace', workspaceId }))} />
-    <IdbQuotaToast />
-  </Suspense>;
+  return <SharedViewErrorBoundary resetKey={token}>
+    <Suspense fallback={<p role="status">正在载入协作房间…</p>}>
+      <SharedWorkspaceView token={token}
+        onOpenWorkspace={(workspaceId) => window.location.assign(routeToPathname({ kind: 'workspace', workspaceId }))} />
+      <IdbQuotaToast />
+    </Suspense>
+  </SharedViewErrorBoundary>;
 }
 
 function IdbQuotaToast() {
@@ -1517,9 +1571,11 @@ function AccountSessionBoundary({ children }: { children: ReactNode }) {
   if (guard === 'revoked' || problem) return <>
     <SessionRevokedGate onLogin={showLogin} onUseLocal={useLocalMode} onQuit={quitApp} />
     {problem && <p className="ink-workspace-status" role="alert">{problem}</p>}
-    {started && login && !problem && <Suspense fallback={null}>
-      <CloudAuthModal serverUrl={revokedServerUrl || undefined} onClose={() => setLogin(false)} onSuccess={() => { setLogin(false); finishAccountLogin(); }} />
-    </Suspense>}
+    {started && login && !problem && <ModalErrorBoundary label="云端登录" onClose={() => setLogin(false)}>
+      <Suspense fallback={null}>
+        <CloudAuthModal serverUrl={revokedServerUrl || undefined} onClose={() => setLogin(false)} onSuccess={() => { setLogin(false); finishAccountLogin(); }} />
+      </Suspense>
+    </ModalErrorBoundary>}
   </>;
   if (!started || guard === 'signing-out') return <main className="ink-launch-overlay folven-window-drag-host">
     <WindowDragRegion />
@@ -1550,9 +1606,24 @@ function PersonalApp({ initialPathname, switchLoginServer, setSwitchLoginServer 
   useEffect(installGlobalWheelRouter, []);
   useEffect(subscribeMainPopoutLifecycle, []);
   useEffect(subscribeMultiWindowPersistence, []);
+  const [startupError, setStartupError] = useState<{ message: string; details: string } | null>(null);
+  const [startupAttempt, setStartupAttempt] = useState(0);
+  const retryStartup = useCallback(() => {
+    setStartupError(null);
+    useInkStore.setState({ persistenceError: null });
+    setStartupAttempt((attempt) => attempt + 1);
+  }, []);
   useEffect(() => {
-    void initializeLibrary().catch((error: unknown) => useInkStore.setState({ persistenceError: String(error) }));
-  }, [authToken, account]);
+    let cancelled = false;
+    setStartupError(null);
+    void initializeLibrary().catch((error: unknown) => {
+      if (cancelled) return;
+      const message = error instanceof Error ? error.message : String(error);
+      useInkStore.setState({ persistenceError: message });
+      setStartupError({ message, details: formatErrorDetails(error) });
+    });
+    return () => { cancelled = true; };
+  }, [authToken, account, startupAttempt]);
   useEffect(() => {
     void restoreHandwritingFont().catch(() => undefined);
     if (runtimeAdapter.platform !== 'tauri') return;
@@ -1656,15 +1727,19 @@ function PersonalApp({ initialPathname, switchLoginServer, setSwitchLoginServer 
         <LiquidPillButton size="sm" onClick={() => setJoinOpen(true)}>加入协作</LiquidPillButton>
       </LiquidSurface>
       <div className="ink-collab-shell-content">
-        {navigation.activeShare && <Suspense fallback={<p role="status">正在载入协作房间…</p>}>
-          <SharedWorkspaceView key={navigation.activeShare.id} token={navigation.activeShare.token} serverUrl={navigation.activeShare.serverUrl} embedded
-            onOpenWorkspace={(workspaceId) => { void navigation.navigate({ kind: 'workspace', workspaceId }); }} />
-        </Suspense>}
+        {navigation.activeShare && <SharedViewErrorBoundary resetKey={navigation.activeShare.id}
+          onClose={() => { void navigation.closeShare(navigation.activeShare!.id); }}>
+          <Suspense fallback={<p role="status">正在载入协作房间…</p>}>
+            <SharedWorkspaceView key={navigation.activeShare.id} token={navigation.activeShare.token} serverUrl={navigation.activeShare.serverUrl} embedded
+              onOpenWorkspace={(workspaceId) => { void navigation.navigate({ kind: 'workspace', workspaceId }); }} />
+          </Suspense>
+        </SharedViewErrorBoundary>}
       </div>
     </div> : <AppWorkspace onImport={importFile} prepareSource={prepareSource} pptxToast={pptxToast} onDismissPptxToast={dismissPptxToast}
       filter={navigation.filter} navigateLibrary={navigation.navigateLibrary} onJoinCollab={() => setJoinOpen(true)}
       onJoinLink={navigation.join} collaborationTabs={collaborationTabs}
-      switchLoginServer={switchLoginServer} setSwitchLoginServer={setSwitchLoginServer} />}
+      switchLoginServer={switchLoginServer} setSwitchLoginServer={setSwitchLoginServer}
+      startupError={startupError} onRetryStartup={retryStartup} />}
     {joinOpen && <JoinCollabModal onClose={() => setJoinOpen(false)} onJoin={navigation.join} />}
     {activeBackupImport && <Dialog title="导入 .inkos 备份" className="ink-compact-dialog" onClose={() => setBackupImport(null)}
       subtitle={<div className="truncate">{activeBackupImport.files.length === 1 ? activeBackupImport.files[0].name : `${activeBackupImport.files.length} 份备份`}</div>}>

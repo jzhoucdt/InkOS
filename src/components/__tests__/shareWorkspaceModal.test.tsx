@@ -482,7 +482,7 @@ describe('ShareWorkspaceModal', () => {
       spotlight: { type: 'spotlight', clientId: participant.clientId, color: participant.color, userName: participant.nickname, timestamp: 1 },
       followers: [participant.clientId],
     }));
-    expect(control('follower-count').textContent).toBe('有 1 人正在跟随你');
+    expect(control('follower-count').textContent).toBe('正在跟随：1 人');
     expect(control('spotlight-toast').textContent).toContain('晓晓 正在演示');
     await act(() => control('spotlight-follow').click());
     expect(control('spotlight-toast')).toBeNull();
