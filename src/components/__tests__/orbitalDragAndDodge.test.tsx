@@ -103,6 +103,7 @@ function areaOfOverlap(a: ViewportRect, b: ViewportRect) {
 let workspace: DOMRect;
 let sidebar: DOMRect;
 let pdfPane: DOMRect;
+let webPane: DOMRect;
 
 beforeEach(() => {
   window.localStorage.removeItem(PEN_WHEEL_STORAGE_KEY);
@@ -114,6 +115,7 @@ beforeEach(() => {
   workspace = new DOMRect(0, 0, 1000, 800);
   sidebar = new DOMRect();
   pdfPane = workspace;
+  webPane = new DOMRect();
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
   vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener: noop, removeEventListener: noop }));
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
@@ -122,6 +124,7 @@ beforeEach(() => {
     if (this.matches('.ink-workspace')) return workspace;
     if (this.matches('.ink-top-bar')) return new DOMRect(0, 0, workspace.width, 64);
     if (this.matches('#workspace-explorer')) return sidebar;
+    if (this.matches('.web-pane-workspace')) return webPane;
     if (this.matches('.pdf-scroll-stage')) return pdfPane;
     if (this.matches('.pdf-quick-jump')) {
       const dodge = Number.parseFloat(this.style.getPropertyValue('--pdf-jump-dodge-x')) || 0;
@@ -532,5 +535,64 @@ describe('page bar obstacle solver', () => {
     expect(offset).toBe(56);
     const dodge = { ...bar, left: bar.left + offset, right: bar.right + offset };
     expect(rects.map((rect) => areaOfOverlap(dodge, rect))).toEqual([0, 0]);
+  });
+});
+
+describe('web pane native child webview dodging', () => {
+  it('keeps the orbital wheel, controls, and collapsed compact orb inside the left PDF pane when a right WebPane is open', () => {
+    webPane = new DOMRect(500, 64, 500, 736);
+    mount(<section className="web-pane-workspace" />);
+
+    expect(element<HTMLElement>('.rpw-stage').style.right).toBe('500px');
+    expect(element<HTMLElement>('.rpw-controls').style.left).toBe('24px');
+    expect(obstacle().union.right).toBeLessThanOrEqual(500);
+
+    // Collapsing the wheel must keep the restore orb strictly inside the left PDF pane,
+    // never occluded behind the right-side native child WebView.
+    fireEvent.click(element('.rpw-collapse'));
+    expect(document.querySelector('.rpw-controls')).toBeNull();
+    const compactOrb = element<HTMLButtonElement>('.rpw-compact-orb');
+    expect(element<HTMLElement>('.rpw-stage').style.right).toBe('500px');
+    expect(obstacle().cx).toBeLessThan(500);
+    expect(obstacle().union.right).toBeLessThanOrEqual(500);
+
+    // Clicking the visible compact orb restores both the wheel and the 3 controls.
+    fireEvent.click(compactOrb);
+    expect(element('.rpw-controls')).toBeTruthy();
+    expect(element<HTMLElement>('.rpw-stage').style.right).toBe('500px');
+
+    // Mirroring keeps both the wheel (left) and the 3 controls (right of PDF pane) out of the WebPane.
+    fireEvent.click(screen.getByRole('button', { name: '切换左手 / 右手镜像' }));
+    expect(element<HTMLElement>('.rpw-stage').style.left).toBe('0px');
+    expect(element<HTMLElement>('.rpw-controls').style.right).toBe('524px');
+  });
+
+  it('clamps a previously persisted right-edge wheel anchor inside the left PDF pane on reload', () => {
+    const legacyRightAnchor = snapOrbCenterToEdges(952, 752, safe, 1).anchor;
+    saveStoredWheelAnchor(legacyRightAnchor);
+    webPane = new DOMRect(500, 64, 500, 736);
+    mount(<section className="web-pane-workspace" />);
+
+    expect(obstacle().cx).toBeLessThan(500);
+    expect(obstacle().union.right).toBeLessThanOrEqual(500);
+
+    fireEvent.click(element('.rpw-collapse'));
+    expect(element('.rpw-compact-orb')).toBeTruthy();
+    expect(obstacle().cx).toBeLessThan(500);
+  });
+
+  it('lifts the wheel, controls, and compact orb above a full-width bottom WebPane without collapsing scale', () => {
+    webPane = new DOMRect(0, 440, 1000, 360);
+    mount(<section className="web-pane-workspace" />);
+
+    expect(element<HTMLElement>('.rpw-stage').style.bottom).toBe('360px');
+    expect(element<HTMLElement>('.rpw-controls').style.bottom).toBe('384px');
+    expect(obstacle().cy).toBeLessThan(440);
+    expect(obstacle().union.bottom).toBeLessThanOrEqual(440);
+
+    fireEvent.click(element('.rpw-collapse'));
+    expect(element('.rpw-compact-orb')).toBeTruthy();
+    expect(element<HTMLElement>('.rpw-stage').style.bottom).toBe('360px');
+    expect(obstacle().cy).toBeLessThan(440);
   });
 });
