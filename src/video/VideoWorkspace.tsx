@@ -27,7 +27,7 @@ const rates = [0.5, 0.75, 1, 1.25, 1.5, 2, 2.5, 3].map((value) => ({
 const AUTO_HIDE_MS = 2500;
 const mediaEvents = [
   'loadedmetadata', 'durationchange', 'canplay', 'progress', 'timeupdate', 'seeked',
-  'play', 'pause', 'ended', 'ratechange', 'volumechange', 'error', 'click',
+  'play', 'pause', 'ended', 'ratechange', 'volumechange', 'error', 'stalled', 'waiting', 'click',
 ];
 
 export function playbackConfig() {
@@ -92,6 +92,8 @@ function VideoPlayer({ workspaceId, paneId, resource, readOnly, getCanvasCenter,
   const stream = useRef<ReturnType<typeof createExternalVideoRangeSource> | ReturnType<typeof createVideoRangeSource> | null>(null);
   const pendingJump = useRef<number | undefined>(undefined);
   const resumeApplied = useRef(false);
+  const recoveryTime = useRef<number | null>(null);
+  const lastValidTime = useRef(0);
   const lastSavedAt = useRef(0);
   const lastPosition = useRef<{ currentTime: number; duration: number; ended: boolean }>({
     currentTime: 0, duration: 0, ended: false,
@@ -188,6 +190,8 @@ function VideoPlayer({ workspaceId, paneId, resource, readOnly, getCanvasCenter,
 
   const persistPosition = useCallback((currentTime: number, totalDuration: number, force = false) => {
     if (!Number.isFinite(currentTime) || currentTime < 0) return;
+    if (currentTime === 0 && lastValidTime.current > 0) return;
+    if (currentTime > 0) lastValidTime.current = currentTime;
     const validDuration = Number.isFinite(totalDuration) && totalDuration > 0 ? totalDuration : 0;
     if (isNearVideoEnd(currentTime, validDuration)) {
       lastPosition.current = { currentTime: 0, duration: validDuration, ended: true };
@@ -202,6 +206,28 @@ function VideoPlayer({ workspaceId, paneId, resource, readOnly, getCanvasCenter,
     saveVideoResumePosition(resumeKeys, currentTime, validDuration);
   }, [resumeKeys]);
 
+  const captureResumeTime = useCallback(() => {
+    const video = player.current;
+    const currentTime = video && Number.isFinite(video.currentTime) && video.currentTime > 0
+      ? video.currentTime
+      : lastValidTime.current || lastPosition.current.currentTime;
+    const totalDuration = video && Number.isFinite(video.duration) ? video.duration : lastPosition.current.duration;
+    if (currentTime > 0) {
+      recoveryTime.current = currentTime;
+      persistPosition(currentTime, totalDuration, true);
+    }
+    return currentTime;
+  }, [persistPosition]);
+
+  useEffect(() => {
+    if (!playing) return;
+    const timer = window.setInterval(() => {
+      const video = player.current;
+      if (video && video.currentTime > 0) persistPosition(video.currentTime, video.duration, true);
+    }, 3000);
+    return () => window.clearInterval(timer);
+  }, [persistPosition, playing]);
+
   useEffect(() => {
     const flush = () => {
       const video = player.current;
@@ -210,6 +236,8 @@ function VideoPlayer({ workspaceId, paneId, resource, readOnly, getCanvasCenter,
           clearVideoResumePosition(resumeKeys);
         } else if (video.currentTime > 0) {
           saveVideoResumePosition(resumeKeys, video.currentTime, video.duration);
+        } else if (lastValidTime.current > 0) {
+          saveVideoResumePosition(resumeKeys, lastValidTime.current, lastPosition.current.duration);
         }
         return;
       }
@@ -285,9 +313,11 @@ function VideoPlayer({ workspaceId, paneId, resource, readOnly, getCanvasCenter,
   function applySavedResume(video: HTMLVideoElement) {
     if (resumeApplied.current) return;
     resumeApplied.current = true;
-    const saved = readVideoResumePosition(resumeKeys, video.duration);
+    const saved = recoveryTime.current ?? readVideoResumePosition(resumeKeys, video.duration);
+    recoveryTime.current = null;
     if (saved === null) return;
     video.currentTime = saved;
+    lastValidTime.current = saved;
     setTime(saved);
     lastPosition.current = {
       currentTime: saved,
@@ -303,6 +333,8 @@ function VideoPlayer({ workspaceId, paneId, resource, readOnly, getCanvasCenter,
       video.currentTime = 0;
     }
     setTime(0);
+    recoveryTime.current = null;
+    lastValidTime.current = 0;
     lastPosition.current = { currentTime: 0, duration: video?.duration ?? duration, ended: true };
     clearVideoResumePosition(resumeKeys);
     setResumeToast(null);
@@ -360,6 +392,8 @@ function VideoPlayer({ workspaceId, paneId, resource, readOnly, getCanvasCenter,
   }
 
   function resetSource() {
+    captureResumeTime();
+    resumeApplied.current = false;
     dropStandby();
     const entry = pooled.current;
     if (entry) {
@@ -432,6 +466,8 @@ function VideoPlayer({ workspaceId, paneId, resource, readOnly, getCanvasCenter,
     if (!url) return;
     if (video.crossOrigin && /^https?:/.test(url)
       && (!provider || new URL(url).origin !== window.location.origin)) {
+      captureResumeTime();
+      resumeApplied.current = false;
       video.removeAttribute('crossorigin');
       video.load();
       return;
@@ -465,6 +501,9 @@ function VideoPlayer({ workspaceId, paneId, resource, readOnly, getCanvasCenter,
         updateBuffered(target);
         setDuration(Number.isFinite(target.duration) ? target.duration : 0);
         break;
+      case 'canplay':
+        if (!jump(target)) applySavedResume(target);
+        break;
       case 'durationchange': setDuration(Number.isFinite(target.duration) ? target.duration : 0); break;
       case 'progress': updateBuffered(target); break;
       case 'timeupdate': updateTime(target); break;
@@ -474,6 +513,12 @@ function VideoPlayer({ workspaceId, paneId, resource, readOnly, getCanvasCenter,
         setPlaying(false);
         persistPosition(target.currentTime, target.duration, true);
         break;
+      case 'stalled':
+      case 'waiting':
+      case 'error':
+        captureResumeTime();
+        if (type === 'error') handleMediaError(target);
+        break;
       case 'ended':
         setPlaying(false);
         lastPosition.current = { currentTime: 0, duration: Number.isFinite(target.duration) ? target.duration : 0, ended: true };
@@ -482,7 +527,6 @@ function VideoPlayer({ workspaceId, paneId, resource, readOnly, getCanvasCenter,
         break;
       case 'ratechange':
       case 'volumechange': updateAudio(target); break;
-      case 'error': handleMediaError(target); break;
       case 'click':
         if (target.paused) play(target);
         else target.pause();
@@ -506,6 +550,7 @@ function VideoPlayer({ workspaceId, paneId, resource, readOnly, getCanvasCenter,
     if (video.volume !== volume) video.volume = volume;
     if (video.muted !== muted) video.muted = muted;
     resumeApplied.current = Boolean(src && (currentTime > 0 || video.readyState));
+    lastValidTime.current = currentTime > 0 ? currentTime : lastValidTime.current;
     lastSavedAt.current = 0;
     setHasSource(Boolean(src));
     setTime(video.currentTime);
@@ -515,6 +560,7 @@ function VideoPlayer({ workspaceId, paneId, resource, readOnly, getCanvasCenter,
     updateBuffered(video);
     if (wasPlaying && video.paused) play(video);
     return () => {
+      captureResumeTime();
       for (const event of mediaEvents) container.removeEventListener(event, receive, true);
       dropStandby();
       releaseVideoElement(poolKey, entry);
@@ -526,7 +572,7 @@ function VideoPlayer({ workspaceId, paneId, resource, readOnly, getCanvasCenter,
       player.current = null;
       pooled.current = null;
     };
-  }, [poolKey, resumeKeys]);
+  }, [captureResumeTime, poolKey, resumeKeys]);
 
   const autoHide = playing && !error && !desktopRequired && !overlayHovered && !scrubbing && !speedOpen;
   const revealControls = useCallback(() => {
@@ -720,7 +766,8 @@ function VideoPlayer({ workspaceId, paneId, resource, readOnly, getCanvasCenter,
             setVolume(value);
             setMuted(false);
           }} />
-        <LiquidSelect value={String(rate)} aria-label="播放速度" size="sm" options={rates} onChange={(selected) => {
+        <LiquidSelect value={String(rate)} aria-label="播放速度" size="sm" className="video-speed-select-trigger"
+          menuClassName="video-speed-select-menu" options={rates} onChange={(selected) => {
           const value = Number(selected);
           if (player.current) player.current.playbackRate = value;
           setRate(value);

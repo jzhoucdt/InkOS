@@ -46,7 +46,7 @@
   --orb-origin: 48px calc(100% - 48px);
 }
 .rpw-stage, .orb-plane { position: absolute; pointer-events: none; }
-.rpw-stage[data-positioned="true"] { transition: left 240ms var(--orb-spring), top 240ms var(--orb-spring); }
+.rpw-root[data-position-transition-ready="true"] .rpw-stage[data-positioned="true"] { transition: left 240ms var(--orb-spring), top 240ms var(--orb-spring); }
 .rpw-root[data-dragging="true"] .rpw-stage { transition: none; }
 .orb-plane { right: 0; bottom: 0; transform-origin: bottom right; }
 .rpw-root[data-mirrored="true"] .orb-plane { right: auto; left: 0; transform-origin: bottom left; }
