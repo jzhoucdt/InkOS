@@ -20,6 +20,8 @@ mod ocr_sidecar;
 mod updater;
 #[cfg(desktop)]
 mod web_pane;
+#[cfg(any(target_os = "windows", test))]
+mod win_menu_guard;
 
 /// A tile rectangle in raster pixels for a zero-based PDF page.
 pub struct PdfTileRequest {
@@ -453,6 +455,10 @@ pub fn run() {
         .manage(updater::StagedUpdateState::default())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
+            #[cfg(target_os = "windows")]
+            if let Some(main_window) = app.get_window("main") {
+                win_menu_guard::install(&main_window);
+            }
             setup_tray(app)?;
             Ok(())
         })
