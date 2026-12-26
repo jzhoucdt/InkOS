@@ -43,7 +43,7 @@ import { acquireActiveLasso, getActiveLassoOwner, isOtherLassoActive, releaseAct
 import { CanvasStrokeIndex } from './canvasStrokeIndex';
 import { createNibLocateState, resetNibLocate, shouldLocateNib } from './nibLocate';
 import { createCanvasImage, copySelection, readClipboard, renderRegionCopyPng, renderSelectionCopyPng } from './clipboard';
-import { stageSelectionNativeDrag, startSelectionNativeDrag, type StagedSelectionDrag } from './selectionNativeDrag';
+import { isNativeSelectionDragActive, stageSelectionNativeDrag, startSelectionNativeDrag, type StagedSelectionDrag } from './selectionNativeDrag';
 import { isWithinStationarySlop, selectionLiftTiming } from './selectionLift';
 import { isEditing, useCanvasTargetInteraction, type CanvasCommands } from './canvasInteraction';
 import { CollabOverlay } from './CollabOverlay';
@@ -2427,7 +2427,10 @@ function InkCanvasTarget({ targetId, paper: configuredPaper, artboard, initialOr
         suppressLostCaptureRef.current = true;
         const canvas = root.current;
         if (canvas?.hasPointerCapture?.(event.pointerId)) canvas.releasePointerCapture(event.pointerId);
-        if (isTauri()) setHideLiftGhost(true);
+        if (isTauri()) {
+          if (liftGhost.current) { liftGhost.current.style.visibility = 'hidden'; liftGhost.current.style.display = 'none'; }
+          setHideLiftGhost(true);
+        }
         current.lifted = true;
         gesture.current = null;
         pointerId.current = null;
@@ -2436,6 +2439,7 @@ function InkCanvasTarget({ targetId, paper: configuredPaper, artboard, initialOr
         const rectCenterX = (current.startClient!.x + origin.x) / 2;
         const rectCenterY = (current.startClient!.y + origin.y) / 2;
         const result = await startSelectionNativeDrag({ blob, stagedId: staged?.stagedId, pointerType: event.pointerType as 'mouse' | 'pen' | 'touch',
+          originClientX: rectCenterX, originClientY: rectCenterY,
           originScreenX: (window.screenX + rectCenterX) * dpr, originScreenY: (window.screenY + rectCenterY) * dpr,
           previewWidth: region.maxX - region.minX, previewHeight: region.maxY - region.minY, dpr });
         if (result === 'copied') notify('已复制选区图片，可直接粘贴');
@@ -2443,6 +2447,7 @@ function InkCanvasTarget({ targetId, paper: configuredPaper, artboard, initialOr
         if (!controller.signal.aborted) notify('无法分享选区图片');
       } finally {
         suppressLostCaptureRef.current = false;
+        if (liftGhost.current) liftGhost.current.style.display = '';
         setSelectionLifted(false);
         setHideLiftGhost(false);
         setLiftGhostUrl(null);
@@ -2813,7 +2818,10 @@ function InkCanvasTarget({ targetId, paper: configuredPaper, artboard, initialOr
           const captureTarget = liftCapture.current as (Element & { hasPointerCapture?: (id: number) => boolean; releasePointerCapture?: (id: number) => void }) | null;
           if (captureTarget?.hasPointerCapture?.(e.pointerId)) captureTarget.releasePointerCapture?.(e.pointerId);
           liftCapture.current = null;
-          if (isTauri()) setHideLiftGhost(true);
+          if (isTauri()) {
+            if (liftGhost.current) { liftGhost.current.style.visibility = 'hidden'; liftGhost.current.style.display = 'none'; }
+            setHideLiftGhost(true);
+          }
           active.nativeStarted = true;
           const dpr = window.devicePixelRatio || 1;
           const rootRect = root.current?.getBoundingClientRect();
@@ -2821,6 +2829,7 @@ function InkCanvasTarget({ targetId, paper: configuredPaper, artboard, initialOr
           const originClientX = rootRect ? rootRect.left + boxMid.x : origin?.clientX;
           const originClientY = rootRect ? rootRect.top + boxMid.y : origin?.clientY;
           const result = await startSelectionNativeDrag({ blob, stagedId: staged?.stagedId, pointerType: origin?.pointerType as 'mouse' | 'pen' | 'touch',
+            originClientX, originClientY,
             originScreenX: originClientX !== undefined ? (window.screenX + originClientX) * dpr : undefined,
             originScreenY: originClientY !== undefined ? (window.screenY + originClientY) * dpr : undefined,
             previewWidth: currentBox.maxX - currentBox.minX, previewHeight: currentBox.maxY - currentBox.minY, dpr });
@@ -2829,6 +2838,7 @@ function InkCanvasTarget({ targetId, paper: configuredPaper, artboard, initialOr
           if (!controller.signal.aborted) notify('无法分享选区图片');
         } finally {
           suppressLostCaptureRef.current = false;
+          if (liftGhost.current) liftGhost.current.style.display = '';
           if (sequence === liftSequence.current) {
             if (gesture.current === current) {
               gesture.current = null;
@@ -2868,6 +2878,7 @@ function InkCanvasTarget({ targetId, paper: configuredPaper, artboard, initialOr
   }
 
   function drop(e: DragEvent): void {
+    if (isNativeSelectionDragActive()) { e.preventDefault(); e.stopPropagation(); return; }
     if (e.dataTransfer.types?.includes(PDF_PAGE_FRAME_MIME)) {
       e.preventDefault();
       e.stopPropagation();
@@ -3087,6 +3098,7 @@ function InkCanvasTarget({ targetId, paper: configuredPaper, artboard, initialOr
     }}
     onContextMenuCapture={(e) => {
       if (e.target instanceof Element && e.target.closest('.spatial-badge')) return;
+      if (!selectionLifted && !isNativeSelectionDragActive()) return;
       e.preventDefault();
       e.stopPropagation();
     }}
@@ -3125,6 +3137,7 @@ function InkCanvasTarget({ targetId, paper: configuredPaper, artboard, initialOr
       else makeNote(at);
     }}
     onDragOver={(e) => {
+      if (isNativeSelectionDragActive()) return;
       if (!editsBlocked && !finite && linkContext && e.dataTransfer.types.includes(PDF_PAGE_FRAME_MIME)) {
         e.preventDefault();
         e.dataTransfer.dropEffect = 'copy';

@@ -8,6 +8,7 @@ import type { PaperPattern } from '../types/ink';
 import { computeFlipTransform, prefersReducedMotion, triggerWorkspaceExpandTransition } from './workspaceTransitionMotion';
 import type { RectLike } from './workspaceTransitionMotion';
 import { useNativeWebPaneOverlayFreeze } from '../web/nativePaneOverlayFreeze';
+import { isNativeSelectionDragActive } from '../canvas/selectionNativeDrag';
 import './workspaceInitMorphCard.css';
 
 const defaultTitle = '未命名工作区';
@@ -202,6 +203,7 @@ export function WorkspaceInitMorphCard({ originRect, activeFolderId = null, onCl
           <div className="ink-workspace-init-field">
             <span>添加初始文件</span>
             <div className="ink-workspace-init-drop" data-dragging={draggingFiles} onDragOver={(event) => {
+              if (isNativeSelectionDragActive()) return;
               if (!event.dataTransfer.types.includes('Files')) return;
               event.preventDefault();
               event.stopPropagation();
@@ -210,6 +212,7 @@ export function WorkspaceInitMorphCard({ originRect, activeFolderId = null, onCl
             }} onDragLeave={(event) => {
               if (!(event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget))) setDraggingFiles(false);
             }} onDrop={(event) => {
+              if (isNativeSelectionDragActive()) { event.preventDefault(); event.stopPropagation(); return; }
               event.preventDefault();
               event.stopPropagation();
               setDraggingFiles(false);

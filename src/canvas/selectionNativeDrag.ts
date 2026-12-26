@@ -1,4 +1,64 @@
 import { invoke, isTauri } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
+
+const listeners = new Set<(active: boolean) => void>();
+let active = false;
+let generation = 0;
+let settleTimer: ReturnType<typeof setTimeout> | null = null;
+let nativeSubscriptionStarted = false;
+
+function publish(next: boolean) {
+  if (active === next) return;
+  active = next;
+  listeners.forEach((listener) => listener(active));
+}
+
+function beginNativeSelectionDrag() {
+  generation += 1;
+  if (settleTimer) clearTimeout(settleTimer);
+  settleTimer = null;
+  publish(true);
+}
+
+function endNativeSelectionDrag() {
+  const settledGeneration = ++generation;
+  if (settleTimer) clearTimeout(settleTimer);
+  settleTimer = setTimeout(() => {
+    if (generation === settledGeneration) publish(false);
+    settleTimer = null;
+  }, 300);
+}
+
+export function isNativeSelectionDragActive(): boolean {
+  return active;
+}
+
+export function subscribeNativeSelectionDrag(listener: (active: boolean) => void): () => void {
+  listeners.add(listener);
+  listener(active);
+  if (!nativeSubscriptionStarted && isTauri()) {
+    nativeSubscriptionStarted = true;
+    try {
+      void listen<boolean>('inkos://native-selection-drag-state', (event) => {
+        if (event.payload) beginNativeSelectionDrag();
+        else endNativeSelectionDrag();
+      }).catch(() => {
+        nativeSubscriptionStarted = false;
+      });
+    } catch {
+      nativeSubscriptionStarted = false;
+    }
+  }
+  return () => listeners.delete(listener);
+}
+
+export function resetNativeSelectionDragStateForTests() {
+  if (settleTimer) clearTimeout(settleTimer);
+  settleTimer = null;
+  generation += 1;
+  active = false;
+  listeners.forEach((listener) => listener(false));
+}
 
 export interface StagedSelectionDrag {
   stagedId: string;
@@ -11,6 +71,8 @@ export interface StartSelectionNativeDragOptions {
   pointerType?: 'mouse' | 'pen' | 'touch';
   originScreenX?: number;
   originScreenY?: number;
+  originClientX?: number;
+  originClientY?: number;
   previewWidth?: number;
   previewHeight?: number;
   dpr?: number;
@@ -62,12 +124,15 @@ export async function startSelectionNativeDrag(input: Blob | StartSelectionNativ
   const options = input instanceof Blob ? { blob: input } : input;
   const { blob } = options;
   if (isTauri()) {
+    beginNativeSelectionDrag();
     try {
       const request = {
         ...(options.stagedId ? { stagedId: options.stagedId } : { pngBase64: await blobBase64(blob) }),
         pointerType: options.pointerType,
         originScreenX: options.originScreenX,
         originScreenY: options.originScreenY,
+        originClientX: options.originClientX,
+        originClientY: options.originClientY,
         previewWidth: options.previewWidth,
         previewHeight: options.previewHeight,
         dpr: options.dpr,
@@ -77,6 +142,8 @@ export async function startSelectionNativeDrag(input: Blob | StartSelectionNativ
       if (result.status === 'busy') return 'cancelled';
     } catch {
       // Browser clipboard remains available when native drag cannot start.
+    } finally {
+      endNativeSelectionDrag();
     }
   }
   await copyPng(blob);

@@ -4,7 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const { invoke, isTauri } = vi.hoisted(() => ({ invoke: vi.fn(), isTauri: vi.fn() }));
 vi.mock('@tauri-apps/api/core', () => ({ isTauri, invoke }));
 
-import { stageSelectionNativeDrag, startSelectionNativeDrag } from '../selectionNativeDrag';
+import { isNativeSelectionDragActive, resetNativeSelectionDragStateForTests, stageSelectionNativeDrag, startSelectionNativeDrag,
+  subscribeNativeSelectionDrag } from '../selectionNativeDrag';
 
 describe('selection native drag payload', () => {
   let clipboardDescriptor: PropertyDescriptor | undefined;
@@ -14,9 +15,29 @@ describe('selection native drag payload', () => {
     isTauri.mockReturnValue(true);
   });
   afterEach(() => {
+    resetNativeSelectionDragStateForTests();
+    vi.useRealTimers();
     if (clipboardDescriptor) Object.defineProperty(navigator, 'clipboard', clipboardDescriptor);
     else Reflect.deleteProperty(navigator, 'clipboard');
     vi.unstubAllGlobals();
+  });
+
+  it('publishes synchronous drag state and keeps a 300ms grace window after settlement', async () => {
+    vi.useFakeTimers();
+    const transitions: boolean[] = [];
+    const unsubscribe = subscribeNativeSelectionDrag((active) => transitions.push(active));
+    const blob = new Blob(['png'], { type: 'image/png' });
+    const drag = startSelectionNativeDrag({ blob, stagedId: 'staged-1', originClientX: 42, originClientY: 24 });
+    expect(isNativeSelectionDragActive()).toBe(true);
+    await drag;
+    expect(invoke.mock.calls[0][1].request).toEqual(expect.objectContaining({ originClientX: 42, originClientY: 24 }));
+    expect(isNativeSelectionDragActive()).toBe(true);
+    await vi.advanceTimersByTimeAsync(299);
+    expect(isNativeSelectionDragActive()).toBe(true);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(isNativeSelectionDragActive()).toBe(false);
+    expect(transitions).toEqual([false, true, false]);
+    unsubscribe();
   });
 
   it('sends valid base64 for large PNG blobs without internal chunk padding', async () => {
