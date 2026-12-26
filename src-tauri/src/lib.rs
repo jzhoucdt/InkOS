@@ -75,6 +75,8 @@ struct RuntimeInfo {
 
 #[tauri::command]
 fn exit_app(app: tauri::AppHandle) {
+    #[cfg(windows)]
+    native_drag::cancel_active_drag();
     app.exit(0);
 }
 
@@ -96,8 +98,8 @@ fn validate_external_url(raw: &str) -> Result<url::Url, String> {
         return Err("URL 不得包含控制字符或空白字符".to_owned());
     }
     let parsed = url::Url::parse(trimmed).map_err(|_| "URL 格式无效".to_owned())?;
-    let local_http = parsed.scheme() == "http"
-        && matches!(parsed.host_str(), Some("localhost" | "127.0.0.1"));
+    let local_http =
+        parsed.scheme() == "http" && matches!(parsed.host_str(), Some("localhost" | "127.0.0.1"));
     if parsed.scheme() != "https" && !local_http {
         return Err("外部 URL 必须使用 HTTPS".to_owned());
     }
@@ -465,6 +467,8 @@ pub fn run() {
                 if window.label() != "main" {
                     return;
                 }
+                #[cfg(windows)]
+                native_drag::cancel_active_drag();
                 api.prevent_close();
                 let settings = window.state::<TraySettings>();
                 if should_hide_to_tray_on_close(window.label(), settings.is_enabled()) {
