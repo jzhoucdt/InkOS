@@ -13,6 +13,7 @@ services:
       DATABASE_URL: ${DATABASE_URL:-}
       INKOS_BLOB_DIR: ${INKOS_BLOB_DIR:-/data/blobs}
       INKOS_STATIC_DIR: ${INKOS_STATIC_DIR:-/app/dist}
+      INKOS_STATIC_CDN_BASE_URL: ${INKOS_STATIC_CDN_BASE_URL:-}
       INKOS_UVICORN_WORKERS: ${INKOS_UVICORN_WORKERS:-1}
       # Comma-separated proxy IPs or CIDRs. Empty: ignore forwarded IPs for share rate limits.
       INKOS_TRUSTED_PROXY_CIDRS: "${INKOS_TRUSTED_PROXY_CIDRS:-}"

@@ -2,7 +2,11 @@
 
 from functools import lru_cache
 from ipaddress import IPv4Network, IPv6Network, ip_network
+import logging
 import os
+from urllib.parse import urlsplit
+
+logger = logging.getLogger(__name__)
 
 
 # Keep these values available to health probes and desktop compatibility gates.
@@ -36,6 +40,35 @@ def web_video_proxy_allowed(mode: str, allowed_for_user: bool, role: str | None)
     if not allowed_for_user or mode == "disabled":
         return False
     return mode == "all" or (mode == "owner_only" and role == "owner")
+
+
+def normalize_static_cdn_base_url(value: str | None) -> str | None:
+    """Validate and normalize an optional CDN/OSS base URL for immutable static assets."""
+    raw = (value or "").strip()
+    if not raw:
+        return None
+    try:
+        parsed = urlsplit(raw)
+    except ValueError:
+        logger.warning("Ignoring invalid INKOS_STATIC_CDN_BASE_URL")
+        return None
+    if (parsed.scheme.lower() not in {"http", "https"}
+            or not parsed.hostname
+            or parsed.username is not None
+            or parsed.password is not None
+            or parsed.query
+            or parsed.fragment):
+        logger.warning("Ignoring invalid INKOS_STATIC_CDN_BASE_URL: must be an http(s) URL without credentials, query, or fragment")
+        return None
+    scheme = parsed.scheme.lower()
+    netloc = parsed.netloc.lower()
+    path = parsed.path.rstrip("/")
+    return f"{scheme}://{netloc}{path}"
+
+
+def static_cdn_base_url() -> str | None:
+    """Return the configured CDN/OSS base URL for immutable static assets, or None if unset/invalid."""
+    return normalize_static_cdn_base_url(os.environ.get("INKOS_STATIC_CDN_BASE_URL"))
 
 
 @lru_cache(maxsize=16)
