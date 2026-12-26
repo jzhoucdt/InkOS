@@ -5,11 +5,14 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CanvasInteractionProvider } from '../../canvas/canvasInteraction';
+import * as clipboard from '../../canvas/clipboard';
+import * as nativeDrag from '../../canvas/selectionNativeDrag';
 import { inkDb } from '../../db/inkDb';
 import { clipLinkId, createClipSpatialLink } from '../../store/spatialLinks';
 import { useInkStore } from '../../store/useInkStore';
 import type { CanvasTargetId, PdfClipCard, Stroke } from '../../types/ink';
 import { computeClipCaptureScale } from '../pdfClipCapture';
+import * as clipCapture from '../pdfClipCapture';
 import { loadPdf } from '../pdfLoader';
 import { PdfPageFrame } from '../PdfPageFrame';
 import { MAX_PDF_POOL_PIXELS, MAX_PDF_RASTER_IN_FLIGHT, MAX_PDF_RASTER_PIXELS, pdfRasterPool, PdfRasterPriority } from '../pdfRasterPool';
@@ -152,6 +155,53 @@ describe('PDF page clip capture', () => {
       }
     } finally {
       await act(() => root.unmount());
+    }
+  });
+
+  it('lifts a stationary clip region at B with the PDF substrate before native drag', async () => {
+    useInkStore.setState({ clipMode: true });
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    vi.stubGlobal('devicePixelRatio', 2);
+    vi.useFakeTimers();
+    const mount = document.createElement('div');
+    const root = createRoot(mount);
+    const { pdf } = createPdf(1);
+    const png = new Blob(['pdf-region'], { type: 'image/png' });
+    const substrateSpy = vi.spyOn(clipCapture, 'capturePdfRegionToDataUrl').mockResolvedValue(imageDataUrl);
+    const renderSpy = vi.spyOn(clipboard, 'renderRegionCopyPng').mockResolvedValue(png);
+    const stageSpy = vi.spyOn(nativeDrag, 'stageSelectionNativeDrag').mockResolvedValue({ stagedId: 'pdf-stage', path: 'C:/Temp/pdf.png' });
+    let finishNative!: (result: 'dropped') => void;
+    const dragSpy = vi.spyOn(nativeDrag, 'startSelectionNativeDrag').mockImplementation(() =>
+      new Promise((resolve) => { finishNative = resolve; }));
+    try {
+      await act(() => root.render(<CanvasInteractionProvider onOpenPdf={noop}>
+        <PdfPageFrame pdf={pdf} docId="clip-lift" pageNumber={1} isActive orderedPage={{ id: 1 }}
+          frame={{ top: 0, contentWidth: 640.4, contentHeight: 320.2, width: 640.4, height: 320.2 }} zoom={1.25} marginPx={0}
+          pulse={null} onPulseEnd={noop} onMeasure={noop} onActivate={noop} onPan={noop} onZoomChange={noop}
+          onReadingStateChange={noop} onClip={noop} onClipSource={noop} />
+      </CanvasInteractionProvider>));
+      await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+      const overlay = mount.querySelector<HTMLDivElement>('.pdf-clip-overlay')!;
+      Object.assign(overlay, { setPointerCapture: noop, releasePointerCapture: noop,
+        getBoundingClientRect: () => new DOMRect(0, 0, 640.4, 320.2) });
+      const pointer = (type: string, x: number, y: number) => overlay.dispatchEvent(new PointerEvent(type, {
+        bubbles: true, cancelable: true, button: 0, buttons: type === 'pointerup' ? 0 : 1,
+        pointerType: 'mouse', pointerId: 7, clientX: x, clientY: y,
+      }));
+      act(() => { pointer('pointerdown', 20, 30); pointer('pointermove', 50, 60); });
+      await act(async () => { vi.advanceTimersByTime(380); await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); });
+      expect(substrateSpy).toHaveBeenCalledWith(pdf, expect.any(Object), expect.objectContaining({ minX: 25, minY: 37.5, maxX: 62.5, maxY: 75 }), 2,
+        expect.any(AbortSignal), expect.any(Function));
+      expect(renderSpy).toHaveBeenCalledWith(expect.objectContaining({ minX: 25, minY: 37.5, maxX: 62.5, maxY: 75 }),
+        expect.any(Object), expect.objectContaining({ padding: 0, substrate: expect.objectContaining({ imageDataUrl }) }));
+      expect(stageSpy).toHaveBeenCalledWith(png);
+      expect(dragSpy).toHaveBeenCalledWith(expect.objectContaining({ blob: png, stagedId: 'pdf-stage', pointerType: 'mouse' }));
+      expect(mount.querySelector('.ink-lift-ghost')).not.toBeNull();
+      await act(async () => { finishNative('dropped'); await Promise.resolve(); });
+      expect(mount.querySelector('.ink-lift-ghost')).toBeNull();
+    } finally {
+      await act(() => root.unmount());
+      vi.useRealTimers();
     }
   });
 

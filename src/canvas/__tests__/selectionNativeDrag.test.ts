@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const { invoke, isTauri } = vi.hoisted(() => ({ invoke: vi.fn(), isTauri: vi.fn() }));
 vi.mock('@tauri-apps/api/core', () => ({ isTauri, invoke }));
 
-import { startSelectionNativeDrag } from '../selectionNativeDrag';
+import { stageSelectionNativeDrag, startSelectionNativeDrag } from '../selectionNativeDrag';
 
 describe('selection native drag payload', () => {
   let clipboardDescriptor: PropertyDescriptor | undefined;
@@ -25,9 +25,32 @@ describe('selection native drag payload', () => {
     Object.defineProperty(blob, 'arrayBuffer', { value: async () => bytes.buffer });
     await startSelectionNativeDrag(blob);
 
-    const pngBase64 = invoke.mock.calls[0][1].pngBase64 as string;
+    const pngBase64 = invoke.mock.calls[0][1].request.pngBase64 as string;
     const decoded = Uint8Array.from(atob(pngBase64), (character) => character.charCodeAt(0));
     expect([...decoded]).toEqual([...bytes]);
+  });
+
+  it('stages PNG blobs through the two-stage native command', async () => {
+    invoke.mockResolvedValue({ stagedId: 'staged-1', path: 'C:\\Temp\\selection.png' });
+    const blob = new Blob(['png'], { type: 'image/png' });
+    Object.defineProperty(blob, 'arrayBuffer', { value: async () => new TextEncoder().encode('png').buffer });
+    await expect(stageSelectionNativeDrag(blob)).resolves.toEqual({ stagedId: 'staged-1', path: 'C:\\Temp\\selection.png' });
+    expect(invoke).toHaveBeenCalledWith('stage_native_selection_drag', expect.objectContaining({ pngBase64: expect.any(String) }));
+  });
+
+  it('passes physical screen origin and staged metadata without copying after native release', async () => {
+    invoke.mockResolvedValue({ status: 'released' });
+    const write = vi.fn();
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { write } });
+    const blob = new Blob(['png'], { type: 'image/png' });
+    await expect(startSelectionNativeDrag({ blob, stagedId: 'staged-1', pointerType: 'pen',
+      originScreenX: 3200, originScreenY: 1400, previewWidth: 120, previewHeight: 80, dpr: 2 })).resolves.toBe('released');
+    expect(invoke).toHaveBeenCalledWith('start_native_selection_drag', {
+      request: expect.objectContaining({
+        stagedId: 'staged-1', pointerType: 'pen', originScreenX: 3200, originScreenY: 1400, dpr: 2,
+      }),
+    });
+    expect(write).not.toHaveBeenCalled();
   });
 
   it.each([

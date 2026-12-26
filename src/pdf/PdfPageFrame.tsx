@@ -1,8 +1,11 @@
 import { Link2, LoaderCircle, Palette, Trash2 } from 'lucide-react';
 import type { PDFDocumentProxy, PDFPageProxy } from 'pdfjs-dist';
+import { isTauri } from '@tauri-apps/api/core';
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent } from 'react';
 import { flushSync } from 'react-dom';
 import { InkCanvas } from '../canvas/InkCanvas';
+import { renderRegionCopyPng } from '../canvas/clipboard';
+import { startSelectionNativeDrag, stageSelectionNativeDrag, type StagedSelectionDrag } from '../canvas/selectionNativeDrag';
 import { isDarkPaper, renderPaper, resolveVirtualPagePaper } from '../canvas/paperRenderer';
 import { useCanvasSurfaceCommands } from '../canvas/canvasInteraction';
 import { stopFollowingViewport } from '../canvas/collabViewport';
@@ -83,6 +86,22 @@ interface PdfPageFrameProps {
 const LINK_CLICK_SIZE = { width: 140, height: 60 };
 
 type Point = { x: number; y: number };
+type SubstrateRegion = { imageDataUrl: string; bounds: BBox; opacity?: number };
+interface ClipDrag {
+  start: Point;
+  lastLocal: Point;
+  overlay: HTMLDivElement;
+  pointerId: number;
+  pointerType: string;
+  lastClient: Point;
+  holdAnchorClient: Point;
+  holdTimer?: ReturnType<typeof setTimeout>;
+  stageTimer?: ReturnType<typeof setTimeout>;
+  stageAbort?: AbortController;
+  rendered?: Promise<Blob | null>;
+  staged?: Promise<{ blob: Blob; staged: StagedSelectionDrag | null } | null>;
+  lifted?: boolean;
+}
 interface MarginDrag {
   startX: number;
   startMarginPx: number;
@@ -141,6 +160,9 @@ export const PdfPageFrame = memo(function PdfPageFrame({ pdf, docId, sourceSha, 
   const [rasterEvicted, setRasterEvicted] = useState(false);
   const [clipError, setClipError] = useState(false);
   const [selection, setSelection] = useState<BBox | null>(null);
+  const [clipGhost, setClipGhost] = useState<{ url: string; x: number; y: number } | null>(null);
+  const clipGhostRef = useRef<HTMLImageElement>(null);
+  const clipGhostUrl = useRef<string | null>(null);
   const resizingMargin = marginPreview !== null;
   const rightMarginHandle = useRef<HTMLDivElement>(null);
   const leftMarginHandle = useRef<HTMLDivElement>(null);
@@ -158,7 +180,7 @@ export const PdfPageFrame = memo(function PdfPageFrame({ pdf, docId, sourceSha, 
     releasePage?: () => void;
   } | null>(null);
   const [rasterRevision, retryRaster] = useState(0);
-  const drag = useRef<{ start: Point; pointerId: number } | null>(null);
+  const drag = useRef<ClipDrag | null>(null);
   const marginDrag = useRef<MarginDrag | null>(null);
   const clipTask = useRef<AbortController | undefined>(undefined);
   const resolvedPaper = useMemo(() => paper ? resolveVirtualPagePaper({ paper, paperConfig }) : null, [paper, paperConfig]);
@@ -168,6 +190,22 @@ export const PdfPageFrame = memo(function PdfPageFrame({ pdf, docId, sourceSha, 
   const [hoveredAnchor, setHoveredAnchor] = useState<string | null>(null);
   const linkContext = useSpatialLinkContext();
   const picking = !readOnly && (reboxing || (linkMode && Boolean(onLinkRegion)));
+
+  const captureSubstrateRegion = useCallback(async (worldRect: BBox, signal: AbortSignal): Promise<SubstrateRegion | null> => {
+    if (paper || !page || !baseVisible) return null;
+    const viewport = page.getViewport({ scale: 1 });
+    const clampedRect = {
+      minX: Math.max(0, Math.min(viewport.width, worldRect.minX)),
+      minY: Math.max(0, Math.min(viewport.height, worldRect.minY)),
+      maxX: Math.max(0, Math.min(viewport.width, worldRect.maxX)),
+      maxY: Math.max(0, Math.min(viewport.height, worldRect.maxY)),
+    };
+    if (clampedRect.maxX - clampedRect.minX < 1 || clampedRect.maxY - clampedRect.minY < 1) return null;
+    const imageDataUrl = await capturePdfRegionToDataUrl(pdf, page, clampedRect, window.devicePixelRatio, signal,
+      () => renderedRaster.current?.page === page && renderedRaster.current.backend === rasterBackend(pdf, pageId)
+        ? renderedRaster.current : null);
+    return signal.aborted ? null : { imageDataUrl, bounds: clampedRect, opacity: base?.opacity ?? 1 };
+  }, [base?.opacity, baseVisible, page, pageId, paper, pdf]);
 
   useEffect(() => {
     if (paper) return;
@@ -438,19 +476,153 @@ export const PdfPageFrame = memo(function PdfPageFrame({ pdf, docId, sourceSha, 
     setClipError(false);
     setActiveTarget(targetId);
     const start = point(event);
-    drag.current = { start, pointerId: event.pointerId };
+    drag.current = { start, lastLocal: start, overlay: event.currentTarget, pointerId: event.pointerId, pointerType: event.pointerType || 'mouse',
+      lastClient: { x: event.clientX, y: event.clientY }, holdAnchorClient: { x: event.clientX, y: event.clientY } };
     setSelection(clipBox(start, start));
     event.currentTarget.setPointerCapture(event.pointerId);
   }
 
   function cancelClip(event: PointerEvent<HTMLDivElement>) {
-    if (drag.current?.pointerId !== event.pointerId) return;
+    const current = drag.current;
+    if (current?.pointerId !== event.pointerId || current.lifted) return;
+    clearTimeout(current.holdTimer);
+    clearTimeout(current.stageTimer);
+    current.stageAbort?.abort();
+    if (clipGhostUrl.current) URL.revokeObjectURL(clipGhostUrl.current);
+    clipGhostUrl.current = null;
+    setClipGhost(null);
     drag.current = null;
     setSelection(null);
   }
 
+  function moveClip(event: PointerEvent<HTMLDivElement>) {
+    const current = drag.current;
+    if (!current || current.pointerId !== event.pointerId) return;
+    const end = point(event);
+    current.lastLocal = end;
+    setSelection(clipBox(current.start, end));
+    if (current.lifted) {
+      current.lastClient = { x: event.clientX, y: event.clientY };
+      positionClipGhost(event.clientX, event.clientY);
+      return;
+    }
+    if (picking) return;
+    const rect = clipBox(current.start, end);
+    if (rect.maxX - rect.minX < 16 || rect.maxY - rect.minY < 16) return;
+    const slop = current.pointerType === 'pen' ? 10 : 6;
+    const moved = Math.hypot(event.clientX - current.holdAnchorClient.x, event.clientY - current.holdAnchorClient.y) > slop;
+    if (moved) {
+      current.holdAnchorClient = { x: event.clientX, y: event.clientY };
+      clearTimeout(current.holdTimer);
+      clearTimeout(current.stageTimer);
+      current.holdTimer = undefined;
+      current.stageTimer = undefined;
+      current.stageAbort?.abort();
+      current.staged = undefined;
+    }
+    current.lastClient = { x: event.clientX, y: event.clientY };
+    if (current.holdTimer || current.stageTimer) return;
+    const delay = current.pointerType === 'pen' ? 360 : 380;
+    const stageDelay = current.pointerType === 'pen' ? 200 : 220;
+    current.stageTimer = setTimeout(() => {
+      current.stageTimer = undefined;
+      const active = drag.current;
+      if (active !== current || active.lifted) return;
+      const bounds = current.overlay.getBoundingClientRect();
+      const pageScaleX = page ? page.getViewport({ scale: 1 }).width / bounds.width : 1 / zoom;
+      const pageScaleY = page ? page.getViewport({ scale: 1 }).height / bounds.height : 1 / zoom;
+      const region = { minX: current.start.x * pageScaleX, minY: current.start.y * pageScaleY,
+        maxX: end.x * pageScaleX, maxY: end.y * pageScaleY };
+      const ordered = clipBox({ x: region.minX, y: region.minY }, { x: region.maxX, y: region.maxY });
+      const content = useInkStore.getState();
+      const pageContent = {
+        strokes: content.strokesByTarget[targetId] ?? [], notes: content.notesByTarget[targetId] ?? [],
+        images: content.imagesByTarget[targetId] ?? [], clips: content.clipsByTarget[targetId] ?? [],
+        docRefs: content.docRefsByTarget?.[targetId] ?? [], pageFrames: content.pageFramesByTarget?.[targetId] ?? [],
+      };
+      const controller = new AbortController();
+      current.stageAbort = controller;
+      current.rendered = (async () => {
+        const substrate = await captureSubstrateRegion(ordered, controller.signal);
+        if (controller.signal.aborted) return null;
+        return renderRegionCopyPng(ordered, pageContent, {
+          substrate: substrate ?? undefined, includePaperBackground: true,
+          layers: selectDocumentLayers(useInkStore.getState(), docId), padding: 0,
+        });
+      })().catch(() => null);
+      current.staged = current.rendered.then(async (blob) => {
+        if (!blob || controller.signal.aborted) return null;
+        return { blob, staged: await stageSelectionNativeDrag(blob) };
+      }).catch(() => null);
+    }, stageDelay);
+    current.holdTimer = setTimeout(async () => {
+      current.holdTimer = undefined;
+      const active = drag.current;
+      if (active !== current || active.lifted) return;
+      const rectNow = clipBox(current.start, current.lastLocal);
+      if (rectNow.maxX - rectNow.minX < 16 || rectNow.maxY - rectNow.minY < 16) return;
+      active.lifted = true;
+      const blob = await active.rendered;
+      if (drag.current !== active || !blob) return;
+      const x = active.lastClient.x;
+      const y = active.lastClient.y;
+      const ghostUrl = URL.createObjectURL(blob);
+      clipGhostUrl.current = ghostUrl;
+      setClipGhost({ url: ghostUrl, x, y });
+      requestAnimationFrame(() => {
+        positionClipGhost(x, y);
+      });
+      try { current.overlay.releasePointerCapture(event.pointerId); } catch { /* capture may already be gone */ }
+      const payload = await active.staged;
+      if (drag.current !== active || !payload) return;
+      if (isTauri()) setClipGhost(null);
+      const dpr = window.devicePixelRatio || 1;
+      const overlayRect = current.overlay.getBoundingClientRect();
+      const centerX = overlayRect.left + (rectNow.minX + rectNow.maxX) / 2;
+      const centerY = overlayRect.top + (rectNow.minY + rectNow.maxY) / 2;
+      void startSelectionNativeDrag({ blob: payload.blob, stagedId: payload.staged?.stagedId,
+        pointerType: active.pointerType === 'pen' ? 'pen' : 'mouse',
+        originScreenX: (window.screenX + centerX) * dpr, originScreenY: (window.screenY + centerY) * dpr,
+        previewWidth: rectNow.maxX - rectNow.minX, previewHeight: rectNow.maxY - rectNow.minY,
+        dpr }).finally(() => {
+          if (drag.current === active) {
+            clearTimeout(active.holdTimer);
+            clearTimeout(active.stageTimer);
+            active.stageAbort?.abort();
+            drag.current = null;
+            setSelection(null);
+          }
+          setClipGhost((ghost) => {
+            if (clipGhostUrl.current) URL.revokeObjectURL(clipGhostUrl.current);
+            clipGhostUrl.current = null;
+            return null;
+          });
+        });
+    }, delay);
+  }
+
+  function positionClipGhost(clientX: number, clientY: number): void {
+    const ghost = clipGhostRef.current;
+    if (!ghost) return;
+    const bounds = ghost.getBoundingClientRect();
+    const x = Math.max(bounds.width / 2, Math.min(window.innerWidth - bounds.width / 2, clientX));
+    const y = Math.max(bounds.height / 2, Math.min(window.innerHeight - bounds.height / 2, clientY));
+    ghost.style.transform = `translate3d(${x}px, ${y}px, 0) translate(-50%, -50%)`;
+  }
+
   function finishClip(event: PointerEvent<HTMLDivElement>) {
     if (readOnly || !drag.current || drag.current.pointerId !== event.pointerId) return;
+    if (drag.current.lifted) {
+      clearTimeout(drag.current.holdTimer);
+      clearTimeout(drag.current.stageTimer);
+      drag.current.stageAbort?.abort();
+      if (clipGhostUrl.current) URL.revokeObjectURL(clipGhostUrl.current);
+      clipGhostUrl.current = null;
+      drag.current = null;
+      setClipGhost(null);
+      setSelection(null);
+      return;
+    }
     const rect = clipBox(drag.current.start, point(event));
     cancelClip(event);
     if (picking) {
@@ -604,7 +776,7 @@ export const PdfPageFrame = memo(function PdfPageFrame({ pdf, docId, sourceSha, 
             <LoaderCircle className="pdf-spinner" size={15} strokeWidth={1.5} aria-hidden="true" />载入页面
           </LiquidSurface>
         </div>}
-      {showInk ? <InkCanvas targetId={targetId} paper={resolvedPaper ?? undefined} darkPaper={resolvedPaper ? isDarkPaper(resolvedPaper) : false} zoom={zoom} finite finiteOrigin={finiteOrigin} onPan={onPan} onZoomChange={onZoomChange} onClipSource={onClipSource} readOnly={readOnly} collabPage={pageNumber} />
+      {showInk ? <InkCanvas targetId={targetId} paper={resolvedPaper ?? undefined} darkPaper={resolvedPaper ? isDarkPaper(resolvedPaper) : false} zoom={zoom} finite finiteOrigin={finiteOrigin} onPan={onPan} onZoomChange={onZoomChange} onClipSource={onClipSource} onCaptureSubstrateRegion={captureSubstrateRegion} readOnly={readOnly} collabPage={pageNumber} />
         : <div className="pdf-ink-lazy-placeholder" data-lazy-ink-placeholder="true"
           onPointerEnter={() => setInkMounted(true)} onPointerDown={startInk} />}
       {!readOnly && (isActive || resizingMargin) && <>
@@ -635,13 +807,19 @@ export const PdfPageFrame = memo(function PdfPageFrame({ pdf, docId, sourceSha, 
         data-link-pick={picking || undefined}
         style={{ ...contentStyle, touchAction: 'none' }}
         onPointerDown={startClip}
-        onPointerMove={(event) => {
-          if (drag.current?.pointerId === event.pointerId) setSelection(clipBox(drag.current.start, point(event)));
-        }}
+        onPointerMove={moveClip}
         onPointerUp={finishClip}
         onPointerCancel={cancelClip}
         onLostPointerCapture={cancelClip}
       >
+        {clipGhost && <div ref={clipGhostRef} className="ink-lift-ghost" aria-hidden="true">
+          <img src={clipGhost.url} alt="" draggable={false} onLoad={(event) => {
+            const image = event.currentTarget;
+            if (image.naturalWidth && image.naturalHeight) image.parentElement?.style.setProperty('aspect-ratio', `${image.naturalWidth} / ${image.naturalHeight}`);
+            const current = drag.current;
+            positionClipGhost(current?.lastClient.x ?? clipGhost.x, current?.lastClient.y ?? clipGhost.y);
+          }} />
+        </div>}
         {selection && <>
           <div className={`pdf-clip-selection${picking ? ' pdf-link-selection' : ''}${!picking ? ' lg-control' : ''}`}
             style={{ left: selection.minX, top: selection.minY, width: selectionWidth, height: selectionHeight }} />
