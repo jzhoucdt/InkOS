@@ -31,6 +31,7 @@ pub struct StagedNativeDrag {
     pub path: String,
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StartNativeDragRequest {
@@ -284,6 +285,7 @@ impl ContinueDragTracker {
     }
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn build_hdrop_bytes(normalized_path: &str) -> Vec<u8> {
     let mut bytes = Vec::with_capacity(20 + (normalized_path.encode_utf16().count() + 2) * 2);
     bytes.extend_from_slice(&20u32.to_le_bytes());
@@ -297,6 +299,7 @@ pub fn build_hdrop_bytes(normalized_path: &str) -> Vec<u8> {
     bytes
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn spring_pop_scale(elapsed_secs: f64) -> f64 {
     let t = (elapsed_secs / 0.22).clamp(0.0, 1.0);
     if t < 0.5 {
@@ -308,6 +311,7 @@ pub fn spring_pop_scale(elapsed_secs: f64) -> f64 {
     }
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn render_preview_frame_bgra(
     thumb: &[u8],
     width: usize,
