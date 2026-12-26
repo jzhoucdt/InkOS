@@ -215,7 +215,7 @@ impl Drop for DragGuard {
 #[tauri::command]
 pub async fn start_native_selection_drag(
     window: tauri::WebviewWindow,
-    mut request: StartNativeDragRequest,
+    request: StartNativeDragRequest,
 ) -> Result<NativeDragResult, String> {
     let Some(_guard) = DragGuard::acquire(
         #[cfg(windows)]
@@ -253,6 +253,7 @@ pub async fn start_native_selection_drag(
     };
     #[cfg(windows)]
     {
+        let mut request = request;
         use windows::Win32::{
             Foundation::POINT, Graphics::Gdi::ClientToScreen,
             UI::WindowsAndMessaging::GetWindowThreadProcessId,
