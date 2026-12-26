@@ -129,7 +129,7 @@ function figure(page: number): string[] {
 function pageContent(page: number, pageCount: number): string {
   const section = sections[(page - 1) % sections.length];
   return [
-    text('INKOS RESEARCH NOTES', 54, 743, 'F2', 10, blue),
+    text('FOLVEN CANVAS RESEARCH NOTES', 54, 743, 'F2', 10, blue),
     `${border} RG 0.8 w 54 729 m 558 729 l S`,
     text(`SECTION ${String(page).padStart(2, '0')}`, 54, 698, 'F2', 9, muted),
     text(section.title, 54, 666, 'F2', 27),
@@ -146,7 +146,7 @@ function pageContent(page: number, pageCount: number): string {
     `${border} RG 0.7 w 54 126 m 558 126 l S`,
     `${border} RG 0.7 w 54 99 m 558 99 l S`,
     `${border} RG 0.8 w 54 60 m 558 60 l S`,
-    text('InkOS sample paper', 54, 42, 'F1', 9, muted),
+    text('Folven Canvas sample paper', 54, 42, 'F1', 9, muted),
     text(`${page} / ${pageCount}`, 511, 42, 'F1', 9, muted),
   ].join('\n');
 }

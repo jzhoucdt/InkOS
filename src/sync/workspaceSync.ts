@@ -1960,7 +1960,11 @@ export async function snapshotIfDue(config: SyncConfig, client: Client, scope: s
     } catch (error) {
       signal?.throwIfAborted();
       if (isCloudQuotaError(error)) emitCloudQuotaNotice(error, docId);
-      const message = classifyNetworkError(error) ? formatNetworkError(error) : error instanceof Error ? error.message : String(error);
+      const message = classifyNetworkError(error)
+        ? formatNetworkError(error)
+        : error instanceof SyncHttpError && error.detail
+          ? `${error.message} (${error.detail})`
+          : error instanceof Error ? error.message : String(error);
       console.warn(`[sync] snapshot for ${docId} failed, kept dirty for retry: ${message}`);
       try {
         await inkDb.transaction('rw', inkDb.kv, async () => {

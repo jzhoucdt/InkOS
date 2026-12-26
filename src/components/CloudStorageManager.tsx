@@ -6,6 +6,7 @@ import { formatTransferBytes } from '../store/transferStore';
 import { useInkStore } from '../store/useInkStore';
 import { clearOnDemandCache, evictOnDemandCacheLru, getOnDemandCacheStats } from '../sync/onDemandCache';
 import { createSyncClient, type StorageSummary, type SyncConfig } from '../sync/syncClient';
+import { formatCanvasError } from '../sync/formatCanvasError';
 import { evictWorkspaceLocalBlobs, setWorkspaceLocalOnly } from '../sync/workspaceCloudState';
 import { documentBlobHashes } from '../sync/workspaceBlobReferences';
 import { LiquidPillButton } from '../ui/glass/LiquidPillButton';
@@ -64,7 +65,7 @@ export function CloudStorageManager() {
 
   useEffect(() => {
     let active = true;
-    void refresh().catch((error: unknown) => { if (active) setFeedback(error instanceof Error ? error.message : String(error)); });
+    void refresh().catch((error: unknown) => { if (active) setFeedback(formatCanvasError(error, '无法加载存储空间信息，请稍后重试')); });
     const online = () => void refresh().catch(() => undefined);
     window.addEventListener('online', online);
     return () => { active = false; window.removeEventListener('online', online); };
@@ -74,7 +75,7 @@ export function CloudStorageManager() {
     setBusy(true);
     setFeedback('');
     try { await action(); await refresh(); setFeedback(message); }
-    catch (error) { setFeedback(error instanceof Error ? error.message : String(error)); }
+    catch (error) { setFeedback(formatCanvasError(error, '存储操作失败，请稍后重试')); }
     finally { setBusy(false); }
   }
 
@@ -114,7 +115,7 @@ export function CloudStorageManager() {
           <span className="cloud-storage-dailyos" style={{ width: `${summary?.unlimited ? 0 : dailyosPercent}%` }} />
         </div>
         <div className="cloud-storage-legend"><span><i />素幅 {formatTransferBytes(summary?.inkos_used_bytes ?? 0)}</span>
-          {!localView && <span><i className="is-dailyos" />DailyOS {formatTransferBytes(summary?.dailyos_used_bytes ?? 0)}</span>}</div>
+          {!localView && <span><i className="is-dailyos" />行板 {formatTransferBytes(summary?.dailyos_used_bytes ?? 0)}</span>}</div>
         <div className="cloud-storage-detail">回收站 {formatTransferBytes(summary?.trash_bytes ?? 0)} · 单文件上限 {formatTransferBytes(summary?.max_file_bytes ?? 500 * 1024 ** 2)}</div>
       </div>
       <div className="cloud-storage-meter">

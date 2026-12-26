@@ -12,6 +12,18 @@ type SnapshotTable = 'documents' | 'folders' | 'strokes' | 'notes' | 'clips' | '
   'images' | 'spatialLinks' | 'toolSets' | 'blobs';
 type SnapshotRecords = Partial<Record<SnapshotTable, unknown[]>>;
 
+export type LocalSafetySnapshotErrorCode =
+  | 'storage_unavailable'
+  | 'checkpoint_verification_failed'
+  | 'checkpoint_missing';
+
+export class LocalSafetySnapshotError extends Error {
+  constructor(readonly code: LocalSafetySnapshotErrorCode, message: string) {
+    super(message);
+    this.name = 'LocalSafetySnapshotError';
+  }
+}
+
 type VerifiedSnapshotEntry = { id: string; createdAt: number };
 type SnapshotIndexEntry = VerifiedSnapshotEntry & { transitionKey: string };
 const verifiedSnapshotsByDb = new WeakMap<object, Map<string, VerifiedSnapshotEntry>>();
@@ -93,7 +105,12 @@ async function createSafetySnapshot(
   if (typeof indexedDB === 'undefined') {
     const documents = useInkStore.getState().documents;
     const hasLocalWorkspaces = Array.isArray(documents) && documents.some((doc) => !doc.parentWorkspaceId);
-    if (hasLocalWorkspaces) throw new Error('Cannot create a durable pre-cloud safety checkpoint because IndexedDB is unavailable.');
+    if (hasLocalWorkspaces) {
+      throw new LocalSafetySnapshotError(
+        'storage_unavailable',
+        'Cannot create a durable pre-cloud safety checkpoint because IndexedDB is unavailable.',
+      );
+    }
     return undefined;
   }
   const db = inkDb;
@@ -107,7 +124,12 @@ async function createSafetySnapshot(
 
   if (existing) {
     const saved = await readVerifiedSnapshot(db, existing.id);
-    if (!saved) throw new Error('The saved pre-cloud safety checkpoint failed verification. Cloud sync was not enabled.');
+    if (!saved) {
+      throw new LocalSafetySnapshotError(
+        'checkpoint_verification_failed',
+        'The saved pre-cloud safety checkpoint failed verification. Cloud sync was not enabled.',
+      );
+    }
     if (saved.transitionKey === transitionKey && matchesEntry(saved, existing)) {
       verified.set(transitionKey, { id: existing.id, createdAt: existing.createdAt });
     }
@@ -139,7 +161,10 @@ async function createSafetySnapshot(
   const readBack = (await db.kv.get(`${SNAPSHOT_PREFIX}${stored.id}`))?.value;
   if (!validSnapshot(readBack) || readBack.workspaceCount !== count ||
       readBack.checksum !== snapshot.checksum || readBack.checksum !== await checksum(readBack.records, readBack.workspaceCount)) {
-    throw new Error('Could not verify the pre-cloud local safety checkpoint. Cloud sync was not enabled.');
+    throw new LocalSafetySnapshotError(
+      'checkpoint_verification_failed',
+      'Could not verify the pre-cloud local safety checkpoint. Cloud sync was not enabled.',
+    );
   }
   for (const [key, entry] of verified) {
     if (!latest.some((indexEntry) => indexEntry.transitionKey === key && matchesEntry(entry, indexEntry))) verified.delete(key);
@@ -186,7 +211,12 @@ export async function restoreLocalSafetySnapshot(id: string): Promise<void> {
   const db = inkDb;
   verifiedSnapshotsByDb.delete(db);
   const snapshot = await readVerifiedSnapshot(db, id);
-  if (!snapshot) throw new Error('The selected local safety checkpoint is missing or failed verification.');
+  if (!snapshot) {
+    throw new LocalSafetySnapshotError(
+      'checkpoint_missing',
+      'The selected local safety checkpoint is missing or failed verification.',
+    );
+  }
   const tables: SnapshotTable[] = ['documents', 'folders', 'strokes', 'notes', 'clips', 'docRefs', 'pageFrames',
     'images', 'spatialLinks', 'toolSets', 'blobs'];
   await db.transaction('rw', tables.map((name) => db[name]), async () => {

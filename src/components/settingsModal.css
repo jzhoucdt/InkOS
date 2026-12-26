@@ -455,3 +455,48 @@
   --lg-prominent-open: var(--fv-accent-fill);
   background: var(--fv-accent-fill);
 }
+
+.settings-advanced-disclosure {
+  border-top: 0.5px solid var(--set-divider);
+}
+
+.settings-advanced-trigger {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  text-align: start;
+  cursor: pointer;
+  transition: background-color 140ms ease;
+}
+
+.settings-advanced-trigger:hover {
+  background: var(--lg-well-bg);
+}
+
+.settings-advanced-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+  min-width: 0;
+}
+
+.settings-advanced-chevron {
+  flex: none;
+  color: var(--ink-text-muted);
+  transition: transform 160ms ease;
+}
+
+.settings-advanced-disclosure[data-open="true"] .settings-advanced-chevron {
+  transform: rotate(90deg);
+}
+
+.settings-advanced-body {
+  border-top: 0.5px solid var(--set-divider);
+  background: color-mix(in srgb, var(--lg-well-bg) 45%, transparent);
+}

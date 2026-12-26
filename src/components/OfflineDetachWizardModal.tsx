@@ -3,6 +3,7 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { liveQuery } from 'dexie';
 import { auditOfflineDetachReadiness, executeSafeOfflineDetach, type OfflineDetachAudit, type OfflineDetachProgress } from '../services/offlineDetachAudit';
 import { createSyncClient, type SharedWorkspaceItem } from '../sync/syncClient';
+import { formatCanvasError } from '../sync/formatCanvasError';
 import { useInkStore } from '../store/useInkStore';
 import { suiteConfig } from '../config/suiteConfig';
 import { Dialog } from './Dialog';
@@ -115,7 +116,7 @@ export function OfflineDetachWizardModal({ onClose, onComplete, beforeDetach }: 
       if (!controller.signal.aborted && mounted.current) { onComplete?.(); onClose(); }
     } catch (reason) {
       if (!controller.signal.aborted && mounted.current) {
-        setError(reason instanceof Error ? reason.message : '下载未完成，请检查网络后重试。');
+        setError(formatCanvasError(reason, '下载未完成，请检查网络后重试。'));
       }
     } finally {
       if (operation.current === controller) operation.current = null;
