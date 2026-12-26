@@ -733,13 +733,13 @@ function PdfDocumentViewport({ source, loaded, zoom, setZoom, registerFit, onCli
     };
     window.addEventListener('blur', flushReading);
     window.addEventListener('pagehide', flushReading);
-    const observer = new ResizeObserver(scheduleScrollUpdate);
-    observer.observe(element);
+    const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(scheduleScrollUpdate) : null;
+    observer?.observe(element);
     return () => {
       window.removeEventListener('blur', flushReading);
       window.removeEventListener('pagehide', flushReading);
       flushReading();
-      observer.disconnect();
+      observer?.disconnect();
       cancelAnimationFrame(animationFrame.current);
       animationFrame.current = 0;
       clearTimeout(scrollIdleTimer.current);

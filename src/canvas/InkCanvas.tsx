@@ -1308,25 +1308,25 @@ function InkCanvasTarget({ targetId, paper: configuredPaper, artboard, initialOr
         8192 / Math.max(1, width, height));
       setViewport((before) => before.width === width && before.height === height && before.dpr === dpr ? before : { width, height, dpr });
     };
-    const observer = new ResizeObserver(resize);
-    observer.observe(element);
+    const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(resize) : null;
+    observer?.observe(element);
     window.addEventListener('resize', resize);
     resize();
-    return () => { observer.disconnect(); window.removeEventListener('resize', resize); };
+    return () => { observer?.disconnect(); window.removeEventListener('resize', resize); };
   }, [finite, stack, paper, hasSelection]);
 
   useLayoutEffect(() => {
     const element = root.current;
     if (!element) return;
     const updateRect = () => { rootRect.current = element.getBoundingClientRect(); };
-    const observer = new ResizeObserver(updateRect);
-    observer.observe(element);
+    const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(updateRect) : null;
+    observer?.observe(element);
     window.addEventListener('resize', updateRect);
     window.addEventListener('scroll', updateRect, true);
     element.addEventListener('pointerenter', updateRect);
     updateRect();
     return () => {
-      observer.disconnect();
+      observer?.disconnect();
       window.removeEventListener('resize', updateRect);
       window.removeEventListener('scroll', updateRect, true);
       element.removeEventListener('pointerenter', updateRect);
