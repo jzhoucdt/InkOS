@@ -144,4 +144,67 @@ describe('Time Machine drawer', () => {
     expect(useInkStore.getState().timeMachinePreview).toBeNull();
     expect(autoHeading().textContent).toContain('自动备份 · 4 / 40');
   });
+
+  it('renders a native modal dialog, handles Escape cancel respecting restoring, and restores focus to trigger', async () => {
+    const trigger = document.createElement('button');
+    trigger.type = 'button';
+    trigger.textContent = '打开时光机';
+    document.body.appendChild(trigger);
+    trigger.focus();
+    expect(document.activeElement).toBe(trigger);
+
+    const addedMethods: Array<'showModal' | 'close'> = [];
+    for (const method of ['showModal', 'close'] as const) {
+      if (!(method in HTMLDialogElement.prototype)) {
+        Object.defineProperty(HTMLDialogElement.prototype, method, {
+          configurable: true,
+          writable: true,
+          value(this: HTMLDialogElement) {
+            this.open = method === 'showModal';
+          },
+        });
+        addedMethods.push(method);
+      }
+    }
+    const showModalSpy = vi.spyOn(HTMLDialogElement.prototype, 'showModal');
+
+    try {
+      await render([backups[0]]);
+
+      const dialog = mount.querySelector('dialog');
+      expect(dialog).not.toBeNull();
+      expect(showModalSpy).toHaveBeenCalledOnce();
+      expect(dialog?.getAttribute('aria-modal')).toBe('true');
+      const labelledBy = dialog?.getAttribute('aria-labelledby');
+      expect(labelledBy).toBeTruthy();
+      expect(document.getElementById(labelledBy!)?.textContent).toBe('版本时光机');
+      expect(dialog?.contains(document.activeElement)).toBe(true);
+
+      // Escape (cancel event) dismisses when idle
+      const cancelIdle = new Event('cancel', { cancelable: true });
+      dialog!.dispatchEvent(cancelIdle);
+      expect(cancelIdle.defaultPrevented).toBe(true);
+      expect(onClose).toHaveBeenCalledOnce();
+
+      // Escape (cancel event) does not dismiss while restoring
+      onClose.mockClear();
+      await act(() => root.render(
+        <TimeMachineDrawer doc={doc} onClose={onClose} restoring onRestore={onRestore} />,
+      ));
+      const cancelRestoring = new Event('cancel', { cancelable: true });
+      dialog!.dispatchEvent(cancelRestoring);
+      expect(cancelRestoring.defaultPrevented).toBe(true);
+      expect(onClose).not.toHaveBeenCalled();
+
+      // Unmounting restores focus to the trigger button
+      await act(() => root.render(null));
+      expect(document.activeElement).toBe(trigger);
+    } finally {
+      trigger.remove();
+      showModalSpy.mockRestore();
+      for (const method of addedMethods) {
+        delete (HTMLDialogElement.prototype as unknown as Record<string, unknown>)[method];
+      }
+    }
+  });
 });

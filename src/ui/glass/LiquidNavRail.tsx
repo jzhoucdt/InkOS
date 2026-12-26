@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
 import type { CSSProperties, ReactNode } from 'react';
 import { mountSpringLens } from './glassEngine';
+import { useRovingTabindex } from './useRovingTabindex';
 
 export interface LiquidNavItem {
   id: string;
@@ -34,6 +35,19 @@ export function LiquidNavRail({ items, activeId, onSelect, orientation = 'vertic
     const lens = mountSpringLens(root, { lensSelector: ':scope > .lg-sel-lens', activeSelector: '[data-active="true"]', itemSelector: 'button:not(:disabled)', axis: orientation === 'vertical' ? 'y' : 'x' });
     return () => lens?.destroy();
   }, [orientation]);
+
+  const activeIndex = items.findIndex((item) => item.id === activeId);
+  const roving = useRovingTabindex({
+    count: items.length,
+    activeIndex,
+    isDisabled: (index) => Boolean(items[index]?.disabled),
+    orientation,
+    onActivate: (index) => {
+      const item = items[index];
+      if (item && !item.disabled) selectRef.current(item.id);
+    },
+  });
+
   return (
     <nav
       ref={rootRef}
@@ -44,17 +58,20 @@ export function LiquidNavRail({ items, activeId, onSelect, orientation = 'vertic
       style={railStyle}
     >
       <span className={`lg-sel-lens lg-sel-lens-${variant}`} aria-hidden="true" />
-      {items.map((item) => (
+      {items.map((item, index) => (
         <button
           key={item.id}
+          ref={roving.setItemRef(index)}
           type="button"
           role="tab"
+          tabIndex={roving.getTabIndex(index)}
           disabled={item.disabled}
           aria-selected={activeId === item.id}
           aria-current={activeId === item.id ? 'page' : undefined}
           data-active={activeId === item.id ? 'true' : 'false'}
           style={{ position: 'relative', zIndex: 2, display: 'inline-flex', alignItems: 'center', gap: 9, border: 0, background: 'transparent', color: 'var(--ink-text-primary)', padding: '9px 12px', textAlign: 'start', cursor: item.disabled ? 'default' : 'pointer' }}
           onClick={() => selectRef.current(item.id)}
+          onKeyDown={(event) => roving.onKeyDown(event, index)}
         >
           {item.icon && <span className="lg-nav-icon">{item.icon}</span>}
           <span className="lg-nav-label">{item.label}</span>

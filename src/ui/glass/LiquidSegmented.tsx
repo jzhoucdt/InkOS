@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
-import type { KeyboardEvent, ReactNode } from 'react';
+import type { ReactNode } from 'react';
 import { mountSpringLens } from './glassEngine';
+import { useRovingTabindex } from './useRovingTabindex';
 
 export interface LiquidSegmentOption<T> {
   value: T;
@@ -43,19 +44,17 @@ export function LiquidSegmented<T>({ options, value, onChange, compact = false, 
     return () => lens?.destroy();
   }, []);
 
-  const onKeyDown = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
-    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
-    event.preventDefault();
-    const direction = event.key === 'ArrowRight' ? 1 : -1;
-    for (let offset = 1; offset <= options.length; offset++) {
-      const next = (index + direction * offset + options.length) % options.length;
-      if (!options[next]?.disabled) {
-        onChange(options[next].value);
-        rootRef.current?.querySelectorAll<HTMLButtonElement>('[role="radio"]')[next]?.focus();
-        return;
-      }
-    }
-  };
+  const activeIndex = options.findIndex((option) => Object.is(value, option.value));
+  const roving = useRovingTabindex({
+    count: options.length,
+    activeIndex,
+    isDisabled: (index) => Boolean(options[index]?.disabled),
+    orientation: 'both',
+    onActivate: (index) => {
+      const option = options[index];
+      if (option && !option.disabled) onChange(option.value);
+    },
+  });
 
   return (
     <div ref={rootRef} className={['lg-segmented', className, compact && 'is-compact', stretch && 'is-stretch'].filter(Boolean).join(' ')} role="radiogroup" aria-label={ariaLabel}>
@@ -63,8 +62,10 @@ export function LiquidSegmented<T>({ options, value, onChange, compact = false, 
       {options.map((option, index) => (
         <button
           key={String(option.value)}
+          ref={roving.setItemRef(index)}
           type="button"
           role="radio"
+          tabIndex={roving.getTabIndex(index)}
           aria-checked={Object.is(value, option.value)}
           aria-label={option.ariaLabel}
           title={option.title}
@@ -72,7 +73,7 @@ export function LiquidSegmented<T>({ options, value, onChange, compact = false, 
           data-option-index={index}
           {...option.dataProps}
           onClick={() => onChange(option.value)}
-          onKeyDown={(event) => onKeyDown(event, index)}
+          onKeyDown={(event) => roving.onKeyDown(event, index)}
         >
           {option.label}
         </button>

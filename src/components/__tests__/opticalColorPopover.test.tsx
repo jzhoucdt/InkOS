@@ -141,6 +141,53 @@ describe('optical color popover', () => {
     expect(close).toHaveBeenCalledTimes(1);
     expect(commit).not.toHaveBeenCalled();
   });
+
+  it('moves focus into the popover on open, restores focus on unmount, and supports roving tabindex on mode tabs', () => {
+    const trigger = document.createElement('button');
+    trigger.type = 'button';
+    trigger.textContent = '选择颜色';
+    document.body.appendChild(trigger);
+    trigger.focus();
+    expect(document.activeElement).toBe(trigger);
+
+    try {
+      const { unmount } = mount();
+      const dialog = screen.getByRole('dialog', { name: '调色板' });
+      expect(dialog.contains(document.activeElement)).toBe(true);
+
+      const prismTab = screen.getByRole('tab', { name: '棱镜' });
+      const curatedTab = screen.getByRole('tab', { name: '精选' });
+      const hslTab = screen.getByRole('tab', { name: 'HSL' });
+
+      expect(prismTab.tabIndex).toBe(0);
+      expect(curatedTab.tabIndex).toBe(-1);
+      expect(hslTab.tabIndex).toBe(-1);
+
+      prismTab.focus();
+      fireEvent.keyDown(prismTab, { key: 'ArrowRight' });
+      expect(document.activeElement).toBe(curatedTab);
+      expect(curatedTab.getAttribute('aria-selected')).toBe('true');
+      expect(curatedTab.tabIndex).toBe(0);
+      expect(prismTab.tabIndex).toBe(-1);
+
+      fireEvent.keyDown(curatedTab, { key: 'End' });
+      expect(document.activeElement).toBe(hslTab);
+      expect(hslTab.getAttribute('aria-selected')).toBe('true');
+
+      fireEvent.keyDown(hslTab, { key: 'Home' });
+      expect(document.activeElement).toBe(prismTab);
+      expect(prismTab.getAttribute('aria-selected')).toBe('true');
+
+      fireEvent.keyDown(prismTab, { key: 'ArrowLeft' });
+      expect(document.activeElement).toBe(hslTab);
+      expect(hslTab.getAttribute('aria-selected')).toBe('true');
+
+      unmount();
+      expect(document.activeElement).toBe(trigger);
+    } finally {
+      trigger.remove();
+    }
+  });
 });
 
 describe('canvas loupe', () => {
