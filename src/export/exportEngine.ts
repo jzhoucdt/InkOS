@@ -266,13 +266,16 @@ async function exportCanvas(document: InkDocument, options: ExportOptions, layer
   const scale = options.scale === 300 ? 300 / 96 : options.scale;
   const pageFramePreview = await loadPageFramePreviews(content.pageFrames, scale);
   const format = options.mode === 'annotated-pdf' ? 'pdf' : options.format;
+  const previewLegacyWithV2 = state.stylusSettings.previewLegacyWithV2 ?? false;
   let blob: Blob;
-  if (format === 'svg') blob = new Blob([generateSvg(content, bounds, paper, scale, layers, docRefCover, pageFramePreview)], { type: 'image/svg+xml' });
+  if (format === 'svg') blob = new Blob([generateSvg(content, bounds, paper, scale, layers, docRefCover, pageFramePreview, previewLegacyWithV2)], { type: 'image/svg+xml' });
   else if (format === 'pdf') blob = toBlob(await generateCanvasPdf(content, bounds, {
     paper, scale: options.scale === 300 ? 1 : scale, imageScale: scale, layers, docRefCover, pageFramePreview,
+    previewLegacyWithV2,
   }), 'application/pdf');
   else {
-    blob = await selectionPng(content, { bounds, padding: 0, scale, paper, strictSize: true, layers, docRefCover, pageFramePreview });
+    blob = await selectionPng(content, { bounds, padding: 0, scale, paper, strictSize: true, layers, docRefCover,
+      pageFramePreview, previewLegacyWithV2 });
     if (options.scale === 300) blob = await setPngResolution(blob, 300);
   }
   return { name: `${safeName(label)}.${format}`, blob };
@@ -333,7 +336,8 @@ async function exportDocument(document: InkDocument, options: ExportOptions, foc
   const exportedContent = visibleLayerContent(pageContent(document, options, order, pages, contentForTarget), layers);
   const pageFramePreview = await loadPageFramePreviews(exportedContent.pageFrames, 2);
   const annotation = { docId: document.id, pages, getContent: contentForTarget, includeScratchpad: options.scratchpad,
-    scratchpadPaper: resolveScratchpadPaper(state, document), layers, docRefCover, pageFramePreview };
+    scratchpadPaper: resolveScratchpadPaper(state, document), layers, docRefCover, pageFramePreview,
+    previewLegacyWithV2: state.stylusSettings.previewLegacyWithV2 ?? false };
   if (document.kind === 'pdf') {
     const { virtualPages, hiddenPages } = document;
     return { name: `${title}.pdf`, blob: toBlob(await generateAnnotatedPdf(source, { ...annotation, virtualPages, hiddenPages }), 'application/pdf') };
