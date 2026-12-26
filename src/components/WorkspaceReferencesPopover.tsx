@@ -153,7 +153,7 @@ function ReferenceList({ doc, links, documents, resources, onClose }: {
   </>;
 }
 
-export function WorkspaceReferencesPopover({ doc }: { doc: InkDocument }) {
+export function WorkspaceReferencesPopover({ doc, menuRow = false }: { doc: InkDocument; menuRow?: boolean }) {
   const documents = useInkStore((state) => state.documents);
   const spatialLinks = useInkStore((state) => state.spatialLinks);
   const clipsByTarget = useInkStore((state) => state.clipsByTarget);
@@ -212,15 +212,26 @@ export function WorkspaceReferencesPopover({ doc }: { doc: InkDocument }) {
     };
   }, [open, close]);
 
-  return <div className="ink-popover references-popover" ref={wrapper} onPointerDown={(event) => {
+  return <div className={`ink-popover references-popover${menuRow ? ' w-full' : ''}`} ref={wrapper} onPointerDown={(event) => {
     // React bubbles events from the preview portal through this wrapper.
     if (event.target instanceof Element && event.target.closest('[data-spatial-link-peek]')) event.stopPropagation();
   }}>
-    <button ref={trigger} type="button" className={`ws-icon-button references-trigger ${iconButtonClass(open)}`}
+    <button ref={trigger} type="button"
+      className={menuRow
+        ? 'flex w-full items-center justify-between gap-2 rounded-[7px] px-2.5 py-1.5 text-left text-[12px] text-[var(--ink-text-primary)] hover:bg-[var(--ink-subtle)]'
+        : `ws-icon-button references-trigger ${iconButtonClass(open)}`}
       data-references-trigger aria-label="引用清单" title="引用清单" aria-expanded={open} aria-controls={popoverId}
       onClick={() => { if (open) close(); else setOpen(true); }}>
-      <Link2 size={15} strokeWidth={1.5} aria-hidden="true" />
-      {links.length > 0 && <span className="references-trigger-count" aria-hidden="true">{links.length}</span>}
+      {menuRow ? <>
+        <span className="flex min-w-0 items-center gap-2">
+          <Link2 className="h-3.5 w-3.5 shrink-0 text-[var(--ink-text-muted)]" strokeWidth={1.5} aria-hidden="true" />
+          <span className="truncate">引用清单</span>
+        </span>
+        {links.length > 0 && <span className="font-mono-tabular text-[10.5px] text-[var(--ink-text-muted)]">{links.length}</span>}
+      </> : <>
+        <Link2 size={15} strokeWidth={1.5} aria-hidden="true" />
+        {links.length > 0 && <span className="references-trigger-count" aria-hidden="true">{links.length}</span>}
+      </>}
     </button>
     {open && <LiquidSurface tier="control" bucket="lg-refract-card" id={popoverId}
       className="ink-popover-panel ink-popover-end references-popover-panel lg-popover-glass" role="group" aria-label="引用清单" data-references-popover>

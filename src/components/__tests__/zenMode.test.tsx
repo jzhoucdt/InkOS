@@ -43,11 +43,14 @@ describe('zen mode', () => {
   });
 
   function enterButton() {
-    return mount.querySelector<HTMLButtonElement>(`button[aria-label="${enterLabel}"]`)!;
+    return [...mount.querySelectorAll<HTMLButtonElement>('button[data-menu-item]')]
+      .find((button) => button.textContent?.includes(enterLabel)) ?? null;
   }
 
   async function enterZen() {
-    await act(() => enterButton().click());
+    const more = mount.querySelector<HTMLButtonElement>('button[aria-label="更多操作"]')!;
+    await act(() => more.click());
+    await act(() => enterButton()!.click());
     expect(useInkStore.getState().zenMode).toBe(true);
     const pill = [...mount.querySelectorAll('button')].find((button) => button.textContent?.startsWith(exitLabel));
     expect(pill).toBeDefined();
@@ -82,7 +85,7 @@ describe('zen mode', () => {
     await movePointer(pill, 'pointerout');
     await movePointer(pill, 'pointerover');
     expect(useInkStore.getState().zenMode).toBe(false);
-    expect(enterButton()).not.toBeNull();
+    expect(mount.querySelector('button[aria-label="更多操作"]')).not.toBeNull();
   });
 
   it('exits on a first mouse enter at 700 ms', async () => {

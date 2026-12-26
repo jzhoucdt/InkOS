@@ -149,11 +149,15 @@ export function formatRelative(time: number, now = Date.now()): string {
   return relativeTime.format(Math.round(value), 'year');
 }
 
-export function RecentDropdown() {
+export function RecentDropdown({ menuRow = false }: { menuRow?: boolean } = {}) {
   const documents = useInkStore((state) => state.documents);
   const ids = useInkStore((state) => state.recentIds);
   const recent = recentDocuments(documents, ids);
-  return <Popover label="最近打开" trigger={<Clock className="h-[15px] w-[15px]" strokeWidth={1.5} />} align="end">
+  const trigger = menuRow
+    ? <span className="flex min-w-0 items-center gap-2"><Clock className="h-3.5 w-3.5 shrink-0 text-[var(--ink-text-muted)]" strokeWidth={1.5} /><span className="truncate">最近打开</span></span>
+    : <Clock className="h-[15px] w-[15px]" strokeWidth={1.5} />;
+  return <Popover label="最近打开" trigger={trigger} align="end"
+    triggerClassName={menuRow ? 'flex w-full items-center justify-between gap-2 rounded-[7px] px-2.5 py-1.5 text-left text-[12px] text-[var(--ink-text-primary)] hover:bg-[var(--ink-subtle)]' : undefined}>
     <div className="grid w-[260px] gap-0.5">
       <div className="px-2 pb-1 text-[11px] font-medium text-[var(--ink-text-muted)]">最近打开</div>
       {recent.map((doc) => <div key={doc.id} className="group flex items-center gap-0.5 rounded-[7px] hover:bg-[var(--ink-subtle)]">
