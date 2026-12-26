@@ -28,7 +28,7 @@ interface ImageFingerprint {
 
 let lastCopied: { selection: InkSelection; bytes: string; pixels: ImageFingerprint | null } | undefined;
 
-interface CopyOptions {
+export interface CopyOptions {
   layers?: readonly LayerMeta[];
   darkPaper?: boolean;
   paper?: PaperConfig;
@@ -37,9 +37,10 @@ interface CopyOptions {
   drawStroke?: (context: CanvasRenderingContext2D, stroke: Stroke, darkPaper: boolean) => void;
   docRefCover?: (docId: string) => string | null | undefined;
   pageFramePreview?: (frame: CanvasPageFrame) => string | null | undefined;
+  substrate?: { imageDataUrl: string; bounds: BBox; opacity?: number };
 }
 
-interface SelectionRenderOptions extends CopyOptions {
+export interface SelectionRenderOptions extends CopyOptions {
   bounds?: BBox;
   scale?: number;
   strictSize?: boolean;
@@ -211,6 +212,15 @@ export async function selectionPng(selection: InkSelection, options: SelectionRe
         context.fillRect(0, 0, canvas.width, canvas.height);
       }
     }
+    if (options.substrate) {
+      const substrate = await decodeImage(options.substrate.imageDataUrl);
+      context.save();
+      context.globalAlpha = options.substrate.opacity ?? 1;
+      context.drawImage(substrate, (options.substrate.bounds.minX + x) * scale, (options.substrate.bounds.minY + y) * scale,
+        (options.substrate.bounds.maxX - options.substrate.bounds.minX) * scale,
+        (options.substrate.bounds.maxY - options.substrate.bounds.minY) * scale);
+      context.restore();
+    }
     context.scale(scale, scale);
     context.translate(x, y);
     const groups = options.layers ? groupLayerContent(selection, options.layers) : [{ content: selection, opacity: options.opacity ?? 1 }];
@@ -228,6 +238,16 @@ export function renderSelectionCopyPng(selection: InkSelection, options: CopyOpt
     ...options,
     includePaperBackground: options.includePaperBackground ?? true,
     padding: options.padding ?? 18,
+  });
+}
+
+/** Renders an arbitrary canvas region, including paper or PDF substrate with no ink objects. */
+export function renderRegionCopyPng(region: BBox, content: InkSelection, options: CopyOptions = {}): Promise<Blob> {
+  return selectionPng(content, {
+    ...options,
+    bounds: region,
+    padding: options.padding ?? 0,
+    includePaperBackground: options.includePaperBackground ?? true,
   });
 }
 

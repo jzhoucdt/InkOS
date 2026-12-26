@@ -248,11 +248,7 @@ export function SelectionBox({ box, targetId, camera, preview, selection, anchor
       commit={(next) => onBrushChange({ [key]: isSize ? next : next / 100 })} />;
   }
 
-  const liftHintLeft = Math.min(Math.max(middle.x, 110), Math.max(110, viewport.width - 110));
-  const liftHintTop = minY > toolbarTop + 52 ? minY - 44 : Math.min(Math.max(toolbarTop, viewport.height - 44), maxY + 14);
-
   return <div className={`ink-selection${lifted ? ' is-lifted' : ''}`} data-lifted={lifted ? 'true' : 'false'}>
-    {lifted && <div className="ink-selection-lift-hint" role="status" style={{ left: liftHintLeft, top: liftHintTop }}>已抬起 · 拖出分享为图片</div>}
     <svg className="ink-selection-outline" aria-hidden="true">
       {/* Full-viewport architectural alignment guide lines */}
       <line className="ink-guide-line" x1={0} y1={minY} x2={viewport.width} y2={minY} />
@@ -290,7 +286,8 @@ export function SelectionBox({ box, targetId, camera, preview, selection, anchor
     })}
 
     {/* Invisible edge resize handles */}
-    {(['n', 'e', 's', 'w'] as const).map((handle) => {
+    {(['n', 'e', 's', 'w'] as const).filter((handle) =>
+      handle === 'n' || handle === 's' ? screenHeight >= 56 : screenWidth >= 56).map((handle) => {
       const p = position(handlePoint(box, handle));
       return <button type="button" key={handle} className={`ink-edge-handle ink-edge-${handle}`}
         aria-label={`缩放 ${handle}`} style={{ left: p.x, top: p.y }} onPointerDown={(e) => onStart(e, handle)} />;
