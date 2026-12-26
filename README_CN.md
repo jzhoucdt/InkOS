@@ -240,7 +240,7 @@ python -m server.app
 
 谢谢 LINUX DO 社区的朋友愿意把素幅用到自己的研读里，也愿意告诉我们哪里还不顺手。谢谢维护手写、PDF 渲染、公式排版和桌面开发工具的开源作者，让我们能在你们的工作上继续做下去。
 
-[开源致谢](ACKNOWLEDGEMENTS.md) · [第三方许可声明](THIRD_PARTY_NOTICES.md) · [商标政策](TRADEMARKS.md)
+[贡献指南](CONTRIBUTING.md) · [贡献者许可协议](CLA.md) · [开源致谢](ACKNOWLEDGEMENTS.md) · [第三方许可声明](THIRD_PARTY_NOTICES.md) · [商标政策](TRADEMARKS.md)
 
 <p align="center">
     <a href="https://linux.do">
