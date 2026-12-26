@@ -47,7 +47,7 @@ export function VersionUpdateBanner({ updater, onDismiss }: { updater: DesktopUp
   return <aside className="ink-version-update-banner lg-modal" aria-labelledby={titleId}>
     <span className="lg-refract-backdrop" data-refract-bucket="card" aria-hidden="true" />
     <div className="ink-update-heading">
-      <h2 id={titleId} role="status">发现 素幅 新版本</h2>
+      <h2 id={titleId}><span role="status">发现 素幅 新版本</span></h2>
       <span className="ink-update-version font-mono-tabular">v{currentVersion} → v{update.version}</span>
     </div>
     {update.notes && <p className="ink-update-notes">{update.notes}</p>}

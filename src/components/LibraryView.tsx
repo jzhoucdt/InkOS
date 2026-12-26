@@ -53,6 +53,16 @@ export type LibraryFilter =
   | { kind: 'all' | 'recent' | 'starred' | 'trash' | 'shared' }
   | { kind: 'folder' | 'tag'; value: string };
 
+export function getLibraryFilterTitle(filter: LibraryFilter, folders: readonly Folder[]): string {
+  if (filter.kind === 'folder') return folders.find((folder) => folder.id === filter.value)?.name ?? '文件夹';
+  if (filter.kind === 'tag') return `#${filter.value}`;
+  if (filter.kind === 'recent') return '最近打开';
+  if (filter.kind === 'starred') return '收藏';
+  if (filter.kind === 'trash') return '回收站';
+  if (filter.kind === 'shared') return '与我共享';
+  return '全部文档';
+}
+
 export type LibrarySort = 'recent' | 'updated' | 'created' | 'title';
 const sortOptions = [
   { value: 'recent', label: '最近打开' }, { value: 'updated', label: '最近修改' },
@@ -1160,8 +1170,7 @@ export function LibraryView({ filter, onFilter, onOpen, onExport, onExportAll, o
       { label: '删除文件夹', icon: Trash2, danger: true, run: () => setEdit({ kind: 'delete-folder', folder }) },
     ];
   };
-  const title = filter.kind === 'folder' ? activeFolder?.name ?? '文件夹' : filter.kind === 'tag' ? `#${filter.value}` :
-    filter.kind === 'recent' ? '最近打开' : filter.kind === 'starred' ? '收藏' : filter.kind === 'trash' ? '回收站' : filter.kind === 'shared' ? '与我共享' : '全部文档';
+  const title = getLibraryFilterTitle(filter, folders);
   const sharedVisible = sharedItems.filter((item) => `${item.title} ${item.owner_name ?? ''}`.normalize('NFKC').toLowerCase().includes(query.normalize('NFKC').toLowerCase().trim()));
   const trashCount = documents.length - live.length;
   const toggle = (id: string) => setSelectedDocIds((before) => {
@@ -1284,7 +1293,7 @@ export function LibraryView({ filter, onFilter, onOpen, onExport, onExportAll, o
       </div>
     </LiquidSurface>
     {sidebarOpen && <div className="lib-sidebar-scrim" aria-hidden="true" onClick={() => setSidebarOpen(false)} />}
-    <main className="lib-fullbleed-stage" onDragOver={(event) => {
+    <div className="lib-fullbleed-stage" onDragOver={(event) => {
       if (onImportFolders && hasWorkspaceFileDrag(event.dataTransfer)) event.preventDefault();
     }} onDrop={(event) => {
       if (!onImportFolders || !hasWorkspaceFileDrag(event.dataTransfer)) return;
@@ -1609,7 +1618,7 @@ export function LibraryView({ filter, onFilter, onOpen, onExport, onExportAll, o
         </>}
         <GlassAction iconOnly onClick={exitSelect} aria-label="关闭" title="关闭"><X className="h-3.5 w-3.5" strokeWidth={1.5} /></GlassAction>
       </LiquidSurface>}
-    </main>
+    </div>
     {folderContextMenu && <FolderContextMenu state={folderContextMenu} items={folderMenuItems(folderContextMenu.folder)}
       close={closeFolderContextMenu} />}
     {edit && <EditLibrary edit={edit} folders={folders} close={() => setEdit(null)} onFolderDeleted={(folder) => {

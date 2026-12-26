@@ -447,6 +447,12 @@ html[data-optical-tier='satin'] .ink-note > :is(.ink-note-toolbar, .ink-note-liv
 @keyframes ink-image-shimmer {
   to { transform: translateX(100%); }
 }
+@media (prefers-reduced-motion: reduce) {
+  .ink-image-state.is-loading::before {
+    animation: none;
+    transform: none;
+  }
+}
 .ink-pdf-clip {
   padding: 0;
   border: 0;
