@@ -1,6 +1,7 @@
-import { ArrowUpRight, Camera, Cloud, CloudOff, Download, Maximize, Minimize, MonitorPlay, Pause, Play, Repeat2, RotateCcw, Volume2, VolumeX, X } from 'lucide-react';
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { allowsSingleKeyShortcuts, isShortcutBlocked } from '../canvas/canvasInteraction';
+import { ArrowUpRight, Camera, Cloud, CloudOff, Download, LoaderCircle, Maximize, Minimize, MonitorPlay, Pause, Play, Repeat2,
+  RotateCcw, SkipBack, SkipForward, Volume2, VolumeX, X } from 'lucide-react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent } from 'react';
+import { allowsSingleKeyShortcuts, isEditing, isShortcutBlocked } from '../canvas/canvasInteraction';
 import { suiteConfig } from '../config/suiteConfig';
 import { buildDesktopDeepLinkUrl } from '../runtime/deepLink';
 import { openExternalUrl } from '../runtime/externalUrl';
@@ -16,19 +17,59 @@ import { LiquidSelect } from '../ui/glass/LiquidSelect';
 import { LiquidSurface } from '../ui/glass/LiquidSurface';
 import { acquireVideoElement, clearVideoElementSource, createVideoElement, releaseVideoElement } from './videoElementPool';
 import { createExternalVideoRangeSource, createVideoRangeSource } from './videoRangeSource';
+import { readVideoAutoplayPreference, subscribeVideoAutoplayPreference, writeVideoAutoplayPreference } from './videoAutoplayPreference';
+import { readVideoVolumePreference, writeVideoVolumePreference } from './videoVolumePreference';
 import {
   clearVideoResumePosition, getVideoResumeKeys, isNearVideoEnd, readVideoResumePosition, saveVideoResumePosition,
 } from './videoResumeMemory';
+import type { WorkspaceVideoEntry } from './workspaceVideoPlaylist';
 import './videoWorkspace.css';
 
 const rates = [0.5, 0.75, 1, 1.25, 1.5, 2, 2.5, 3].map((value) => ({
   value: String(value), label: (Number.isInteger(value) ? value.toFixed(1) : value) + '×',
 }));
 const AUTO_HIDE_MS = 2500;
+const OSD_DURATION_MS = 800;
+const OSD_FADE_MS = 180;
 const mediaEvents = [
-  'loadedmetadata', 'durationchange', 'canplay', 'progress', 'timeupdate', 'seeked',
+  'loadstart', 'loadedmetadata', 'loadeddata', 'durationchange', 'canplay', 'canplaythrough', 'progress', 'timeupdate', 'seeking', 'seeked',
   'play', 'playing', 'pause', 'ended', 'ratechange', 'volumechange', 'error', 'stalled', 'waiting', 'click',
 ];
+
+const videoCopy = {
+  zh: {
+    previous: '上一集', next: '下一集', autoplay: '自动连播', playNow: '立即播放', cancel: '取消',
+    resolving: '正在解析网盘播放流…', buffering: '正在缓冲视频…', reconnecting: '正在重连播放流…',
+    countdown: (seconds: number, title: string) => `${seconds} 秒后播放下一集：${title}`,
+  },
+  en: {
+    previous: 'Previous episode', next: 'Next episode', autoplay: 'Autoplay next', playNow: 'Play now', cancel: 'Cancel',
+    resolving: 'Resolving cloud playback stream…', buffering: 'Buffering video…', reconnecting: 'Reconnecting playback stream…',
+    countdown: (seconds: number, title: string) => `Next episode in ${seconds}s: ${title}`,
+  },
+};
+
+const videoOsdCopy = {
+  zh: {
+    backward: '-5s', forward: '+5s', volume: (value: number) => `音量 ${value}%`,
+    muted: '已静音', unmuted: (value: number) => `取消静音 · ${value}%`, playing: '播放', paused: '暂停',
+  },
+  en: {
+    backward: '-5s', forward: '+5s', volume: (value: number) => `Volume ${value}%`,
+    muted: 'Muted', unmuted: (value: number) => `Unmuted · ${value}%`, playing: 'Play', paused: 'Pause',
+  },
+};
+
+type LoadingStage = 'resolving' | 'buffering' | 'reconnecting';
+
+export interface VideoNavigation {
+  previous: WorkspaceVideoEntry | null;
+  next: WorkspaceVideoEntry | null;
+  nextPending?: boolean;
+  select(entry: WorkspaceVideoEntry): void;
+}
+
+type VideoWorkspaceProps = ResourcePaneProps & { navigation?: VideoNavigation; onAutoplayHandled?: () => void };
 
 export function playbackConfig() {
   const shareHeaders = getGuestShareAuthHeaders();
@@ -64,7 +105,7 @@ function desktopVideoLink(workspaceId: string, resourceId: string) {
   return buildDesktopDeepLinkUrl(target.href);
 }
 
-export function VideoWorkspace(props: ResourcePaneProps) {
+export function VideoWorkspace(props: VideoWorkspaceProps) {
   const { workspaceId, resource } = props;
   const guest = useCollabStore((state) => state.mode === 'guest') || Boolean(getGuestShareAuthHeaders());
   if (resource.externalSource && guest) {
@@ -81,7 +122,8 @@ export function VideoWorkspace(props: ResourcePaneProps) {
   return <VideoPlayer key={poolKey} poolKey={poolKey} {...props} />;
 }
 
-function VideoPlayer({ workspaceId, paneId, resource, readOnly, getCanvasCenter, poolKey }: ResourcePaneProps & { poolKey: string }) {
+function VideoPlayer({ workspaceId, paneId, resource, readOnly, getCanvasCenter, poolKey, navigation,
+  onAutoplayHandled }: VideoWorkspaceProps & { poolKey: string }) {
   const workspace = useRef<HTMLElement>(null);
   const host = useRef<HTMLDivElement>(null);
   const controls = useRef<HTMLElement>(null);
@@ -95,6 +137,12 @@ function VideoPlayer({ workspaceId, paneId, resource, readOnly, getCanvasCenter,
   const recoveryTime = useRef<number | null>(null);
   const pausedAtRef = useRef<number | null>(null);
   const playbackIntended = useRef(false);
+  const probingVideo = useRef<HTMLVideoElement | null>(null);
+  const autoplayPending = useRef(false);
+  const awaitingNextEpisode = useRef(false);
+  const countdownTimers = useRef<{ update: number; finish: number } | null>(null);
+  const nextVideo = useRef(navigation);
+  nextVideo.current = navigation;
   const recoveryAttempts = useRef(0);
   const recoveryPromise = useRef<Promise<void> | null>(null);
   const stallTimer = useRef<number | undefined>(undefined);
@@ -108,15 +156,21 @@ function VideoPlayer({ workspaceId, paneId, resource, readOnly, getCanvasCenter,
   const [hasSource, setHasSource] = useState(false);
   const [retry, setRetry] = useState(0);
   const [error, setError] = useState('');
+  const [loading, setLoading] = useState<{ stage: LoadingStage; visible: boolean }>({
+    stage: resource.externalSource ? 'resolving' : 'buffering', visible: true,
+  });
+  const autoplayEnabled = useSyncExternalStore(subscribeVideoAutoplayPreference, readVideoAutoplayPreference, () => true);
+  const [countdown, setCountdown] = useState<{ seconds: number; video: WorkspaceVideoEntry } | null>(null);
   const [desktopRequired, setDesktopRequired] = useState(false);
   const [feedback, setFeedback] = useState('');
   const [resumeToast, setResumeToast] = useState<number | null>(null);
   const [capturing, setCapturing] = useState(false);
   const [playing, setPlaying] = useState(false);
+  const [osd, setOsd] = useState<{ message: string; fading: boolean } | null>(null);
   const [time, setTime] = useState(0);
   const [duration, setDuration] = useState(0);
   const [buffered, setBuffered] = useState<{ start: number; end: number }[]>([]);
-  const [volume, setVolume] = useState(1);
+  const [volume, setVolume] = useState(readVideoVolumePreference);
   const [muted, setMuted] = useState(false);
   const [rate, setRate] = useState(1);
   const [a, setA] = useState<number>();
@@ -131,7 +185,85 @@ function VideoPlayer({ workspaceId, paneId, resource, readOnly, getCanvasCenter,
   fullscreenRef.current = fullscreen;
   const tauriFullscreen = useRef(false);
   const controlsTimer = useRef<number | undefined>(undefined);
+  const osdFadeTimer = useRef<number | undefined>(undefined);
+  const osdRemoveTimer = useRef<number | undefined>(undefined);
   const handoffTitle = useId();
+  const copy = /^en\b/i.test(document.documentElement.lang || navigator.language) ? videoCopy.en : videoCopy.zh;
+  const osdCopy = /^en\b/i.test(document.documentElement.lang || navigator.language) ? videoOsdCopy.en : videoOsdCopy.zh;
+
+  const showLoading = useCallback((stage: LoadingStage) => {
+    setLoading((current) => current.stage === stage && current.visible ? current : { stage, visible: true });
+  }, []);
+
+  const clearLoading = useCallback(() => {
+    setLoading((current) => current.visible ? { ...current, visible: false } : current);
+  }, []);
+
+  const showOsd = useCallback((message: string) => {
+    if (error || desktopRequired) return;
+    window.clearTimeout(osdFadeTimer.current);
+    window.clearTimeout(osdRemoveTimer.current);
+    setOsd({ message, fading: false });
+    osdFadeTimer.current = window.setTimeout(() => {
+      setOsd((current) => current ? { ...current, fading: true } : null);
+    }, OSD_DURATION_MS - OSD_FADE_MS);
+    osdRemoveTimer.current = window.setTimeout(() => setOsd(null), OSD_DURATION_MS);
+  }, [desktopRequired, error]);
+
+  useEffect(() => () => {
+    window.clearTimeout(osdFadeTimer.current);
+    window.clearTimeout(osdRemoveTimer.current);
+  }, []);
+
+  function showBuffering() {
+    setLoading((current) => current.visible && current.stage === 'reconnecting' ? current : { stage: 'buffering', visible: true });
+  }
+
+  const clearCountdownTimers = useCallback(() => {
+    const timers = countdownTimers.current;
+    if (!timers) return;
+    window.clearInterval(timers.update);
+    window.clearTimeout(timers.finish);
+    countdownTimers.current = null;
+  }, []);
+
+  const cancelCountdown = useCallback(() => {
+    awaitingNextEpisode.current = false;
+    clearCountdownTimers();
+    setCountdown(null);
+  }, [clearCountdownTimers]);
+
+  useLayoutEffect(() => clearCountdownTimers, [clearCountdownTimers]);
+
+  function selectEpisode(video: WorkspaceVideoEntry) {
+    cancelCountdown();
+    navigation?.select(video);
+  }
+
+  const startCountdown = useCallback(() => {
+    const upcoming = navigation?.next;
+    if (!autoplayEnabled || error || desktopRequired || countdownTimers.current) return;
+    awaitingNextEpisode.current = !upcoming && Boolean(navigation?.nextPending);
+    if (!upcoming) return;
+    const deadline = Date.now() + 3000;
+    setCountdown({ seconds: 3, video: upcoming });
+    const update = window.setInterval(() => {
+      const seconds = Math.max(1, Math.ceil((deadline - Date.now()) / 1000));
+      setCountdown({ seconds, video: upcoming });
+    }, 1000);
+    const finish = window.setTimeout(() => {
+      cancelCountdown();
+      const current = nextVideo.current;
+      if (current?.next?.key === upcoming.key && readVideoAutoplayPreference()) current.select(current.next);
+    }, 3000);
+    countdownTimers.current = { update, finish };
+  }, [autoplayEnabled, cancelCountdown, desktopRequired, error, navigation?.next, navigation?.nextPending]);
+
+  useLayoutEffect(() => {
+    if (!autoplayEnabled || error || desktopRequired || (countdown && navigation?.next?.key !== countdown.video.key)) {
+      cancelCountdown();
+    } else if (awaitingNextEpisode.current) startCountdown();
+  }, [autoplayEnabled, cancelCountdown, countdown, desktopRequired, error, navigation?.next?.key, startCountdown]);
   const exitFullscreen = useCallback(async () => {
     if (document.fullscreenElement || (document as Document & { webkitFullscreenElement?: Element }).webkitFullscreenElement) {
       try {
@@ -299,13 +431,16 @@ function VideoPlayer({ workspaceId, paneId, resource, readOnly, getCanvasCenter,
     return () => window.clearTimeout(timer);
   }, [resumeToast]);
 
-  async function play(video: HTMLVideoElement) {
+  const play = useCallback(async (video: HTMLVideoElement) => {
+    cancelCountdown();
+    autoplayPending.current = false;
     const streamHandle = stream.current;
     const pausedLongEnough = pausedAtRef.current !== null && Date.now() - pausedAtRef.current >= 60_000;
     const nearExpiry = streamHandle?.expiresAt !== undefined && streamHandle.expiresAt - Date.now() <= 60_000;
     if ((pausedLongEnough || nearExpiry) && streamHandle?.forceRenew) {
       if (recoveryPromise.current) await recoveryPromise.current.catch(() => undefined);
       else {
+        showLoading('reconnecting');
         const currentTime = video.currentTime;
         const renewal = streamHandle.forceRenew();
         recoveryPromise.current = renewal;
@@ -314,10 +449,20 @@ function VideoPlayer({ workspaceId, paneId, resource, readOnly, getCanvasCenter,
         if (currentTime > 0 && video.currentTime === 0) video.currentTime = currentTime;
       }
     }
+    if (video !== player.current) return;
     void video.play().then(() => { pausedAtRef.current = null; }).catch(() => {
-      if (video === player.current) setFeedback('请点击播放继续');
+      if (video === player.current) {
+        if (video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA && !video.seeking) clearLoading();
+        setFeedback('请点击播放继续');
+      }
     });
-  }
+  }, [cancelCountdown, clearLoading, showLoading]);
+
+  const tryAutoplay = useCallback((video: HTMLVideoElement) => {
+    if (!autoplayPending.current || !video.hasAttribute('src') || video.readyState < HTMLMediaElement.HAVE_FUTURE_DATA) return;
+    autoplayPending.current = false;
+    if (video.paused) void play(video);
+  }, [play]);
 
   async function recoverPlayback(video: HTMLVideoElement) {
     if (video !== player.current || recoveryPromise.current) return recoveryPromise.current ?? undefined;
@@ -326,6 +471,7 @@ function VideoPlayer({ workspaceId, paneId, resource, readOnly, getCanvasCenter,
       return;
     }
     recoveryAttempts.current += 1;
+    showLoading('reconnecting');
     const wasPlaying = playbackIntended.current || (!video.paused && !video.ended);
     const currentTime = video.currentTime > 0 ? video.currentTime : lastValidTime.current;
     captureResumeTime();
@@ -361,7 +507,7 @@ function VideoPlayer({ workspaceId, paneId, resource, readOnly, getCanvasCenter,
         } else {
           window.clearTimeout(stallTimer.current);
           stallTimer.current = window.setTimeout(() => {
-            if (playbackIntended.current && !video.ended) void recoverPlayback(video);
+            if (video === player.current && !video.ended) void recoverPlayback(video);
           }, 2000);
         }
       }
@@ -400,6 +546,7 @@ function VideoPlayer({ workspaceId, paneId, resource, readOnly, getCanvasCenter,
   }
 
   function restartFromBeginning() {
+    cancelCountdown();
     const video = player.current;
     if (video) {
       video.currentTime = 0;
@@ -415,6 +562,7 @@ function VideoPlayer({ workspaceId, paneId, resource, readOnly, getCanvasCenter,
   useResourceJump(workspaceId, paneId, resource.id, (anchor) => {
     if (anchor.kind !== 'video-timestamp' || anchor.timestampSec === undefined || !Number.isFinite(anchor.timestampSec)) return;
     pendingJump.current = Math.max(0, anchor.timestampSec);
+    cancelCountdown();
     setLoop(false);
     setResumeToast(null);
     if (player.current?.readyState) jump(player.current);
@@ -422,7 +570,12 @@ function VideoPlayer({ workspaceId, paneId, resource, readOnly, getCanvasCenter,
 
   function updateBuffered(video: HTMLVideoElement) {
     const ranges = video.buffered;
-    setBuffered(Array.from({ length: ranges.length }, (_, i) => ({ start: ranges.start(i), end: ranges.end(i) })));
+    const total = Number.isFinite(video.duration) ? video.duration : 0;
+    const next = Array.from({ length: ranges.length }, (_, i) => ({
+      start: Math.max(0, ranges.start(i)), end: Math.min(total, ranges.end(i)),
+    })).filter(({ start, end }) => start < end);
+    setBuffered((previous) => previous.length === next.length && previous.every(({ start, end }, i) =>
+      start === next[i].start && end === next[i].end) ? previous : next);
   }
 
   function updateTime(video: HTMLVideoElement, forceSave = false) {
@@ -450,6 +603,8 @@ function VideoPlayer({ workspaceId, paneId, resource, readOnly, getCanvasCenter,
     dropStandby();
     if (!entry.src) {
       entry.src = url;
+      showLoading('buffering');
+      entry.video.preload = 'auto';
       entry.video.src = url;
       setHasSource(true);
       return;
@@ -484,6 +639,7 @@ function VideoPlayer({ workspaceId, paneId, resource, readOnly, getCanvasCenter,
   function showDesktopHandoff() {
     resetSource();
     setError('');
+    clearLoading();
     setDesktopRequired(true);
   }
 
@@ -531,20 +687,42 @@ function VideoPlayer({ workspaceId, paneId, resource, readOnly, getCanvasCenter,
     setTime(next.currentTime);
     setDuration(Number.isFinite(next.duration) ? next.duration : 0);
     updateBuffered(next);
+    if (!next.seeking && next.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA) clearLoading();
   }
 
-  function handleMediaError(video: HTMLVideoElement) {
+  async function handleMediaError(video: HTMLVideoElement) {
     const url = video.getAttribute('src');
-    if (!url) return;
+    if (!url || probingVideo.current === video) return;
     const source = stream.current;
+    const failure = video.error;
     if (provider === 'baidu' && source?.checkDesktopRequired) {
-      void source.checkDesktopRequired(url).then((required) => {
-        if (required) showDesktopHandoff();
-        else void recoverPlayback(video);
-      }).catch(() => { void recoverPlayback(video); });
+      probingVideo.current = video;
+      if (video === player.current) showLoading('reconnecting');
+      const required = await source.checkDesktopRequired(url).catch(() => false);
+      if (probingVideo.current === video) probingVideo.current = null;
+      if (video !== player.current && video !== standby.current) return;
+      if (required) { showDesktopHandoff(); return; }
+    }
+    if (video === standby.current) {
+      dropStandby();
+      return;
+    }
+    // External ticket failures can also surface as SRC_NOT_SUPPORTED, so refresh those once before failing.
+    if (failure && (failure.code === failure.MEDIA_ERR_DECODE ||
+      (!provider && failure.code === failure.MEDIA_ERR_SRC_NOT_SUPPORTED))) {
+      setError('无法解码此视频，请检查文件及视频格式');
       return;
     }
     void recoverPlayback(video);
+  }
+
+  function queueStallRecovery(video: HTMLVideoElement) {
+    window.clearTimeout(stallTimer.current);
+    stallTimer.current = window.setTimeout(() => {
+      if (!video.ended && (video.seeking || (!video.paused && video.readyState < HTMLMediaElement.HAVE_FUTURE_DATA))) {
+        void recoverPlayback(video);
+      }
+    }, 5000);
   }
 
   function handleMediaEvent({ type, target }: Event) {
@@ -552,30 +730,57 @@ function VideoPlayer({ workspaceId, paneId, resource, readOnly, getCanvasCenter,
     if (target === standby.current) {
       if (type === 'loadedmetadata') target.currentTime = player.current?.currentTime ?? 0;
       else if (type === 'canplay') void handOff(target);
-      else if (type === 'error') handleMediaError(target);
+      else if (type === 'error') void handleMediaError(target);
       return;
     }
     if (target !== player.current) return;
     switch (type) {
+      case 'loadstart':
+        if (target.hasAttribute('src')) {
+          setBuffered([]);
+          showBuffering();
+        }
+        break;
       case 'loadedmetadata':
         if (!jump(target)) applySavedResume(target);
         updateBuffered(target);
         setDuration(Number.isFinite(target.duration) ? target.duration : 0);
+        tryAutoplay(target);
+        break;
+      case 'loadeddata':
+        if (target.paused && !target.seeking && target.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) clearLoading();
         break;
       case 'canplay':
+      case 'canplaythrough':
         if (!jump(target)) applySavedResume(target);
+        updateBuffered(target);
+        if (!target.seeking && target.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA) {
+          window.clearTimeout(stallTimer.current);
+          clearLoading();
+        }
+        tryAutoplay(target);
         break;
-      case 'durationchange': setDuration(Number.isFinite(target.duration) ? target.duration : 0); break;
+      case 'durationchange':
+        setDuration(Number.isFinite(target.duration) ? target.duration : 0);
+        updateBuffered(target);
+        break;
       case 'progress': updateBuffered(target); break;
-      case 'timeupdate': updateTime(target); break;
-      case 'seeked': updateTime(target, true); break;
-      case 'play': playbackIntended.current = true; setPlaying(true); break;
+      case 'timeupdate': updateTime(target); updateBuffered(target); break;
+      case 'seeking': cancelCountdown(); showBuffering(); queueStallRecovery(target); break;
+      case 'seeked':
+        window.clearTimeout(stallTimer.current);
+        updateTime(target, true);
+        updateBuffered(target);
+        if (target.readyState >= (target.paused ? HTMLMediaElement.HAVE_CURRENT_DATA : HTMLMediaElement.HAVE_FUTURE_DATA)) clearLoading();
+        break;
+      case 'play': cancelCountdown(); playbackIntended.current = true; setPlaying(true); break;
       case 'playing':
         pausedAtRef.current = null;
         playbackIntended.current = true;
         window.clearTimeout(stallTimer.current);
         window.clearTimeout(stablePlaybackTimer.current);
         stablePlaybackTimer.current = window.setTimeout(() => { recoveryAttempts.current = 0; }, 3000);
+        clearLoading();
         setPlaying(true);
         break;
       case 'pause':
@@ -583,32 +788,38 @@ function VideoPlayer({ workspaceId, paneId, resource, readOnly, getCanvasCenter,
         playbackIntended.current = false;
         window.clearTimeout(stallTimer.current);
         setPlaying(false);
+        if (!target.seeking && target.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) clearLoading();
         persistPosition(target.currentTime, target.duration, true);
         break;
       case 'stalled':
       case 'waiting':
+        if (target.seeking || (!target.paused && !target.ended &&
+          (type === 'waiting' || target.readyState < HTMLMediaElement.HAVE_FUTURE_DATA))) showBuffering();
         captureResumeTime();
-        if (!target.paused && !target.ended && !target.seeking) {
-          window.clearTimeout(stallTimer.current);
-          stallTimer.current = window.setTimeout(() => {
-            if (!target.paused && !target.ended && !target.seeking) void recoverPlayback(target);
-          }, 5000);
-        }
+        if (target.seeking || (!target.paused && !target.ended)) queueStallRecovery(target);
         break;
       case 'error':
         window.clearTimeout(stallTimer.current);
         captureResumeTime();
-        handleMediaError(target);
+        void handleMediaError(target);
         break;
       case 'ended':
+        playbackIntended.current = false;
+        window.clearTimeout(stallTimer.current);
         setPlaying(false);
+        clearLoading();
         lastPosition.current = { currentTime: 0, duration: Number.isFinite(target.duration) ? target.duration : 0, ended: true };
         clearVideoResumePosition(resumeKeys);
         setResumeToast(null);
+        if (loop && a !== undefined && b !== undefined) {
+          target.currentTime = a;
+          void play(target);
+        } else startCountdown();
         break;
       case 'ratechange':
       case 'volumechange': updateAudio(target); break;
       case 'click':
+        cancelCountdown();
         if (target.paused) play(target);
         else target.pause();
         break;
@@ -628,12 +839,18 @@ function VideoPlayer({ workspaceId, paneId, resource, readOnly, getCanvasCenter,
     container.append(video);
     if (video.currentTime !== currentTime) video.currentTime = currentTime;
     if (video.playbackRate !== playbackRate) video.playbackRate = playbackRate;
-    if (video.volume !== volume) video.volume = volume;
+    const preferredVolume = readVideoVolumePreference(volume);
+    if (video.volume !== preferredVolume) video.volume = preferredVolume;
+    entry.volume = preferredVolume;
     if (video.muted !== muted) video.muted = muted;
     resumeApplied.current = Boolean(src && (currentTime > 0 || video.readyState));
     lastValidTime.current = currentTime > 0 ? currentTime : lastValidTime.current;
     lastSavedAt.current = 0;
     setHasSource(Boolean(src));
+    if (src) {
+      if (video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA && !video.seeking) clearLoading();
+      else showLoading('buffering');
+    }
     setTime(video.currentTime);
     setDuration(Number.isFinite(video.duration) ? video.duration : 0);
     setPlaying(!video.paused && !video.ended);
@@ -655,7 +872,26 @@ function VideoPlayer({ workspaceId, paneId, resource, readOnly, getCanvasCenter,
       player.current = null;
       pooled.current = null;
     };
-  }, [captureResumeTime, poolKey, resumeKeys]);
+  }, [captureResumeTime, clearLoading, play, poolKey, resumeKeys, showLoading]);
+
+  useLayoutEffect(() => {
+    if (!onAutoplayHandled) return;
+    autoplayPending.current = true;
+    onAutoplayHandled();
+    if (player.current) tryAutoplay(player.current);
+  }, [onAutoplayHandled, tryAutoplay]);
+
+  useLayoutEffect(() => {
+    const section = workspace.current;
+    const bar = controls.current;
+    if (!section || !bar) return;
+    const measure = () => section.style.setProperty('--video-controls-height', `${bar.offsetHeight}px`);
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(bar);
+    return () => observer.disconnect();
+  }, []);
 
   const autoHide = playing && !error && !desktopRequired && !overlayHovered && !scrubbing && !speedOpen;
   const revealControls = useCallback(() => {
@@ -728,7 +964,7 @@ function VideoPlayer({ workspaceId, paneId, resource, readOnly, getCanvasCenter,
 
   const toggleFullscreenFromScreen = (event: { target: EventTarget | null }) => {
     if (event.target instanceof Element
-      && event.target.closest('button, a, input, .video-desktop-handoff, .video-source-notice, .video-resume-toast, .video-source-badge')) return;
+      && event.target.closest('button, a, input, .video-desktop-handoff, .video-source-notice, .video-resume-toast, .video-next-toast, .video-source-badge')) return;
     toggleFullscreen();
   };
 
@@ -748,6 +984,74 @@ function VideoPlayer({ workspaceId, paneId, resource, readOnly, getCanvasCenter,
     }
   }
 
+  function focusWorkspaceFromScreen(event: ReactMouseEvent<HTMLDivElement>) {
+    const target = event.target instanceof Element ? event.target : null;
+    if (target?.closest('button, a, input, select, textarea, .video-source-notice, .video-resume-toast, .video-next-toast, .video-source-badge, .video-desktop-handoff')) return;
+    workspace.current?.focus({ preventScroll: true });
+  }
+
+  function handleVideoKeyDown(event: ReactKeyboardEvent<HTMLElement>) {
+    const isSpace = event.code === 'Space' || event.key === ' ';
+    const key = event.key.toLowerCase();
+    const isSeekBackward = key === 'arrowleft';
+    const isSeekForward = key === 'arrowright';
+    const isVolumeUp = key === 'arrowup';
+    const isVolumeDown = key === 'arrowdown';
+    const isMute = key === 'm';
+    if (!isSpace && !isSeekBackward && !isSeekForward && !isVolumeUp && !isVolumeDown && !isMute) return;
+    if (event.ctrlKey || event.metaKey || event.altKey || isShortcutBlocked(event.nativeEvent)) return;
+    const section = workspace.current;
+    const target = event.target instanceof Element ? event.target : null;
+    const activeElement = document.activeElement;
+    if (!section || !target || !section.contains(target) || !section.contains(activeElement)
+      || isEditing(activeElement)) return;
+    if (target.closest('[role="combobox"][aria-expanded="true"]')) return;
+
+    event.preventDefault();
+    event.stopPropagation();
+    const video = player.current;
+    if (isSpace) {
+      cancelCountdown();
+      if (!video || error || desktopRequired) return;
+      if (video.paused) {
+        showOsd(osdCopy.playing);
+        play(video);
+      } else {
+        video.pause();
+        showOsd(osdCopy.paused);
+      }
+      return;
+    }
+    if (!video || error || desktopRequired) return;
+    if (isSeekBackward || isSeekForward) {
+      if (!Number.isFinite(video.duration) || video.duration <= 0) return;
+      const currentTime = Number.isFinite(video.currentTime) ? video.currentTime : 0;
+      const direction = isSeekBackward ? -1 : 1;
+      const nextTime = Math.min(video.duration, Math.max(0, currentTime + direction * 5));
+      cancelCountdown();
+      video.currentTime = nextTime;
+      setTime(nextTime);
+      persistPosition(nextTime, video.duration, true);
+      showOsd(isSeekBackward ? osdCopy.backward : osdCopy.forward);
+      return;
+    }
+    if (isVolumeUp || isVolumeDown) {
+      const currentVolume = Number.isFinite(video.volume) ? video.volume : volume;
+      const change = isVolumeUp ? 0.05 : -0.05;
+      const nextVolume = Math.min(1, Math.max(0, Math.round((currentVolume + change) * 100) / 100));
+      video.volume = nextVolume;
+      video.muted = false;
+      setVolume(nextVolume);
+      setMuted(false);
+      writeVideoVolumePreference(nextVolume);
+      showOsd(osdCopy.volume(Math.round(nextVolume * 100)));
+      return;
+    }
+    video.muted = !video.muted;
+    setMuted(video.muted);
+    showOsd(video.muted ? osdCopy.muted : osdCopy.unmuted(Math.round(video.volume * 100)));
+  }
+
   const hidden = autoHide && controlsHidden;
   const downloadDesktop = () => {
     const url = import.meta.env.VITE_DESKTOP_DOWNLOAD_URL || 'https://github.com/jzhoucdt/folven-canvas/releases/latest';
@@ -758,10 +1062,15 @@ function VideoPlayer({ workspaceId, paneId, resource, readOnly, getCanvasCenter,
     data-fullscreen={fullscreen || undefined}
     className={desktopRequired ? 'video-workspace video-workspace-desktop' : 'video-workspace'}
     aria-label={resource.label} tabIndex={0} onPointerMove={revealControls} onMouseMove={revealControls}
-    onPointerEnter={revealControls} onTouchStart={revealControls} onKeyDownCapture={revealControls}
+    onPointerEnter={revealControls} onTouchStart={revealControls}
+    onKeyDownCapture={(event) => { revealControls(); handleVideoKeyDown(event); }}
     onFocusCapture={revealControls}>
-    <div className="video-screen" onDoubleClick={toggleFullscreenFromScreen}>
+    <div className="video-screen" onClick={focusWorkspaceFromScreen} onDoubleClick={toggleFullscreenFromScreen}>
       <div ref={host} className="video-element-host" />
+      {!error && !desktopRequired && <div className="video-loading" data-visible={loading.visible || undefined}
+        data-stage={loading.stage} role={loading.visible ? 'status' : undefined} aria-hidden={!loading.visible || undefined}>
+        <div className="video-loading-indicator"><LoaderCircle aria-hidden="true" /><span>{copy[loading.stage]}</span></div>
+      </div>}
       {provider && !desktopRequired && <LiquidSurface tier="control" className="video-source-badge" darkTone
         onPointerEnter={() => setOverlayHovered(true)} onPointerLeave={() => setOverlayHovered(false)}
         onMouseEnter={() => setOverlayHovered(true)} onMouseLeave={() => setOverlayHovered(false)}
@@ -794,6 +1103,7 @@ function VideoPlayer({ workspaceId, paneId, resource, readOnly, getCanvasCenter,
           recoveryAttempts.current = 0;
           stream.current?.dispose(true);
           resetSource();
+          showLoading(provider ? 'reconnecting' : 'buffering');
           setError('');
           setRetry((attempt) => attempt + 1);
         }}>重试</LiquidPillButton>
@@ -805,6 +1115,14 @@ function VideoPlayer({ workspaceId, paneId, resource, readOnly, getCanvasCenter,
           <span>从头播放</span>
         </button>
       </LiquidSurface>}
+      {countdown && !error && !desktopRequired && <div className="video-next-toast">
+        <span role="status" title={countdown.video.label}>{copy.countdown(countdown.seconds, countdown.video.label)}</span>
+        <button type="button" className="video-resume-restart" onClick={() => selectEpisode(countdown.video)}>{copy.playNow}</button>
+        <button type="button" className="video-resume-restart" onClick={cancelCountdown}>{copy.cancel}</button>
+      </div>}
+      {osd && !error && !desktopRequired && <span className="video-osd" data-fading={osd.fading || undefined} aria-hidden="true">
+        {osd.message}
+      </span>}
       {feedback && <span className="video-feedback" role="status">{feedback}</span>}
     </div>
     <LiquidSurface ref={controls} className="video-controls" darkTone
@@ -817,7 +1135,9 @@ function VideoPlayer({ workspaceId, paneId, resource, readOnly, getCanvasCenter,
           {duration > 0 && <span className="video-played" style={{ width: time / duration * 100 + '%' }} />}
           <input type="range" min={0} max={duration} step="any" value={time} aria-label="播放进度"
             aria-valuetext={formatMediaTime(time)} disabled={!duration}
-            onPointerDown={() => setScrubbing(true)} onLostPointerCapture={() => setScrubbing(false)} onChange={(event) => {
+            onPointerDown={() => { cancelCountdown(); setScrubbing(true); }}
+            onLostPointerCapture={() => setScrubbing(false)} onChange={(event) => {
+              cancelCountdown();
               const video = player.current;
               if (video) {
                 video.currentTime = Number(event.target.value);
@@ -830,12 +1150,19 @@ function VideoPlayer({ workspaceId, paneId, resource, readOnly, getCanvasCenter,
       <div className="video-actions">
         <button type="button" aria-label={playing ? '暂停' : '播放'} disabled={!hasSource}
           onClick={() => {
+            cancelCountdown();
             const video = player.current;
             if (video) {
               if (video.paused) play(video);
               else video.pause();
             }
           }}>{playing ? <Pause /> : <Play />}</button>
+        <button type="button" aria-label={copy.previous} title={navigation?.previous?.label ?? copy.previous}
+          disabled={!navigation?.previous} onClick={() => { if (navigation?.previous) selectEpisode(navigation.previous); }}><SkipBack /></button>
+        <button type="button" aria-label={copy.next} title={navigation?.next?.label ?? copy.next}
+          disabled={!navigation?.next} onClick={() => { if (navigation?.next) selectEpisode(navigation.next); }}><SkipForward /></button>
+        <button type="button" className="video-autoplay-toggle" aria-label={copy.autoplay} aria-pressed={autoplayEnabled} title={copy.autoplay}
+          onClick={() => { cancelCountdown(); writeVideoAutoplayPreference(!autoplayEnabled); }}><MonitorPlay /></button>
         <button type="button" aria-label={muted ? '取消静音' : '静音'} onClick={() => {
           if (player.current) player.current.muted = !muted;
           setMuted(!muted);
@@ -849,6 +1176,7 @@ function VideoPlayer({ workspaceId, paneId, resource, readOnly, getCanvasCenter,
             }
             setVolume(value);
             setMuted(false);
+            writeVideoVolumePreference(value);
           }} />
         <LiquidSelect value={String(rate)} aria-label="播放速度" size="sm" className="video-speed-select-trigger"
           menuClassName="video-speed-select-menu" options={rates} onChange={(selected) => {

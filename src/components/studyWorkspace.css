@@ -410,25 +410,31 @@
   overflow: hidden;
 }
 
-.study-pane-drop-preview {
+/* Match the drop target and preview to the content below the tab strip and beside the sidebar. */
+.study-dock-frame[data-resource-id] .study-dock-body {
+  margin: calc(var(--pane-chrome-top) + 38px) 8px 8px var(--pane-sidebar-inset, 8px);
+}
+
+.study-dock-body > .study-pane-drop-preview {
+  --dock-preview-gap: 4px;
   position: absolute;
   z-index: 45;
-  inset: 25%;
+  inset: var(--dock-preview-gap);
   display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
   place-items: center;
   padding: 6px;
   pointer-events: none;
   border: 1px solid color-mix(in srgb, var(--accent) 26%, var(--lg-outer-border));
   border-radius: 16px;
   background: color-mix(in srgb, var(--accent) 7%, var(--lg-control-bg));
-  transition: inset 230ms var(--ease-fluid);
   animation: study-drop-appear 180ms var(--ease-fluid) both;
 }
 
-.study-pane-drop-preview[data-dock-zone='left'] { inset: 4px 75% 4px 4px; }
-.study-pane-drop-preview[data-dock-zone='right'] { inset: 4px 4px 4px 75%; }
-.study-pane-drop-preview[data-dock-zone='top'] { inset: 4px 4px 75%; }
-.study-pane-drop-preview[data-dock-zone='bottom'] { inset: 75% 4px 4px; }
+.study-dock-body > .study-pane-drop-preview[data-dock-zone='left'] { right: calc(50% + var(--dock-preview-gap)); }
+.study-dock-body > .study-pane-drop-preview[data-dock-zone='right'] { left: calc(50% + var(--dock-preview-gap)); }
+.study-dock-body > .study-pane-drop-preview[data-dock-zone='top'] { bottom: calc(50% + var(--dock-preview-gap)); }
+.study-dock-body > .study-pane-drop-preview[data-dock-zone='bottom'] { top: calc(50% + var(--dock-preview-gap)); }
 
 .study-pane-drop-label {
   max-width: 100%;
@@ -442,7 +448,7 @@
 }
 
 @keyframes study-drop-appear {
-  from { opacity: 0; scale: 0.98; }
+  from { opacity: 0; }
 }
 
 .study-dock-divider {
@@ -603,7 +609,6 @@
 }
 
 .study-dock-frame[data-resource-id] .study-pane-content {
-  margin: calc(var(--pane-chrome-top) + 38px) 8px 8px var(--pane-sidebar-inset, 8px);
   border-radius: var(--r-pane);
 }
 
