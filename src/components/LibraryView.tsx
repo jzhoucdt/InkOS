@@ -237,10 +237,12 @@ const GLASS_BTN_STYLE = { boxShadow: 'inset 0 0.5px 0 var(--lg-rim-top), var(--l
 export const primaryButtonClass = 'lg-control lg-pill-button lg-btn-prominent is-prominent is-md lib-glass-primary-btn';
 export const secondaryButtonClass = 'lg-control lg-pill-button is-subtle is-md lib-glass-pill-btn';
 
-type GlassActionProps = Omit<ComponentProps<typeof LiquidPillButton>, 'variant'> & { variant?: 'subtle' | 'danger' };
+type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
+type GlassActionProps = DistributiveOmit<ComponentProps<typeof LiquidPillButton>, 'variant'> & { variant?: 'subtle' | 'danger' };
 
-function GlassAction({ variant = 'subtle', size = 'sm', style, ...props }: GlassActionProps) {
-  return <LiquidPillButton {...props} size={size} variant={variant}
+function GlassAction(allProps: GlassActionProps) {
+  const { variant = 'subtle', size = 'sm', style } = allProps;
+  return <LiquidPillButton {...allProps} size={size} variant={variant}
     style={{ ...GLASS_BTN_STYLE, ...(variant === 'danger' && { background: 'var(--lg-control-bg)' }), ...style }} />;
 }
 
@@ -1338,10 +1340,10 @@ export function LibraryView({ filter, onFilter, onOpen, onExport, onExportAll, o
           <Search className="lib-search-icon h-3.5 w-3.5 shrink-0" strokeWidth={1.5} aria-hidden="true" />
           <input type="search" value={query} onChange={(event) => setQuery(event.currentTarget.value)}
             aria-label="筛选书架" placeholder="筛选书架…" />
-          {onCommand && <GlassAction className="lib-search-command" onClick={onCommand} aria-label="全局搜索"
+          {onCommand && <GlassAction className="lib-search-command" onClick={onCommand} aria-keyshortcuts="Control+K"
             title="全文搜索 PDF 正文、笔记与手写 (Ctrl+K)">
             <Search className="h-3.5 w-3.5 shrink-0" strokeWidth={1.5} aria-hidden="true" />
-            <span>全局搜索</span><kbd className="font-mono-tabular">Ctrl K</kbd>
+            <span>全局搜索</span><kbd className="font-mono-tabular" aria-hidden="true">Ctrl K</kbd>
           </GlassAction>}
         </LiquidSurface>
         <div className="lib-topbar-actions">

@@ -292,8 +292,8 @@ export function itemLabel(item: WheelItem): string {
     if (kind === 'eraser') return `${displayName} ${formatSize(item.preset.size, 'eraser')}px`;
     const kindLabel = brushLabels[kind as PenKind] ?? displayName;
     return displayName === kindLabel
-      ? `${kindLabel} ${formatSize(item.preset.size, kind)}pt`
-      : `${displayName} · ${kindLabel} ${formatSize(item.preset.size, kind)}pt`;
+      ? `${kindLabel} ${formatSize(item.preset.size, kind)} pt`
+      : `${displayName} · ${kindLabel} ${formatSize(item.preset.size, kind)} pt`;
   }
   if (item.type === 'shape') return `${shapeLabels[item.shapeConfig.shapeKind]}${item.shapeConfig.maskReveal ? ' · 遮挡胶带' : ''}`;
   return item.label;

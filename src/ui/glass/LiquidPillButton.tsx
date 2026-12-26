@@ -3,13 +3,26 @@ import type { RefractBucketId } from './LiquidSurface';
 
 export type LiquidPillVariant = 'ghost' | 'subtle' | 'prominent' | 'danger';
 export type LiquidPillSize = 'sm' | 'md' | 'lg';
-export interface LiquidPillButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
+interface LiquidPillButtonBaseProps extends Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'aria-label' | 'aria-labelledby'> {
   variant?: LiquidPillVariant;
   size?: LiquidPillSize;
-  iconOnly?: boolean;
   active?: boolean;
   bucket?: RefractBucketId;
 }
+
+type LiquidPillButtonAccessibleName =
+  | { 'aria-label': string; 'aria-labelledby'?: string }
+  | { 'aria-label'?: string; 'aria-labelledby': string };
+
+export type LiquidPillButtonProps =
+  | (LiquidPillButtonBaseProps & {
+      iconOnly?: false;
+      'aria-label'?: string;
+      'aria-labelledby'?: string;
+    })
+  | (LiquidPillButtonBaseProps & {
+      iconOnly: true;
+    } & LiquidPillButtonAccessibleName);
 
 export function LiquidPillButton({
   variant = 'subtle', size = 'md', iconOnly = false, active = false, bucket, className, children, type = 'button', ...props

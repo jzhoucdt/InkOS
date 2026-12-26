@@ -116,7 +116,7 @@ export function AppSwitcher({ align = 'start', onSettings }: { align?: 'start' |
   }
 
   return <div className="fv-suite-switcher">
-    <button ref={button} type="button" className="fv-suite-trigger" aria-label="织野应用切换" aria-haspopup="menu"
+    <button ref={button} type="button" className="fv-suite-trigger" aria-label="素幅，织野应用切换" aria-haspopup="menu"
       aria-controls={open ? id : undefined} aria-expanded={open} onClick={() => { setLaunchFailed(false); setOpen(!open); }}>
       <BrandMark variant="canvas" size={26} />
       <span>素幅</span><ChevronDown size={12} strokeWidth={1.5} aria-hidden="true" />
