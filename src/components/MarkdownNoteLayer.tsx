@@ -385,11 +385,13 @@ function MarkdownCard({ note, zoom, paper, paperTone, interactive, edit, readOnl
       <span className="ink-note-colors" role="group" aria-label="文字颜色">
         {noteColors.map((swatch) => {
           const active = (note.color ?? '') === swatch.value;
-          return <button key={swatch.label} type="button" className={`ink-note-swatch${active ? ' is-active' : ''}`}
+          return <button key={swatch.label} type="button" className={`ink-note-swatch fv-target-24${active ? ' is-active' : ''}`}
             title={swatch.label} aria-label={swatch.label} aria-pressed={active}
-            style={{ backgroundColor: swatch.value || 'var(--ink-note-default-ink)' }}
             onMouseDown={(e) => e.preventDefault()}
-            onClick={() => onUpdate(note.id, { color: swatch.value || undefined })} />;
+            onClick={() => onUpdate(note.id, { color: swatch.value || undefined })}>
+            <span className="ink-note-swatch-dot" aria-hidden="true"
+              style={{ backgroundColor: swatch.value || 'var(--ink-note-default-ink)' }} />
+          </button>;
         })}
       </span>
       <span className="ink-note-sep" aria-hidden="true" />

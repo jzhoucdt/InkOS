@@ -211,16 +211,16 @@ export function WorkspaceTabs() {
           const tab = event.dataTransfer.getData('application/x-inkos-tab');
           if (tab) { event.preventDefault(); event.stopPropagation(); reorderTabs(tab, id); }
         }}
-        className={`ink-workspace-tab group flex h-7 max-w-[180px] shrink-0 items-center gap-1.5 rounded-[7px] px-2 text-[12px] transition-colors ${selected
+        className={`ink-workspace-tab group flex h-7 max-w-[180px] shrink-0 items-center gap-0.5 rounded-[7px] pl-2 pr-0.5 text-[12px] transition-colors ${selected
           ? 'bg-[var(--ink-subtle)] font-medium text-[var(--ink-text-primary)]'
           : 'text-[var(--ink-text-secondary)] hover:bg-[var(--ink-subtle)]/60 hover:text-[var(--ink-text-primary)]'}`}>
         <button type="button" title={doc.title} aria-current={selected ? 'page' : undefined} onClick={() => openTab(id)}
-          className="flex min-w-0 items-center gap-1.5 truncate text-left">
+          className="flex h-full min-h-6 min-w-0 items-center gap-1.5 truncate text-left">
           <Icon className="h-3 w-3 shrink-0 text-[var(--accent)]" strokeWidth={1.5} />
           <span className="ink-workspace-tab-title min-w-0 truncate">{doc.title}</span>
         </button>
         <button type="button" onClick={() => closeTab(id)} aria-label={`关闭 ${doc.title}`} title="关闭标签页"
-          className={`flex h-4 w-4 shrink-0 items-center justify-center rounded text-[var(--ink-text-muted)] transition-opacity hover:bg-black/5 hover:text-[var(--ink-text-primary)] focus-visible:opacity-100 dark:hover:bg-white/10 ${selected ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'}`}>
+          className={`fv-target-24 flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[var(--ink-text-muted)] transition-opacity hover:bg-black/5 hover:text-[var(--ink-text-primary)] focus-visible:opacity-100 dark:hover:bg-white/10 ${selected ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'}`}>
           <X className="h-2.5 w-2.5" strokeWidth={1.5} />
         </button>
       </div>;

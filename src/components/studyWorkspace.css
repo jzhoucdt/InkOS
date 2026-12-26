@@ -299,8 +299,10 @@
 }
 
 .study-dock-tab-close {
-  width: 18px;
-  height: 20px;
+  min-width: 24px;
+  min-height: 24px;
+  width: 24px;
+  height: 24px;
   transition: opacity 160ms ease, background-color 160ms ease, color 160ms ease;
 }
 
@@ -309,6 +311,8 @@
 .study-dock-tab:focus-within .study-dock-tab-popout { opacity: 1; }
 
 .study-pane-icon-btn {
+  min-width: 24px;
+  min-height: 24px;
   width: 25px;
   height: 25px;
 }
@@ -375,9 +379,8 @@
   .study-pane-header { inset-inline: 4px; gap: 4px; }
   .study-dock-tab { gap: 0; }
   .study-dock-tab-label > svg { display: none; }
-  .study-dock-tab-close { width: 15px; }
   .study-dock-actions { gap: 0; padding-inline: 1px; }
-  .study-dock-actions .study-pane-icon-btn { width: 22px; }
+  .study-dock-actions .study-pane-icon-btn { width: 24px; }
 }
 
 .study-dock-tab[data-insert-before]::before,

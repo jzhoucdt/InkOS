@@ -1274,7 +1274,7 @@ export const StudyWorkspaceView = memo(function StudyWorkspaceView({ doc: rootDo
           <ArrowDownLeft size={14} aria-hidden="true" /> 收回 {entry.tab.title ?? entry.tab.id}
         </button>) : undefined}
       renderTabActions={renderDockTabActions ?? (enablePopout && !browseOnly ? (groupId, tab) =>
-        <button type="button" className="study-dock-tab-close study-dock-tab-popout" title="弹出独立窗口" aria-label="弹出独立窗口"
+        <button type="button" className="study-dock-tab-close study-dock-tab-popout fv-target-24" title="弹出独立窗口" aria-label="弹出独立窗口"
           data-testid="dock-tab-popout" onClick={() => onPopout(groupId, tab)}><ArrowUpRight size={14} strokeWidth={1.5} aria-hidden="true" /></button> : undefined)}
       onAttach={onImport} onAttachFiles={onAttachFiles && (async (files) => {
         const added = await onAttachFiles(files);

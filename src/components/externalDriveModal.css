@@ -175,7 +175,7 @@
 .external-drive-folder-mount:enabled:hover { color: var(--accent) !important; }
 .external-drive-file-row {
   display: grid;
-  grid-template-columns: 16px 17px minmax(0, 1fr) max-content minmax(56px, max-content);
+  grid-template-columns: 24px 17px minmax(0, 1fr) max-content minmax(56px, max-content);
   align-items: center;
   gap: 8px;
   width: 100%;
@@ -186,7 +186,7 @@
 }
 
 .external-drive-file-row.is-folder {
-  grid-template-columns: 16px 17px minmax(0, 1fr) 14px;
+  grid-template-columns: 24px 17px minmax(0, 1fr) 14px;
   border: 0;
   background: transparent;
   font: inherit;
@@ -219,20 +219,35 @@
 .external-drive-checkbox {
   appearance: none;
   display: grid;
+  place-items: center;
   place-content: center;
+  min-width: 24px;
+  min-height: 24px;
+  width: 24px;
+  height: 24px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  cursor: pointer;
+}
+
+.external-drive-checkbox::before {
+  content: '';
+  grid-area: 1 / 1;
   width: 15px;
   height: 15px;
-  margin: 0;
   border: 0.5px solid var(--ink-hairline-strong);
   border-radius: 4px;
   background: var(--lg-control-bg);
   box-shadow: inset 0 0.5px 0 var(--lg-rim-top);
-  cursor: pointer;
 }
 
-.external-drive-checkbox:checked { background: var(--accent); border-color: var(--accent); }
+.external-drive-checkbox:checked::before { background: var(--accent); border-color: var(--accent); }
 .external-drive-checkbox:checked::after {
   content: '';
+  grid-area: 1 / 1;
   width: 7px;
   height: 4px;
   border: solid white;

@@ -44,7 +44,7 @@ const CLICK_DELAY_MS = 320;
 const DRAG_THRESHOLD = 5;
 const BADGE_WIDTH = 144;
 const BADGE_HEIGHT = 24;
-const BADGE_ACTIONS_WIDTH = 39;
+const BADGE_ACTIONS_WIDTH = 54;
 const BADGE_GAP = 4;
 const badgeKey = ({ link, side }: TargetSpatialLink) => `${link.id}:${side}`;
 const clamp = (value: number, max: number) => Math.min(Math.max(0, value), Math.max(0, max));
@@ -327,9 +327,9 @@ export const SpatialLinkLayer = memo(function SpatialLinkLayer({
             }} />
         </LiquidSurface> : <span className="spatial-badge-label">{label}</span>}
         {editable && !editing && <span className="spatial-badge-actions lg-control" style={{ width: BADGE_ACTIONS_WIDTH }} onMouseEnter={dismissPeek}>
-          <button type="button" aria-label="重命名关联" title="重命名关联" onPointerDown={(e) => e.stopPropagation()}
+          <button type="button" className="fv-target-24" aria-label="重命名关联" title="重命名关联" onPointerDown={(e) => e.stopPropagation()}
             onClick={(e) => { e.stopPropagation(); startRename(key); }}><Pencil size={11} strokeWidth={1.5} aria-hidden="true" /></button>
-          <button type="button" aria-label="关联选项" title="关联选项" aria-haspopup="menu" aria-expanded={menu?.key === key}
+          <button type="button" className="fv-target-24" aria-label="关联选项" title="关联选项" aria-haspopup="menu" aria-expanded={menu?.key === key}
             onPointerDown={(e) => e.stopPropagation()}
             onClick={(e) => { e.stopPropagation(); openMenu(key, badgeEls.current.get(key) ?? e.currentTarget); }}><Ellipsis size={12} strokeWidth={1.5} aria-hidden="true" /></button>
         </span>}

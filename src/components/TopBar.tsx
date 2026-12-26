@@ -233,24 +233,24 @@ export function TopBar({ zoom, onZoomChange, onFit, onOpen, onSettings, onCloudA
 
   const zoomPill = <div className="ws-view-well flex shrink-0 items-center gap-0.5 rounded-full px-0.5 py-0.5" role="group" aria-label="缩放">
     <button type="button" aria-label="缩小" title="缩小" onClick={() => changeZoom(zoom / 1.2)}
-      className="flex h-5 w-5 items-center justify-center rounded-[5px] text-[var(--ink-text-secondary)] hover:bg-[var(--ink-subtle)]"><Minus className="h-3 w-3" strokeWidth={1.5} /></button>
+      className="fv-target-24 flex h-6 w-6 items-center justify-center rounded-[5px] text-[var(--ink-text-secondary)] hover:bg-[var(--ink-subtle)]"><Minus className="h-3 w-3" strokeWidth={1.5} /></button>
     <button type="button" title="恢复 100%" aria-label={`缩放 ${Math.round(zoom * 100)}%，恢复原始大小`} onClick={() => changeZoom(1)}
-      className="font-mono-tabular min-w-[46px] rounded-[5px] px-1 text-center text-[11.5px] font-medium text-[var(--ink-text-primary)] hover:bg-[var(--ink-subtle)]">
+      className="fv-target-24 font-mono-tabular flex h-6 min-w-[46px] items-center justify-center rounded-[5px] px-1 text-center text-[11.5px] font-medium text-[var(--ink-text-primary)] hover:bg-[var(--ink-subtle)]">
       {Math.round(zoom * 100)}%</button>
     <button type="button" aria-label="放大" title="放大" onClick={() => changeZoom(zoom * 1.2)}
-      className="flex h-5 w-5 items-center justify-center rounded-[5px] text-[var(--ink-text-secondary)] hover:bg-[var(--ink-subtle)]"><Plus className="h-3 w-3" strokeWidth={1.5} /></button>
+      className="fv-target-24 flex h-6 w-6 items-center justify-center rounded-[5px] text-[var(--ink-text-secondary)] hover:bg-[var(--ink-subtle)]"><Plus className="h-3 w-3" strokeWidth={1.5} /></button>
     {divider}
     <button type="button" aria-label={paginated ? '适应宽度' : '适应内容'} title={paginated ? '适应宽度' : '适应内容'} onClick={() => { pauseFollow(); onFit(); }}
-      className="flex h-5 w-5 items-center justify-center rounded-[5px] text-[var(--ink-text-secondary)] hover:bg-[var(--ink-subtle)]"><Expand className="h-3 w-3" strokeWidth={1.5} /></button>
+      className="fv-target-24 flex h-6 w-6 items-center justify-center rounded-[5px] text-[var(--ink-text-secondary)] hover:bg-[var(--ink-subtle)]"><Expand className="h-3 w-3" strokeWidth={1.5} /></button>
   </div>;
 
   const pager = paginated && <div className="ws-view-well ws-ctx-delta flex shrink-0 items-center gap-0.5 rounded-full px-1 py-0.5">
     <button type="button" onClick={() => goToPage(page - 1)} disabled={page <= 1} aria-label="上一页"
-      className="flex h-5 w-5 items-center justify-center rounded-[5px] text-[var(--ink-text-secondary)] hover:bg-[var(--ink-subtle)] disabled:opacity-35"><ChevronLeft className="h-3 w-3" strokeWidth={1.5} /></button>
+      className="fv-target-24 flex h-6 w-6 items-center justify-center rounded-[5px] text-[var(--ink-text-secondary)] hover:bg-[var(--ink-subtle)] disabled:opacity-35"><ChevronLeft className="h-3 w-3" strokeWidth={1.5} /></button>
     <span className="font-mono-tabular px-2 text-[11.5px] font-medium whitespace-nowrap text-[var(--ink-text-primary)]"
       aria-label={`第 ${pageCount ? page : 0} 页，共 ${pageCount} 页`}>{pageCount ? page : 0} / {pageCount}</span>
     <button type="button" onClick={() => goToPage(page + 1)} disabled={page >= pageCount} aria-label="下一页"
-      className="flex h-5 w-5 items-center justify-center rounded-[5px] text-[var(--ink-text-secondary)] hover:bg-[var(--ink-subtle)] disabled:opacity-35"><ChevronRight className="h-3 w-3" strokeWidth={1.5} /></button>
+      className="fv-target-24 flex h-6 w-6 items-center justify-center rounded-[5px] text-[var(--ink-text-secondary)] hover:bg-[var(--ink-subtle)] disabled:opacity-35"><ChevronRight className="h-3 w-3" strokeWidth={1.5} /></button>
   </div>;
 
   const documentTools = <>
