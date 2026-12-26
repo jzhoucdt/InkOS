@@ -13,6 +13,8 @@ import { snapBoundsTranslation, snapLine, type MagneticSnapGuide, type MagneticS
 import { maximumStrokeRadius, rulerSmoothingThreshold } from '../engine/pressure';
 import { pointInShapeFill, rotateShapePoint, shapeDragPreview, shapeMaskBadge, shapeStrokePoints } from '../engine/shapeStroke';
 import { computePointsBBox } from '../engine/spatialIndex';
+import { shouldUseInkEngineV2 } from '../engine/v2';
+import { canonicalizeStrokePoint } from '../engine/v2/profiles';
 import { adjustSnappedShape, recognizeShapeWithGuide, snapRecognizedShape } from '../engine/shapeSnap';
 import { AI_AUTHOR_KEY, authorFilterHelper, getIncrementalStrokeChanges, selectDocumentLayers, strokesWithErasePreview, useInkStore } from '../store/useInkStore';
 import { getCollabRoomClient, registerLiveViewportCapturer, useCollabStore } from '../store/collabStore';
@@ -272,6 +274,7 @@ function InkCanvasTarget({ targetId, paper: configuredPaper, artboard, initialOr
   const includePaperBackground = useInkStore((s) => s.workspaceSettings.copyWithPaperBackground !== false);
   const selectionLockStrokeWidth = useInkStore((s) => s.selectionLockStrokeWidth);
   const brush = useInkStore((s) => s.activeBrushPreset);
+  const previewLegacyWithV2 = useInkStore((s) => s.stylusSettings.previewLegacyWithV2 ?? false);
   const magneticSnapEnabled = useInkStore((s) => s.magneticSnapEnabled);
   const personalMathEnabled = useInkStore((s) => inlineMathEnabled(s.workspaceSettings));
   const guest = useCollabStore((state) => state.mode === 'guest');
@@ -613,7 +616,8 @@ function InkCanvasTarget({ targetId, paper: configuredPaper, artboard, initialOr
   const [canvasStrokes] = useState(() => new CanvasStrokeIndex());
   const { index, order } = canvasStrokes;
   useMemo(() => canvasStrokes.setSource(strokes, previewing
-    ? undefined : useInkStore.getState().getPublishedErasePreview(targetId)), [canvasStrokes, previewing, strokes, targetId]);
+    ? undefined : useInkStore.getState().getPublishedErasePreview(targetId), previewLegacyWithV2),
+  [canvasStrokes, previewing, previewLegacyWithV2, strokes, targetId]);
   const { objects, noteLayers, cardLayers, pdfLayers } = useMemo(() => {
     const noteLayers = new Set<LayerId>();
     const cardLayers = new Set<LayerId>();
@@ -796,10 +800,10 @@ function InkCanvasTarget({ targetId, paper: configuredPaper, artboard, initialOr
     if (offscreen || !hasSelection || !draftedStrokes.length) return [];
     return draftedStrokes.map((stroke) => ({
       stroke,
-      bounds: strokeBounds(stroke),
-      geometry: prepareStrokeGeometry(stroke, geometryZoom),
+      bounds: strokeBounds(stroke, previewLegacyWithV2),
+      geometry: prepareStrokeGeometry(stroke, geometryZoom, { previewLegacyWithV2 }),
     })).sort((a, b) => (layerOrder.get(resolveLayer(a.stroke)) ?? 0) - (layerOrder.get(resolveLayer(b.stroke)) ?? 0));
-  }, [draftedStrokes, geometryZoom, hasSelection, layerOrder, offscreen, resolveLayer]);
+  }, [draftedStrokes, geometryZoom, hasSelection, layerOrder, offscreen, previewLegacyWithV2, resolveLayer]);
   const selectedGeometry = useMemo(() => {
     if (offscreen || !hasSelection) return [];
     if (!rebuildLockedScaleStrokes || !transform) return baseSelectedGeometry;
@@ -808,10 +812,10 @@ function InkCanvasTarget({ targetId, paper: configuredPaper, artboard, initialOr
     }).strokes;
     return rebuilt.map((stroke) => ({
       stroke,
-      bounds: strokeBounds(stroke),
-      geometry: prepareStrokeGeometry(stroke, geometryZoom),
+      bounds: strokeBounds(stroke, previewLegacyWithV2),
+      geometry: prepareStrokeGeometry(stroke, geometryZoom, { previewLegacyWithV2 }),
     })).sort((a, b) => (layerOrder.get(resolveLayer(a.stroke)) ?? 0) - (layerOrder.get(resolveLayer(b.stroke)) ?? 0));
-  }, [baseSelectedGeometry, draftedStrokes, geometryZoom, hasSelection, layerOrder, offscreen, rebuildLockedScaleStrokes, resolveLayer, transform]);
+  }, [baseSelectedGeometry, draftedStrokes, geometryZoom, hasSelection, layerOrder, offscreen, previewLegacyWithV2, rebuildLockedScaleStrokes, resolveLayer, transform]);
   useLayoutEffect(() => {
     const surface = root.current;
     if (offscreen || !surface) return;
@@ -1025,7 +1029,8 @@ function InkCanvasTarget({ targetId, paper: configuredPaper, artboard, initialOr
     if (bounds.length) return { ids: newStrokeIds, bounds, startedAt };
   }, [previewing, strokes, sync]);
   const tileContent = useMemo(() => ({ strokes, index, order, hidden: noHiddenStrokes, darkPaper, layerOrder,
-    layerOpacity, strokeOpacity: authorOpacity, resolveLayer, fade }), [strokes, index, order, darkPaper, layerOrder, layerOpacity, authorOpacity, resolveLayer, fade]);
+    layerOpacity, strokeOpacity: authorOpacity, resolveLayer, fade, previewLegacyWithV2 }),
+  [strokes, index, order, darkPaper, layerOrder, layerOpacity, authorOpacity, resolveLayer, fade, previewLegacyWithV2]);
   const bandContent = useCallback((entry: { ids: Set<LayerId>; singleLayerId?: LayerId }) => ({
     ...tileContent,
     layers: entry.ids,
@@ -1061,11 +1066,11 @@ function InkCanvasTarget({ targetId, paper: configuredPaper, artboard, initialOr
       const occluded = higherInk && index.queryViewport(strokeBounds(tail.length ? { ...stroke, points: stroke.points.concat(tail) } : stroke))
         .some((other) => isAbove(resolveLayer(other)));
       if (!occluded && liveLayer.paint(canvas, stroke, tail, committedCamera.current, viewport.dpr, darkPaper,
-        (layerOpacity.get(layer) ?? 1) * authorOpacity(stroke), final)) return noStrokes;
+        (layerOpacity.get(layer) ?? 1) * authorOpacity(stroke), final, previewLegacyWithV2)) return noStrokes;
     }
     liveLayer.clear(canvas);
     return live;
-  }, [authorOpacity, darkPaper, index, layerOpacity, layerOrder, layers, liveLayer, resolveLayer, viewport.dpr, visibleLayers]);
+  }, [authorOpacity, darkPaper, index, layerOpacity, layerOrder, layers, liveLayer, previewLegacyWithV2, resolveLayer, viewport.dpr, visibleLayers]);
 
   const paintStatic = useCallback((live: readonly Stroke[], maskOnly = false) => {
     if (offscreenRef.current) return;
@@ -2216,13 +2221,16 @@ function InkCanvasTarget({ targetId, paper: configuredPaper, artboard, initialOr
         }
       }
 
-      const now = Date.now(), point = sample(event, offset);
+      const now = Date.now();
+      const engineVersion = selectedBrush.kind === 'fountain' || selectedBrush.kind === 'gel' ? selectedBrush.engineVersion ?? 2 : undefined;
+      const rawPoint = sample(event, offset);
+      const point = shouldUseInkEngineV2({ brush: selectedBrush, engineVersion }) ? canonicalizeStrokePoint(rawPoint) : rawPoint;
       const pointerType = e.pointerType === 'pen' || e.pointerType === 'touch' || e.pointerType === 'mouse' ? e.pointerType : undefined;
       const authorUserId = state.workspaceSettings.accountId;
       const authorName = state.workspaceSettings.accountProfile?.name || state.workspaceSettings.accountProfile?.username;
       const stroke: Stroke = { id: crypto.randomUUID(), targetId, layerId, points: [point],
         ...(authorUserId ? { authorUserId } : {}), ...(authorName ? { authorName } : {}),
-        brush: { ...selectedBrush }, pointerType,
+        brush: { ...selectedBrush }, pointerType, ...(engineVersion === undefined ? {} : { engineVersion }),
         pressureGamma: selectedBrush.pressureGamma ?? state.stylusSettings.pressureGamma, bbox: computePointsBBox([at]), cluster_id: null,
         dirty: true, createdAt: now, updatedAt: now };
       const g = { kind: 'draw' as const, stroke, hold: point, shift: event.shiftKey };
@@ -2661,8 +2669,12 @@ function InkCanvasTarget({ targetId, paper: configuredPaper, artboard, initialOr
         updateRecognizedShape(current, at);
       } else {
         const published = current.stroke.points.length;
+        const useV2 = shouldUseInkEngineV2(current.stroke);
         for (const item of samples) {
-          appendStrokeContactPoint(current.stroke.points, item, () => sample(item, offset));
+          appendStrokeContactPoint(current.stroke.points, item, () => {
+            const point = sample(item, offset);
+            return useV2 ? canonicalizeStrokePoint(point) : point;
+          });
         }
         if (current.stroke.points.length > published) {
           sendLiveInk(current.stroke, 'move', current.stroke.points.slice(published));

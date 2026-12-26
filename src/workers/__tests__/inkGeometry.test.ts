@@ -21,6 +21,7 @@ function stroke(kind: BrushKind, smoothing: number): Stroke {
 class RecordedPath {
   commands: number[][] = [];
   moveTo(...coordinates: number[]) { this.commands.push(coordinates); }
+  lineTo(...coordinates: number[]) { this.commands.push(coordinates); }
   quadraticCurveTo(...coordinates: number[]) { this.commands.push(coordinates); }
   closePath() { this.commands.push([]); }
 }
@@ -28,6 +29,37 @@ class RecordedPath {
 afterEach(() => vi.unstubAllGlobals());
 
 describe('live and worker contour parity', () => {
+  it('switches cached raster outlines with the preview setting without a stroke delta', () => {
+    const ink = stroke('fountain', .28);
+    const original = structuredClone(ink);
+    const paths: RecordedPath[] = [];
+    const context = { save: vi.fn(), restore: vi.fn(), setTransform: vi.fn(), fill(path: RecordedPath) { paths.push(path); } };
+    vi.stubGlobal('Path2D', RecordedPath);
+    vi.stubGlobal('OffscreenCanvas', class {
+      getContext() { return context; }
+      transferToImageBitmap() { return {}; }
+    });
+    const zoom = 1;
+    const tile = { width: 600, height: 210, scale: zoom, zoom, translateX: 0, translateY: 0, darkPaper: false, bounds: ink.bbox };
+    const cache = new InkRasterCache();
+    const delta = structuredClone(packRasterStrokes([ink]));
+    expect(delta.points.length).toBe(ink.points.length * 6);
+    expect(delta.extended).toBeUndefined();
+    expect(cache.render({ kind: 'render', id: 1, strokeIds: [ink.id], tile, delta }).kind).toBe('bitmap');
+
+    const options = { previewLegacyWithV2: true };
+    const reference = prepareStrokeGeometry(ink, zoom, options);
+    expect(reference.outlineMode).toBe('polyline');
+    expect(performGeometryRequest({ kind: 'prepare', strokes: [structuredClone(ink)], zoom, options }))
+      .toEqual({ kind: 'prepare', geometry: [reference] });
+    expect(cache.render({ kind: 'render', id: 2, strokeIds: [ink.id], tile: { ...tile, ...options } }).kind).toBe('bitmap');
+    expect(paths[1].commands).toEqual([...(reference.outline ?? []), []]);
+
+    expect(cache.render({ kind: 'render', id: 3, strokeIds: [ink.id], tile }).kind).toBe('bitmap');
+    expect(paths[2]).toEqual(paths[0]);
+    expect(ink).toEqual(original);
+  });
+
   it.each(['gel', 'ballpoint', 'fountain'] as const)('traces exactly the same legacy %s path on both canvases', (kind) => {
     const ink = stroke(kind, .65);
     const reference = prepareStrokeGeometry(ink, 1);

@@ -13,6 +13,7 @@ const nativeCanvas = await import(/* @vite-ignore */ nativeCanvasModule).catch((
 
 class TestPath {
   moveTo() {}
+  lineTo() {}
   quadraticCurveTo() {}
   closePath() {}
 }
@@ -116,6 +117,18 @@ describe('canvas rendering measurements', () => {
     console.log(`InkOS 画布基准，${strokes.length} 条笔迹，${sampleCount} 帧均值，${nativeCanvas ? '原生 Canvas 2D' : 'Canvas API 桩'}`);
     console.log({ indexScanned, indexHit, indexHitRate });
     console.table({ naive, optimized });
+
+    const v2Strokes = Array.from({ length: 400 }, (_, i) => ({
+      ...makeStroke(`v2-${i}`, 27 + (i % 20) * 64, 23 + Math.floor(i / 20) * 48),
+      engineVersion: 2 as const,
+      brush: { ...makeStroke(`v2-brush-${i}`, 0, 0).brush, kind: i % 2 ? 'gel' as const : 'fountain' as const },
+    }));
+    const v2Start = performance.now();
+    for (const stroke of v2Strokes) drawStroke(naiveCtx, stroke, false, false);
+    const v2RenderMs = Number((performance.now() - v2Start).toFixed(3));
+    console.log(`400-stroke v2 render: ${v2RenderMs}ms`);
+    expect(Number.isFinite(v2RenderMs)).toBe(true);
+    expect(v2RenderMs).toBeLessThan(5000);
     cache.clear();
   });
 });

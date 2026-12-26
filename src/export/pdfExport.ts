@@ -119,14 +119,15 @@ type DocRefCover = (docId: string) => string | null | undefined;
 
 async function drawContent(document: PDFDocument, page: PDFPage, content: InkSelection, transform: Transform,
   paper?: { bounds: BBox; config: PaperConfig; opacity?: number }, imageScale = 2, layers?: readonly LayerMeta[],
-  docRefCover?: DocRefCover, pageFramePreview?: PageFramePreview) {
+  docRefCover?: DocRefCover, pageFramePreview?: PageFramePreview, previewLegacyWithV2 = false) {
   page.pushOperators(pushGraphicsState(), concatTransformationMatrix(...transform), setLineJoin(LineJoinStyle.Round));
   if (paper) decoratePaper(page, paper.bounds, paper.config, paper.opacity);
   const darkPaper = paper ? isDarkPaper(paper.config) : false;
   async function drawObjects(objects: InkSelection, opacity: number) {
     const bounds = computeContentBounds(objects);
     if (!bounds) return;
-    const png = await selectionPng(objects, { bounds, padding: 0, scale: imageScale, darkPaper, opacity, docRefCover, pageFramePreview });
+    const png = await selectionPng(objects, { bounds, padding: 0, scale: imageScale, darkPaper, opacity, docRefCover,
+      pageFramePreview, previewLegacyWithV2 });
     page.drawImage(await document.embedPng(await png.arrayBuffer()), { x: bounds.minX, y: -bounds.maxY, ...area(bounds) });
   }
   for (const { content: layerContent, opacity: layerOpacity } of groupLayerContent(content, layers)) {
@@ -142,7 +143,7 @@ async function drawContent(document: PDFDocument, page: PDFPage, content: InkSel
         }
         continue;
       }
-      const { path, fill, opacity, dash } = strokeVector(stroke);
+      const { path, fill, opacity, dash } = strokeVector(stroke, previewLegacyWithV2);
       if (!path) continue;
       const ink = color(stroke.brush.color);
       const blendMode = stroke.brush.kind === 'highlighter' ? darkPaper ? BlendMode.Screen : BlendMode.Multiply : undefined;
@@ -177,6 +178,7 @@ export async function generateCanvasPdf(content: InkSelection, bounds: BBox, opt
   paper?: PaperConfig; scale?: number; imageScale?: number; layers?: readonly LayerMeta[];
   docRefCover?: DocRefCover;
   pageFramePreview?: PageFramePreview;
+  previewLegacyWithV2?: boolean;
 } = {}): Promise<Uint8Array> {
   const document = await PDFDocument.create();
   const { width, height } = area(bounds);
@@ -184,7 +186,8 @@ export async function generateCanvasPdf(content: InkSelection, bounds: BBox, opt
   if (Math.max(width, height) * scale > 14400) throw new Error('导出 PDF 过大，请缩小范围或降低比例');
   const page = document.addPage([width * scale, height * scale]);
   await drawContent(document, page, content, [scale, 0, 0, scale, -bounds.minX * scale, bounds.maxY * scale],
-    options.paper ? { bounds, config: options.paper } : undefined, options.imageScale, options.layers, options.docRefCover, options.pageFramePreview);
+    options.paper ? { bounds, config: options.paper } : undefined, options.imageScale, options.layers, options.docRefCover,
+    options.pageFramePreview, options.previewLegacyWithV2);
   return document.save();
 }
 
@@ -225,6 +228,7 @@ interface AnnotationOptions {
   layers?: readonly LayerMeta[];
   docRefCover?: DocRefCover;
   pageFramePreview?: PageFramePreview;
+  previewLegacyWithV2?: boolean;
 }
 
 const baseOpacity = (layers: readonly LayerMeta[]) => {
@@ -248,7 +252,8 @@ async function addScratchpad(document: PDFDocument, options: AnnotationOptions, 
     const scale = Math.min((letterbox.width - 64) / width, (letterbox.height - 88) / height, 1.5);
     page.drawText(target.title, { x: 32, y: letterbox.height - 34, size: 12, color: color('#53607b') });
     await drawContent(document, page, content, [scale, 0, 0, scale, 32 - bounds.minX * scale, letterbox.height - 52 + bounds.minY * scale],
-      { bounds, config: options.scratchpadPaper ?? canvasPaper }, undefined, layers, options.docRefCover, options.pageFramePreview);
+      { bounds, config: options.scratchpadPaper ?? canvasPaper }, undefined, layers, options.docRefCover,
+      options.pageFramePreview, options.previewLegacyWithV2);
   }
 }
 
@@ -339,7 +344,8 @@ export async function generateAnnotatedPdf(
       extendPage(page, computeContentBounds(content), transform);
       const paperOptions = paper && opacity > 0 ? { bounds: { minX: 0, minY: 0, maxX: letterbox.width, maxY: letterbox.height },
         config: resolveVirtualPagePaper({ paper, paperConfig: undefined }), opacity } : undefined;
-      await drawContent(output, page, content, transform, paperOptions, undefined, layers, options.docRefCover, options.pageFramePreview);
+      await drawContent(output, page, content, transform, paperOptions, undefined, layers, options.docRefCover,
+        options.pageFramePreview, options.previewLegacyWithV2);
     }
   } finally {
     await renderer?.destroy();
@@ -409,7 +415,8 @@ export async function generateAnnotatedDocxPdf(source: string[], options: Annota
     const content = visibleLayerContent(options.getContent(`docx-page:${options.docId}:${index}`), layers);
     const transform: Transform = [scale, 0, 0, scale, 0, height * scale];
     extendPage(page, computeContentBounds(content), transform);
-    await drawContent(output, page, content, transform, undefined, undefined, layers, options.docRefCover, options.pageFramePreview);
+    await drawContent(output, page, content, transform, undefined, undefined, layers, options.docRefCover,
+      options.pageFramePreview, options.previewLegacyWithV2);
   }
   await addScratchpad(output, options, selected);
   return output.save();

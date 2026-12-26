@@ -9,9 +9,9 @@
 - 每个生态内按直接包名去重，含开发、测试和条件依赖；不把附带资源、传递依赖或外部服务重复计入。列出开发工具不表示其代码随应用分发。
 - 表中为许可证及归属索引，年份按已核对的声明摘录，不用包作者或发布日期推算。`OR` 表示可选其一，`AND` 表示两者均适用。发行时须核对实际产物及其传递依赖，随附所需的原文；本文件不能代替完整许可包。
 
-## 2. 直接依赖（85 项）
+## 2. 直接依赖（89 项）
 
-### 2.1 前端运行时（19）
+### 2.1 前端运行时（22）
 
 | 包 | 锁定版本 | 许可证 | 版权或来源 |
 | --- | --- | --- | --- |
@@ -37,7 +37,7 @@
 | `react`、`react-dom` | 19.3.1 | MIT | Meta Platforms, Inc. and affiliates. |
 | `zustand` | 5.1.0 | MIT | 2019 Paul Henschel |
 
-### 2.2 前端开发、构建与测试（15）
+### 2.2 前端开发、构建与测试（16）
 
 | 包 | 锁定版本（同列顺序） | 许可证 | 版权或来源 |
 | --- | --- | --- | --- |
@@ -54,7 +54,7 @@
 | `vite` | 8.4.1 | MIT | 2019-present, VoidZero Inc. and Vite contributors |
 | `vitest` | 5.1.2 | MIT | 2021-Present VoidZero Inc. and Vitest contributors |
 
-npm 34 包按锁文件主许可统计（合并顺序相反的 `OR`）：MIT × 21、Apache-2.0 × 4、MIT OR Apache-2.0 × 3、OFL-1.1 × 2、ISC、BSD-2-Clause、MIT OR GPL-3.0-or-later、MIT AND Zlib 各 1。除 Biome（按锁文件完整性校验上游发布包）外，均核对过相同版本的本地安装包。
+npm 38 包按锁文件主许可统计（合并顺序相反的 `OR`）：MIT × 25、Apache-2.0 × 4、MIT OR Apache-2.0 × 3、OFL-1.1 × 2、ISC、BSD-2-Clause、MIT OR GPL-3.0-or-later、MIT AND Zlib 各 1。除 Biome（按锁文件完整性校验上游发布包）外，均核对过相同版本的本地安装包。
 
 ### 2.3 原生端 Rust（16）
 
@@ -148,7 +148,11 @@ SOFTWARE.
 
 ## 4. Apache License 2.0
 
-再分发时提供[许可证全文](https://www.apache.org/licenses/LICENSE-2.0)，对修改过的文件显著标注变更；分发衍生作品源码时保留相关声明，原作含 `NOTICE` 时按第 4(d) 条提供适用的归属声明。`pdfjs-dist` 根目录有 `LICENSE`，未见独立 `NOTICE`。以下为 `dexie/NOTICE`：
+再分发时提供[许可证全文](https://www.apache.org/licenses/LICENSE-2.0)，对修改过的文件显著标注变更；分发衍生作品源码时保留相关声明，原作含 `NOTICE` 时按第 4(d) 条提供适用的归属声明。`pdfjs-dist` 根目录有 `LICENSE`，未见独立 `NOTICE`。
+
+`google/ink-stroke-modeler`（Copyright 2022–2023 Google LLC）及 `google/ink`（Copyright 2024 Google LLC）均按 Apache License 2.0 授权。本仓库的 `src/engine/v2/strokeModeler.ts` 和 `src/engine/v2/platformAdapter.ts` 基于上述项目进行纯 TypeScript 移植与改编，并加入临界阻尼闭式积分及 CJK 折角顶点锁定与分段逻辑。两个上游 GitHub 仓库均未包含独立的根目录 `NOTICE` 文件。依照 Apache-2.0 §4(b)，分发改编源码时保留这两份模块中的归属与修改声明。
+
+以下为 `dexie/NOTICE`：
 
 ```text
 Dexie.js
@@ -259,6 +263,7 @@ Copyright (c) 2013-present Cole Bemis
 | v1.1 | 2026-12 | 补充自托管后端、OCR、数学求值与 MCP 上游组件（PostgreSQL、SQLite、FastAPI、Uvicorn、Pix2Text、RapidOCR、ONNX Runtime、SymPy、mpmath、MCP SDK） |
 | v1.2 | 2026-12 | 按清单区分直接依赖、随附资源与外部运行时，核对归属和发行要求 |
 | v1.3 | 2026-12 | 补充 PDFium 2.15.1 封装、引擎、WASM 内嵌字体与 CMap 声明；标明 `rapid-latex-ocr` 0.0.9 的元数据与 wheel 许可冲突 |
+| v1.4 | 2026-12 | 补充 Google Ink 项目 Apache-2.0 归属与适配模块声明；校正 npm 及直接依赖数量 |
 
 ---
 

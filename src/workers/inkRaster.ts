@@ -1,5 +1,6 @@
 import { drawStroke } from '../canvas/strokeRenderer';
 import { StrokeSegmentCache } from '../canvas/strokeSegmentCache';
+import { shouldUseInkEngineV2 } from '../engine/v2';
 import type { BBox, Stroke } from '../types/ink';
 import { prepareStrokeGeometry, type PreparedStrokeGeometry } from './inkGeometry';
 
@@ -10,6 +11,7 @@ interface TileTransform {
   translateX: number;
   translateY: number;
   darkPaper: boolean;
+  previewLegacyWithV2?: boolean;
 }
 
 export interface InkRasterRequest extends TileTransform {
@@ -105,6 +107,7 @@ export function packRasterStrokes(changes: readonly Stroke[]): StrokeDelta {
 interface CachedStroke {
   stroke: Stroke;
   zoom?: number;
+  engineV2?: boolean;
   geometry?: PreparedStrokeGeometry;
 }
 
@@ -150,14 +153,16 @@ export class InkRasterCache {
     }
     trimRasterCache(this.strokes, new Set(strokeIds));
     if (missing.length) return { id, kind: 'missing', strokeIds: missing };
-    const { bounds, zoom, opacities } = tile;
+    const { bounds, zoom, opacities, previewLegacyWithV2 = false } = tile;
     const strokes = entries.map((entry, index) => {
       const { stroke } = entry;
       let geometry = this.segments.get(stroke, zoom, bounds);
       if (!geometry) {
-        if (entry.zoom !== zoom) {
-          entry.geometry = prepareStrokeGeometry(stroke, zoom);
+        const engineV2 = shouldUseInkEngineV2(stroke, previewLegacyWithV2);
+        if (entry.zoom !== zoom || entry.engineV2 !== engineV2) {
+          entry.geometry = prepareStrokeGeometry(stroke, zoom, { previewLegacyWithV2 });
           entry.zoom = zoom;
+          entry.engineV2 = engineV2;
         }
         geometry = entry.geometry;
       }
@@ -196,13 +201,17 @@ function acquireScratchCanvas(width: number, height: number): { canvas: Offscree
 }
 
 export function rasterizeInkTile(request: InkRasterRequest, cachePaths = false): ImageBitmap {
-  const { width, height, scale, translateX, translateY, darkPaper, strokes } = request;
+  const { width, height, scale, translateX, translateY, darkPaper, strokes, previewLegacyWithV2 = false } = request;
   const { canvas, ctx } = acquireScratchCanvas(width, height);
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.clearRect?.(0, 0, width, height);
   ctx.setTransform(scale, 0, 0, scale, translateX, translateY);
   for (const { stroke, geometry, opacity = 1 } of strokes) {
-    if (opacity > 0) drawStroke(ctx, stroke, darkPaper, cachePaths, geometry, opacity);
+    if (opacity > 0) {
+      const prepared = geometry ?? (previewLegacyWithV2 && stroke.engineVersion === undefined && shouldUseInkEngineV2(stroke, true)
+        ? prepareStrokeGeometry(stroke, 1, { previewLegacyWithV2 }) : undefined);
+      drawStroke(ctx, stroke, darkPaper, cachePaths, prepared, opacity);
+    }
   }
   return canvas.transferToImageBitmap();
 }

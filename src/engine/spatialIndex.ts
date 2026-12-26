@@ -87,14 +87,14 @@ export class StrokeSpatialIndex {
   private readonly tree = new RBush<IndexedStroke>();
   private readonly items = new Map<string, IndexedStroke>();
 
-  constructor(strokes: readonly Stroke[] = []) {
+  constructor(strokes: readonly Stroke[] = [], private readonly boundsFor: (stroke: Stroke) => BBox = (stroke) => stroke.bbox) {
     this.load(strokes);
   }
 
   /** Adds a stroke or updates the indexed geometry for an existing ID. */
   insert(stroke: Stroke): void {
     this.remove(stroke.id);
-    const item = { ...stroke.bbox, stroke };
+    const item = { ...this.boundsFor(stroke), stroke };
     this.items.set(stroke.id, item);
     this.tree.insert(item);
   }
@@ -105,7 +105,7 @@ export class StrokeSpatialIndex {
     this.items.clear();
     const entries = new Map<string, IndexedStroke>();
     for (const stroke of strokes) {
-      entries.set(stroke.id, { ...stroke.bbox, stroke });
+      entries.set(stroke.id, { ...this.boundsFor(stroke), stroke });
     }
     for (const [id, item] of entries) this.items.set(id, item);
     this.tree.load([...entries.values()]);

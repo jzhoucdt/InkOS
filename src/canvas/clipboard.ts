@@ -35,6 +35,7 @@ export interface CopyOptions {
   includePaperBackground?: boolean;
   padding?: number;
   drawStroke?: (context: CanvasRenderingContext2D, stroke: Stroke, darkPaper: boolean) => void;
+  previewLegacyWithV2?: boolean;
   docRefCover?: (docId: string) => string | null | undefined;
   pageFramePreview?: (frame: CanvasPageFrame) => string | null | undefined;
   substrate?: { imageDataUrl: string; bounds: BBox; opacity?: number };
@@ -266,7 +267,7 @@ type PaintAssets = {
 };
 
 async function paintSelection(context: CanvasRenderingContext2D, groups: readonly PaintGroup[], dark: boolean,
-  { drawStroke: paintStroke, docRefCover, pageFramePreview }: CopyOptions) {
+  { drawStroke: paintStroke, docRefCover, pageFramePreview, previewLegacyWithV2 }: CopyOptions) {
   const colors = dark ? { surface: '#17181B', header: '#1D1E22', text: '#ECEDEF', border: '#34363D' }
     : { surface: '#FFFFFF', header: '#F6F6F8', text: '#16171A', border: '#D5D7DE' };
   const assets = await Promise.all(groups.map(async ({ content }) => {
@@ -402,7 +403,7 @@ async function paintSelection(context: CanvasRenderingContext2D, groups: readonl
     for (const [index, card] of (content.docRefs ?? []).entries()) drawCard(card, assets[groupIndex].covers[index], opacity);
     for (const stroke of content.strokes.filter(({ shape }) => !shape?.maskReveal)) {
       if (paintStroke) paintStroke(context, stroke, dark);
-      else drawStroke(context, stroke, dark, true, undefined, opacity);
+      else drawStroke(context, stroke, dark, true, undefined, opacity, false, false, previewLegacyWithV2);
     }
     for (const [index, note] of content.notes.entries()) drawNote(note, assets[groupIndex].notes[index], opacity);
   }
@@ -410,7 +411,7 @@ async function paintSelection(context: CanvasRenderingContext2D, groups: readonl
   for (const { content, opacity } of groups) {
     for (const stroke of content.strokes.filter(({ shape }) => shape?.maskReveal)) {
       if (paintStroke) paintStroke(context, stroke, dark);
-      else drawStroke(context, stroke, dark, true, undefined, opacity);
+      else drawStroke(context, stroke, dark, true, undefined, opacity, false, false, previewLegacyWithV2);
     }
   }
 }
