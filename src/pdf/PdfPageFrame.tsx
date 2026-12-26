@@ -3,6 +3,7 @@ import type { PDFDocumentProxy, PDFPageProxy } from 'pdfjs-dist';
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent } from 'react';
 import { flushSync } from 'react-dom';
 import { InkCanvas } from '../canvas/InkCanvas';
+import { renderRegionCopyPng } from '../canvas/clipboard';
 import { isDarkPaper, renderPaper, resolveVirtualPagePaper } from '../canvas/paperRenderer';
 import { useCanvasSurfaceCommands } from '../canvas/canvasInteraction';
 import { stopFollowingViewport } from '../canvas/collabViewport';
@@ -83,6 +84,13 @@ interface PdfPageFrameProps {
 const LINK_CLICK_SIZE = { width: 140, height: 60 };
 
 type Point = { x: number; y: number };
+type SubstrateRegion = { imageDataUrl: string; bounds: BBox; opacity?: number };
+interface ClipDrag {
+  start: Point;
+  lastLocal: Point;
+  overlay: HTMLDivElement;
+  pointerId: number;
+}
 interface MarginDrag {
   startX: number;
   startMarginPx: number;
@@ -158,7 +166,7 @@ export const PdfPageFrame = memo(function PdfPageFrame({ pdf, docId, sourceSha, 
     releasePage?: () => void;
   } | null>(null);
   const [rasterRevision, retryRaster] = useState(0);
-  const drag = useRef<{ start: Point; pointerId: number } | null>(null);
+  const drag = useRef<ClipDrag | null>(null);
   const marginDrag = useRef<MarginDrag | null>(null);
   const clipTask = useRef<AbortController | undefined>(undefined);
   const resolvedPaper = useMemo(() => paper ? resolveVirtualPagePaper({ paper, paperConfig }) : null, [paper, paperConfig]);
@@ -168,6 +176,22 @@ export const PdfPageFrame = memo(function PdfPageFrame({ pdf, docId, sourceSha, 
   const [hoveredAnchor, setHoveredAnchor] = useState<string | null>(null);
   const linkContext = useSpatialLinkContext();
   const picking = !readOnly && (reboxing || (linkMode && Boolean(onLinkRegion)));
+
+  const captureSubstrateRegion = useCallback(async (worldRect: BBox, signal: AbortSignal): Promise<SubstrateRegion | null> => {
+    if (paper || !page || !baseVisible) return null;
+    const viewport = page.getViewport({ scale: 1 });
+    const clampedRect = {
+      minX: Math.max(0, Math.min(viewport.width, worldRect.minX)),
+      minY: Math.max(0, Math.min(viewport.height, worldRect.minY)),
+      maxX: Math.max(0, Math.min(viewport.width, worldRect.maxX)),
+      maxY: Math.max(0, Math.min(viewport.height, worldRect.maxY)),
+    };
+    if (clampedRect.maxX - clampedRect.minX < 1 || clampedRect.maxY - clampedRect.minY < 1) return null;
+    const imageDataUrl = await capturePdfRegionToDataUrl(pdf, page, clampedRect, window.devicePixelRatio, signal,
+      () => renderedRaster.current?.page === page && renderedRaster.current.backend === rasterBackend(pdf, pageId)
+        ? renderedRaster.current : null);
+    return signal.aborted ? null : { imageDataUrl, bounds: clampedRect, opacity: base?.opacity ?? 1 };
+  }, [base?.opacity, baseVisible, page, pageId, paper, pdf]);
 
   useEffect(() => {
     if (paper) return;
@@ -438,15 +462,24 @@ export const PdfPageFrame = memo(function PdfPageFrame({ pdf, docId, sourceSha, 
     setClipError(false);
     setActiveTarget(targetId);
     const start = point(event);
-    drag.current = { start, pointerId: event.pointerId };
+    drag.current = { start, lastLocal: start, overlay: event.currentTarget, pointerId: event.pointerId };
     setSelection(clipBox(start, start));
     event.currentTarget.setPointerCapture(event.pointerId);
   }
 
   function cancelClip(event: PointerEvent<HTMLDivElement>) {
-    if (drag.current?.pointerId !== event.pointerId) return;
+    const current = drag.current;
+    if (current?.pointerId !== event.pointerId) return;
     drag.current = null;
     setSelection(null);
+  }
+
+  function moveClip(event: PointerEvent<HTMLDivElement>) {
+    const current = drag.current;
+    if (!current || current.pointerId !== event.pointerId) return;
+    const end = point(event);
+    current.lastLocal = end;
+    setSelection(clipBox(current.start, end));
   }
 
   function finishClip(event: PointerEvent<HTMLDivElement>) {
@@ -604,7 +637,7 @@ export const PdfPageFrame = memo(function PdfPageFrame({ pdf, docId, sourceSha, 
             <LoaderCircle className="pdf-spinner" size={15} strokeWidth={1.5} aria-hidden="true" />载入页面
           </LiquidSurface>
         </div>}
-      {showInk ? <InkCanvas targetId={targetId} paper={resolvedPaper ?? undefined} darkPaper={resolvedPaper ? isDarkPaper(resolvedPaper) : false} zoom={zoom} finite finiteOrigin={finiteOrigin} onPan={onPan} onZoomChange={onZoomChange} onClipSource={onClipSource} readOnly={readOnly} collabPage={pageNumber} />
+      {showInk ? <InkCanvas targetId={targetId} paper={resolvedPaper ?? undefined} darkPaper={resolvedPaper ? isDarkPaper(resolvedPaper) : false} zoom={zoom} finite finiteOrigin={finiteOrigin} onPan={onPan} onZoomChange={onZoomChange} onClipSource={onClipSource} onCaptureSubstrateRegion={captureSubstrateRegion} readOnly={readOnly} collabPage={pageNumber} />
         : <div className="pdf-ink-lazy-placeholder" data-lazy-ink-placeholder="true"
           onPointerEnter={() => setInkMounted(true)} onPointerDown={startInk} />}
       {!readOnly && (isActive || resizingMargin) && <>
@@ -635,9 +668,7 @@ export const PdfPageFrame = memo(function PdfPageFrame({ pdf, docId, sourceSha, 
         data-link-pick={picking || undefined}
         style={{ ...contentStyle, touchAction: 'none' }}
         onPointerDown={startClip}
-        onPointerMove={(event) => {
-          if (drag.current?.pointerId === event.pointerId) setSelection(clipBox(drag.current.start, point(event)));
-        }}
+        onPointerMove={moveClip}
         onPointerUp={finishClip}
         onPointerCancel={cancelClip}
         onLostPointerCapture={cancelClip}

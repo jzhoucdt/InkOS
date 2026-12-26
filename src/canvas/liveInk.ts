@@ -11,6 +11,7 @@ import {
   rulerSmoothingThreshold,
   smoothPoints,
 } from '../engine/pressure';
+import { shouldUseInkEngineV2, StrokeModelerV2, V2_BRUSH_PROFILES } from '../engine/v2';
 import type { BBox, Stroke, StrokePoint } from '../types/ink';
 import { prepareStrokeGeometry, type PreparedStrokeGeometry } from '../workers/inkGeometry';
 import { combineBounds } from './dirtyRects';
@@ -145,6 +146,18 @@ function expandBoundsWithOutline(bounds: BBox, outline: number[][] | undefined):
   return bounds;
 }
 
+function v2DirtyTailBounds(stroke: Stroke): BBox {
+  const { points, brush } = stroke;
+  const dirtyTailArc = Math.max(brush.size * 5.5 + 16, 40);
+  let start = points.length - 1;
+  let arc = 0;
+  while (start > 0 && arc < dirtyTailArc) {
+    arc += Math.hypot(points[start].x - points[start - 1].x, points[start].y - points[start - 1].y);
+    start--;
+  }
+  return strokeBounds({ ...stroke, points: points.slice(start) });
+}
+
 function clampRect(area: BBox, width: number, height: number): { x: number; y: number; w: number; h: number } | undefined {
   const x = Math.max(0, Math.floor(area.minX));
   const y = Math.max(0, Math.floor(area.minY));
@@ -203,6 +216,7 @@ export class LiveInkLayer {
   private realCache?: RealPointCache;
   private prefixCache?: PrefixCache;
   private scratch?: { canvas: OffscreenBuffer; ctx: OffscreenContext };
+  private v2Modeler?: { strokeId: string; pointCount: number; smoothing: number; modeler: StrokeModelerV2 };
 
   private releasePrefix(): void {
     if (!this.prefixCache) return;
@@ -375,6 +389,7 @@ export class LiveInkLayer {
   clear(canvas: HTMLCanvasElement | null) {
     this.releaseBuffers();
     this.realCache = undefined;
+    this.v2Modeler = undefined;
     if (!this.previous || !canvas) {
       this.previous = undefined;
       return;
@@ -386,38 +401,65 @@ export class LiveInkLayer {
   }
 
   paint(canvas: HTMLCanvasElement, real: Stroke, predicted: readonly StrokePoint[], camera: Camera, dpr: number,
-    darkPaper: boolean, opacity: number, final: boolean): boolean {
+    darkPaper: boolean, opacity: number, final: boolean, previewLegacyWithV2 = false): boolean {
     const context = getLowLatency2DContext(canvas);
     if (!context) return false;
     const before = this.previous;
     const transform = { screenScale: camera.zoom * dpr, offsetX: camera.x * dpr, offsetY: camera.y * dpr };
     const geometryZoom = camera.zoom >= .75 ? 1 : camera.zoom;
-    const sameView = !!before && before.stroke.id === real.id && before.screenScale === transform.screenScale &&
+    const useV2 = shouldUseInkEngineV2(real, previewLegacyWithV2);
+    const sameView = !!before && (before.geometry.outlineMode === 'polyline') === useV2 &&
+      before.stroke.id === real.id && before.screenScale === transform.screenScale &&
       before.offsetX === transform.offsetX && before.offsetY === transform.offsetY && before.opacity === opacity &&
       before.darkPaper === darkPaper;
 
-    // On pointer up (final: true), run a single full-stroke prepareStrokeGeometry pass for exact committed parity.
-    if (final || real.shape || real.snappedShape || !real.points.length) {
+    // V2 keeps the painted prefix on the live canvas and clips the next fill to the
+    // dirty tail and any changed outline edges. A full ring also handles revisited
+    // parts of the stroke, where independently baked chunks would change the fill.
+    if (useV2 || final || real.shape || real.snappedShape || !real.points.length) {
       this.releaseBuffers();
-      if (final || real.shape || real.snappedShape || !real.points.length) this.realCache = undefined;
-      const tail = !final && predicted.length && resolveSimulatePressure(real.points, real.pointerType)
-        ? predicted.map((point) => ({ ...point, pressure: real.points.at(-1)!.pressure })) : (final ? [] : predicted);
+      this.realCache = undefined;
+      const tail = final ? [] : predicted.length && resolveSimulatePressure(real.points, real.pointerType)
+        ? predicted.map((point) => ({ ...point, pressure: real.points.at(-1)!.pressure })) : predicted;
       const stroke = tail.length ? { ...real, points: real.points.concat(tail) } : real;
-      const geometry = prepareStrokeGeometry(stroke, geometryZoom, { isFinal: final });
+      // Prediction stays visible in the live frame's contact payload while V2
+      // computes its outline from confirmed pointer samples only.
+      let modelSamples: import('../engine/v2/types').V2BuildOptions['modelSamples'];
+      if (useV2 && (real.brush.kind === 'fountain' || real.brush.kind === 'gel' || real.brush.kind === 'ballpoint')) {
+        const current = this.v2Modeler;
+        if (!current || current.strokeId !== real.id || current.smoothing !== real.brush.smoothing || current.pointCount > real.points.length) {
+          this.v2Modeler = {
+            strokeId: real.id,
+            pointCount: 0,
+            smoothing: real.brush.smoothing,
+            modeler: new StrokeModelerV2(real.brush, V2_BRUSH_PROFILES[real.brush.kind]),
+          };
+        }
+        const active = this.v2Modeler!;
+        for (let index = active.pointCount; index < real.points.length; index++) active.modeler.feed(real.points[index]);
+        active.pointCount = real.points.length;
+        modelSamples = () => final ? active.modeler.finish() : active.modeler.getPreviewSamples();
+      } else {
+        this.v2Modeler = undefined;
+      }
+      const geometry = prepareStrokeGeometry(useV2 ? real : stroke, geometryZoom,
+        { isFinal: final, previewLegacyWithV2, modelSamples });
       const bounds = expandBoundsWithOutline(strokeBounds(stroke), geometry.outline);
       const pixels = pixelBounds(transform, bounds);
+      const tailBounds = useV2 && stroke.points.length ? v2DirtyTailBounds(stroke) : bounds;
       const next: LiveFrame = {
-        ...transform, stroke, geometry, bounds, tailBounds: bounds, pixels, darkPaper, opacity,
+        ...transform, stroke, geometry, bounds, tailBounds, pixels, darkPaper, opacity,
         predicted: !!tail.length, snappedShape: stroke.snappedShape, rulerSnap: stroke.rulerSnap,
         baked: false, tailStart: 0,
       };
       this.previous = next;
       canvas.style.mixBlendMode = stroke.brush.kind === 'highlighter' ? (darkPaper ? 'screen' : 'multiply') : '';
       let damage = pixels;
-      if (!final && sameView && !before.baked) {
+      if ((!final || useV2) && sameView && !before.baked) {
         const changed = overlayDamage(before, next);
         if (!changed) return true;
-        damage = pixelBounds(transform, changed);
+        damage = pixelBounds(transform, useV2
+          ? combineBounds(changed, combineBounds(before.tailBounds, tailBounds)) : changed);
       } else if (before) damage = combineBounds(before.pixels, pixels);
       context.save();
       context.resetTransform();

@@ -15,10 +15,13 @@ use tauri::{
 
 mod deep_link;
 mod local_streamer;
+mod native_drag;
 mod ocr_sidecar;
 mod updater;
 #[cfg(desktop)]
 mod web_pane;
+#[cfg(any(target_os = "windows", test))]
+mod win_menu_guard;
 
 /// A tile rectangle in raster pixels for a zero-based PDF page.
 pub struct PdfTileRequest {
@@ -74,6 +77,8 @@ struct RuntimeInfo {
 
 #[tauri::command]
 fn exit_app(app: tauri::AppHandle) {
+    #[cfg(windows)]
+    native_drag::cancel_active_drag();
     app.exit(0);
 }
 
@@ -95,8 +100,8 @@ fn validate_external_url(raw: &str) -> Result<url::Url, String> {
         return Err("URL 不得包含控制字符或空白字符".to_owned());
     }
     let parsed = url::Url::parse(trimmed).map_err(|_| "URL 格式无效".to_owned())?;
-    let local_http = parsed.scheme() == "http"
-        && matches!(parsed.host_str(), Some("localhost" | "127.0.0.1"));
+    let local_http =
+        parsed.scheme() == "http" && matches!(parsed.host_str(), Some("localhost" | "127.0.0.1"));
     if parsed.scheme() != "https" && !local_http {
         return Err("外部 URL 必须使用 HTTPS".to_owned());
     }
@@ -413,6 +418,8 @@ pub fn run() {
             read_local_file_chunk,
             local_streamer::register_direct_stream,
             local_streamer::unregister_direct_stream,
+            native_drag::start_native_selection_drag,
+            native_drag::stage_native_selection_drag,
             #[cfg(desktop)]
             web_pane::web_pane_open,
             #[cfg(desktop)]
@@ -448,6 +455,10 @@ pub fn run() {
         .manage(updater::StagedUpdateState::default())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
+            #[cfg(target_os = "windows")]
+            if let Some(main_window) = app.get_window("main") {
+                win_menu_guard::install(&main_window);
+            }
             setup_tray(app)?;
             Ok(())
         })
@@ -462,6 +473,8 @@ pub fn run() {
                 if window.label() != "main" {
                     return;
                 }
+                #[cfg(windows)]
+                native_drag::cancel_active_drag();
                 api.prevent_close();
                 let settings = window.state::<TraySettings>();
                 if should_hide_to_tray_on_close(window.label(), settings.is_enabled()) {

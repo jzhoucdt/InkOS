@@ -1,6 +1,7 @@
 import { getStroke, getStrokeOutlinePoints, getStrokePoints, type StrokeOptions } from 'perfect-freehand'
 import type { BrushKind, BrushPreset, Stroke, StrokePoint } from '../types/ink'
 import { detectMacroCorners, MACRO_CORNER_LOOKAHEAD, OneEuroFilter, sampleIntervalMs } from './inkFilter'
+import { minimumV2DotRadius, V2_BRUSH_PROFILES } from './v2/profiles'
 
 const thinningByBrush: Record<BrushKind, number> = {
   gel: 0.35,
@@ -85,7 +86,11 @@ export function maximumStrokeRadius(brush: BrushPreset): number {
   const tiltWidth = computeTiltWidthMultiplier(brush.kind, 90, 0).widthScale
   const sizeMultiplier = brush.kind === 'fountain' ? fountainSizeMultiplier : 1
   const radius = brush.size * sizeMultiplier * tiltWidth * (0.5 + thinningByBrush[brush.kind] / 2)
-  return isWritingBrush(brush.kind) ? Math.max(radius, minimumWritingDotDiameter(brush.size) / 2) : radius
+  const v1Radius = isWritingBrush(brush.kind) ? Math.max(radius, minimumWritingDotDiameter(brush.size) / 2) : radius
+  if (brush.kind !== 'fountain' && brush.kind !== 'gel') return v1Radius
+  const majorScale = brush.kind === 'fountain' ? 1.18 : 1.06
+  const v2Radius = brush.size * majorScale * (0.5 + V2_BRUSH_PROFILES[brush.kind].thinning / 2) * 1.05
+  return Math.max(v1Radius, v2Radius, minimumV2DotRadius(brush.size, V2_BRUSH_PROFILES[brush.kind]))
 }
 
 function minimumWritingDotDiameter(size: number): number {

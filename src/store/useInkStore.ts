@@ -566,6 +566,7 @@ const defaultPreferences: InkPreferences = {
     tailEraser: 'eraser',
     holdToSnapEnabled: true,
     holdToSnapDelayMs: 400,
+    previewLegacyWithV2: false,
   },
   themeSettings: { mode: 'light', accentColor: '#5A4FD8', uiScale: 110 },
   penBoxDock: 'bottom',

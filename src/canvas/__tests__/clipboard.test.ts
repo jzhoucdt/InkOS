@@ -3,7 +3,7 @@ import { createCanvas, Image, loadImage, Path2D, type Canvas } from '@napi-rs/ca
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDefaultLayers } from '../../store/layers';
 import type { InkSelection, PaperConfig } from '../../types/ink';
-import { copySelection, readClipboard, selectionPng, validateSelection } from '../clipboard';
+import { copySelection, readClipboard, renderRegionCopyPng, renderSelectionCopyPng, selectionPng, validateSelection } from '../clipboard';
 import { emptySelection } from '../geometry';
 
 const selection: InkSelection = {
@@ -41,6 +41,28 @@ async function rasterize(png: Blob) {
 }
 
 describe('PNG and native clipboard selection', () => {
+  it('uses the copy-selection PNG defaults for the reusable drag renderer', async () => {
+    const options = { layers: createDefaultLayers(), paper: kokuyo, darkPaper: false, docRefCover: () => undefined };
+    const [copyPng, directPng] = await Promise.all([
+      renderSelectionCopyPng(selection, options),
+      selectionPng(selection, { ...options, includePaperBackground: true, padding: 18 }),
+    ]);
+    expect(Array.from(new Uint8Array(await readBlob(copyPng)))).toEqual(Array.from(new Uint8Array(await readBlob(directPng))));
+  });
+
+  it('renders a substrate-only region when no ink objects intersect it', async () => {
+    vi.stubGlobal('Image', Image);
+    const source = createCanvas(20, 20);
+    source.getContext('2d').fillStyle = '#20a060';
+    source.getContext('2d').fillRect(0, 0, 20, 20);
+    const png = await renderRegionCopyPng({ minX: 5, minY: 7, maxX: 15, maxY: 17 }, emptySelection, {
+      substrate: { imageDataUrl: source.toDataURL('image/png'), bounds: { minX: 5, minY: 7, maxX: 15, maxY: 17 }, opacity: 0.5 },
+    });
+    const { width, height, pixel } = await rasterize(png);
+    expect([width, height]).toEqual([20, 20]);
+    expect(pixel(10, 10)).toEqual([142, 207, 174, 255]);
+  });
+
   let write: ReturnType<typeof vi.fn<(items: TestClipboardItem[]) => Promise<void>>>;
 
   beforeEach(() => {

@@ -435,6 +435,8 @@ export const enUS: Record<MessageKey, string> = {
   'settings.input.palmRejection': 'Palm Rejection',
   'settings.input.palmRejectionDesc': 'Ignore palm and finger touches while writing',
   'settings.input.mouseAndTouch': 'Allow Mouse and Touch Drawing',
+  'settings.input.previewLegacyWithV2': 'Render Legacy Notes with Ink 2.0',
+  'settings.input.previewLegacyWithV2Desc': 'Preview legacy fountain and gel pen strokes with Ink 2.0; switch back anytime',
   'settings.input.holdToSnap': 'Hold to Snap Shapes',
   'settings.input.holdToSnapDesc': 'Pause at the end of a stroke to snap lines, circles, and rectangles',
   'settings.input.snapDelay': 'Snap Delay',

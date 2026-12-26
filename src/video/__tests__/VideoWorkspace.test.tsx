@@ -11,7 +11,7 @@ import { formatSpatialAnchorLabel } from '../../store/spatialLinks';
 import { useInkStore } from '../../store/useInkStore';
 import { addResourceToConfig, resolveStudyWorkspace } from '../../store/workspaceModel';
 import type { WorkspaceResource } from '../../types/ink';
-import { VideoWorkspace } from '../VideoWorkspace';
+import { VideoWorkspace, type VideoNavigation } from '../VideoWorkspace';
 import videoWorkspaceCss from '../videoWorkspace.css?raw';
 
 const workspaceId = 'video-workspace';
@@ -21,6 +21,7 @@ let resource: WorkspaceResource = {
 let testNumber = 0;
 const paneId = 'p0';
 const dispose = vi.fn();
+const language = document.documentElement.lang;
 let rotate: (url: string) => void;
 vi.mock('../videoRangeSource', () => ({
   createVideoRangeSource: (_hash: string, _sync: unknown, onUrl: (url: string) => void) => {
@@ -31,6 +32,8 @@ vi.mock('../videoRangeSource', () => ({
 }));
 
 beforeEach(async () => {
+  document.documentElement.lang = 'zh-CN';
+  window.localStorage.clear();
   resource = { ...resource, id: 'lesson-' + ++testNumber };
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
   vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {});
@@ -52,21 +55,29 @@ beforeEach(async () => {
 
 afterEach(async () => {
   cleanup();
+  vi.useRealTimers();
+  document.documentElement.lang = language;
+  window.localStorage.clear();
   await useInkStore.getState().flushPersistence();
   await inkDb.delete();
   vi.restoreAllMocks();
   dispose.mockClear();
 });
 
-function show(readOnly = false) {
-  const view = render(<VideoWorkspace {...{ workspaceId, paneId, resource, readOnly }} />);
+function show(readOnly = false, navigation?: VideoNavigation) {
+  const view = render(<VideoWorkspace {...{ workspaceId, paneId, resource, readOnly, navigation }} />);
   const video = view.container.querySelector('video')!;
   Object.defineProperties(video, {
-    duration: { value: 4000 }, readyState: { value: 4 },
-    buffered: { value: { length: 2, start: (i: number) => i * 200, end: (i: number) => i * 200 + 100 } },
+    duration: { configurable: true, value: 4000 }, readyState: { configurable: true, value: 4 },
+    buffered: { configurable: true, value: { length: 2, start: (i: number) => i * 200, end: (i: number) => i * 200 + 100 } },
   });
   fireEvent.loadedMetadata(video);
   return { video, ...view };
+}
+
+function nextEpisode() {
+  const nextResource = { ...resource, id: `${resource.id}-next`, label: '02. 下一集.mp4' };
+  return { key: nextResource.id, label: nextResource.label, resource: nextResource };
 }
 
 function seek(video: HTMLVideoElement, seconds: number) {
@@ -75,6 +86,95 @@ function seek(video: HTMLVideoElement, seconds: number) {
 }
 
 describe('VideoWorkspace', () => {
+  it('counts down from three and starts the destination when the decoder can play', () => {
+    vi.useFakeTimers();
+    const next = nextEpisode();
+    const select = vi.fn();
+    const { video, container, rerender } = show(false, { previous: null, next, select });
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: '上一集' }).disabled).toBe(true);
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: '下一集' }).disabled).toBe(false);
+    fireEvent.ended(video);
+    expect(screen.getByText(`3 秒后播放下一集：${next.label}`)).toBeTruthy();
+    act(() => { vi.advanceTimersByTime(1000); });
+    expect(screen.getByText(`2 秒后播放下一集：${next.label}`)).toBeTruthy();
+    act(() => { vi.advanceTimersByTime(1000); });
+    expect(screen.getByText(`1 秒后播放下一集：${next.label}`)).toBeTruthy();
+    expect(select).not.toHaveBeenCalled();
+    act(() => { vi.advanceTimersByTime(1000); });
+    expect(select).toHaveBeenCalledExactlyOnceWith(next);
+
+    const onAutoplayHandled = vi.fn();
+    rerender(<VideoWorkspace workspaceId={workspaceId} paneId={paneId} resource={next.resource} onAutoplayHandled={onAutoplayHandled} />);
+    const destination = container.querySelector('video')!;
+    expect(onAutoplayHandled).toHaveBeenCalledOnce();
+    expect(destination.play).not.toHaveBeenCalled();
+    Object.defineProperty(destination, 'readyState', { value: HTMLMediaElement.HAVE_FUTURE_DATA });
+    fireEvent.canPlay(destination);
+    fireEvent.canPlayThrough(destination);
+    expect(destination.play).toHaveBeenCalledOnce();
+  });
+
+  it.each(['cancel', 'scrub', 'replay', 'seek', 'switch'] as const)('cancels an ended countdown on %s', (action) => {
+    vi.useFakeTimers();
+    const select = vi.fn();
+    const { video, rerender } = show(false, { previous: null, next: nextEpisode(), select });
+    fireEvent.ended(video);
+    const cancel = screen.getByRole('button', { name: '取消' });
+    if (action === 'cancel') fireEvent.click(cancel);
+    if (action === 'scrub') fireEvent.pointerDown(screen.getByRole('slider', { name: '播放进度' }));
+    if (action === 'replay') fireEvent.click(screen.getByRole('button', { name: '播放' }));
+    if (action === 'seek') fireEvent.seeking(video);
+    if (action === 'switch') rerender(<VideoWorkspace workspaceId={workspaceId} paneId={paneId} resource={nextEpisode().resource} />);
+    expect(cancel.isConnected).toBe(false);
+    act(() => { vi.advanceTimersByTime(3000); });
+    expect(select).not.toHaveBeenCalled();
+  });
+
+  it.each(['wait', 'replay', 'seek', 'disable'] as const)('handles %s while an ended episode is waiting on a remote directory', (action) => {
+    vi.useFakeTimers();
+    const select = vi.fn();
+    const pending = { previous: null, next: null, nextPending: true, select };
+    const { video, rerender } = show(false, pending);
+    fireEvent.ended(video);
+    act(() => { vi.advanceTimersByTime(5000); });
+    expect(screen.queryByRole('button', { name: '立即播放' })).toBeNull();
+    if (action === 'replay') fireEvent.click(screen.getByRole('button', { name: '播放' }));
+    if (action === 'seek') fireEvent.seeking(video);
+    if (action === 'disable') fireEvent.click(screen.getByRole('button', { name: '自动连播' }));
+    const next = nextEpisode();
+    rerender(<VideoWorkspace workspaceId={workspaceId} paneId={paneId} resource={resource}
+      navigation={{ previous: null, next, select }} />);
+    if (action === 'wait') expect(screen.getByText(`3 秒后播放下一集：${next.label}`)).toBeTruthy();
+    else expect(screen.queryByRole('button', { name: '立即播放' })).toBeNull();
+    act(() => { vi.advanceTimersByTime(3000); });
+    if (action === 'wait') expect(select).toHaveBeenCalledExactlyOnceWith(next);
+    else expect(select).not.toHaveBeenCalled();
+  });
+
+  it('supports immediate and manual episode selection and persists disabled autoplay across mounts', () => {
+    vi.useFakeTimers();
+    const next = nextEpisode();
+    const previous = { ...next, key: 'previous', label: '00.mp4' };
+    const select = vi.fn();
+    const navigation = { previous, next, select };
+    const { video, unmount } = show(false, navigation);
+    fireEvent.ended(video);
+    fireEvent.click(screen.getByRole('button', { name: '立即播放' }));
+    expect(select).toHaveBeenCalledExactlyOnceWith(next);
+    fireEvent.click(screen.getByRole('button', { name: '上一集' }));
+    expect(select).toHaveBeenLastCalledWith(previous);
+    fireEvent.click(screen.getByRole('button', { name: '下一集' }));
+    expect(select).toHaveBeenLastCalledWith(next);
+    fireEvent.click(screen.getByRole('button', { name: '自动连播' }));
+    unmount();
+
+    const reopened = show(false, navigation);
+    expect(screen.getByRole('button', { name: '自动连播' }).getAttribute('aria-pressed')).toBe('false');
+    fireEvent.ended(reopened.video);
+    act(() => { vi.advanceTimersByTime(3000); });
+    expect(screen.queryByRole('button', { name: '立即播放' })).toBeNull();
+    expect(select).toHaveBeenCalledTimes(3);
+  });
   it('keeps prominent video controls paired with their token foreground', () => {
     expect(videoWorkspaceCss).not.toMatch(/background:\s*var\(--lg-prominent-bg\)[\s\S]{0,160}color:\s*(?:white|#fff)\b/i);
     expect(videoWorkspaceCss).toContain('color: var(--lg-prominent-fg)');
@@ -337,5 +437,231 @@ describe('VideoWorkspace', () => {
     expect(container.querySelector('video')).toBe(paused);
     expect(paused.currentTime).toBe(33.25);
     expect(paused.paused).toBe(true);
+  });
+
+  it('focuses the video panel on screen clicks and takes over Space without a second button action', () => {
+    const { container, video } = show();
+    const section = container.querySelector<HTMLElement>('.video-workspace')!;
+    fireEvent.click(video);
+    expect(document.activeElement).toBe(section);
+    expect(video.paused).toBe(false);
+
+    const pauseEvent = new KeyboardEvent('keydown', { key: ' ', code: 'Space', bubbles: true, cancelable: true });
+    let pauseAllowed = true;
+    act(() => { pauseAllowed = section.dispatchEvent(pauseEvent); });
+    expect(pauseAllowed).toBe(false);
+    expect(pauseEvent.defaultPrevented).toBe(true);
+    expect(video.paused).toBe(true);
+    expect(container.querySelector('.video-osd')?.textContent?.trim()).toBe('暂停');
+
+    const playButton = screen.getByRole('button', { name: '播放' });
+    fireEvent.click(playButton);
+    playButton.focus();
+    const playEvent = new KeyboardEvent('keydown', { key: ' ', code: 'Space', bubbles: true, cancelable: true });
+    let playAllowed = true;
+    act(() => { playAllowed = playButton.dispatchEvent(playEvent); });
+    expect(playAllowed).toBe(false);
+    expect(playEvent.defaultPrevented).toBe(true);
+    expect(video.paused).toBe(true);
+    expect(video.pause).toHaveBeenCalledTimes(2);
+  });
+
+  it('seeks five seconds with arrows and clamps to the available duration', () => {
+    const { container, video } = show();
+    const section = container.querySelector<HTMLElement>('.video-workspace')!;
+    section.focus();
+    video.currentTime = 2;
+    fireEvent.keyDown(section, { key: 'ArrowLeft', code: 'ArrowLeft' });
+    expect(video.currentTime).toBe(0);
+    expect(container.querySelector('.video-osd')?.textContent?.trim()).toBe('-5s');
+    fireEvent.keyDown(section, { key: 'ArrowRight', code: 'ArrowRight' });
+    expect(video.currentTime).toBe(5);
+    video.currentTime = 3998;
+    fireEvent.keyDown(section, { key: 'ArrowRight', code: 'ArrowRight' });
+    expect(video.currentTime).toBe(4000);
+    fireEvent.keyDown(section, { key: 'ArrowLeft', code: 'ArrowLeft' });
+    expect(video.currentTime).toBe(3995);
+
+    Object.defineProperty(video, 'duration', { configurable: true, value: Number.NaN });
+    video.currentTime = 20;
+    fireEvent.keyDown(section, { key: 'ArrowRight', code: 'ArrowRight' });
+    expect(video.currentTime).toBe(20);
+    Object.defineProperty(video, 'duration', { configurable: true, value: 0 });
+    fireEvent.keyDown(section, { key: 'ArrowLeft', code: 'ArrowLeft' });
+    expect(video.currentTime).toBe(20);
+  });
+
+  it('adjusts, clamps and persists volume for later video instances', () => {
+    const { container, rerender, video } = show();
+    const section = container.querySelector<HTMLElement>('.video-workspace')!;
+    section.focus();
+    video.volume = 0.8;
+    video.muted = true;
+    fireEvent.keyDown(section, { key: 'ArrowUp', code: 'ArrowUp' });
+    expect(video.volume).toBe(0.85);
+    expect(video.muted).toBe(false);
+    expect(window.localStorage.getItem('inkos:video-volume')).toBe('0.85');
+    expect(container.querySelector('.video-osd')?.textContent?.trim()).toBe('音量 85%');
+
+    video.volume = 0.99;
+    fireEvent.keyDown(section, { key: 'ArrowUp', code: 'ArrowUp' });
+    expect(video.volume).toBe(1);
+    video.volume = 0.9;
+    fireEvent.keyDown(section, { key: 'ArrowDown', code: 'ArrowDown' });
+    expect(video.volume).toBe(0.85);
+    video.volume = 0.03;
+    fireEvent.keyDown(section, { key: 'ArrowDown', code: 'ArrowDown' });
+    expect(video.volume).toBe(0);
+    expect(window.localStorage.getItem('inkos:video-volume')).toBe('0');
+
+    video.volume = 0.85;
+    fireEvent.keyDown(section, { key: 'ArrowUp', code: 'ArrowUp' });
+    const nextResource = { ...resource, id: `${resource.id}-volume-check` };
+    rerender(<VideoWorkspace workspaceId={workspaceId} paneId={paneId} resource={nextResource} readOnly />);
+    const nextVideo = container.querySelector('video')!;
+    expect(nextVideo).not.toBe(video);
+    expect(nextVideo.volume).toBe(0.9);
+  });
+
+  it('toggles mute with M and displays an OSD that fades out after 800ms', () => {
+    vi.useFakeTimers();
+    const { container, video } = show();
+    const section = container.querySelector<HTMLElement>('.video-workspace')!;
+    section.focus();
+    video.volume = 0.85;
+    fireEvent.keyDown(section, { key: 'm', code: 'KeyM' });
+    expect(video.muted).toBe(true);
+    expect(container.querySelector('.video-osd')?.textContent?.trim()).toBe('已静音');
+    fireEvent.keyDown(section, { key: 'M', code: 'KeyM' });
+    expect(video.muted).toBe(false);
+    expect(container.querySelector('.video-osd')?.textContent?.trim()).toBe('取消静音 · 85%');
+
+    fireEvent.keyDown(section, { key: 'ArrowRight', code: 'ArrowRight' });
+    const osd = container.querySelector('.video-osd')!;
+    expect(osd.textContent?.trim()).toBe('+5s');
+    act(() => { vi.advanceTimersByTime(619); });
+    expect(osd.hasAttribute('data-fading')).toBe(false);
+    act(() => { vi.advanceTimersByTime(180); });
+    expect(osd.hasAttribute('data-fading')).toBe(true);
+    act(() => { vi.advanceTimersByTime(1); });
+    expect(container.querySelector('.video-osd')).toBeNull();
+  });
+
+  it('leaves text-editable targets and modified shortcuts untouched', () => {
+    const { container, video } = show();
+    const section = container.querySelector<HTMLElement>('.video-workspace')!;
+    video.currentTime = 20;
+    video.volume = 0.4;
+    const editableTargets: HTMLElement[] = [document.createElement('input'), document.createElement('textarea')];
+    const contentEditable = document.createElement('div');
+    contentEditable.setAttribute('contenteditable', 'true');
+    editableTargets.push(contentEditable);
+    for (const target of editableTargets) {
+      section.append(target);
+      target.focus();
+      for (const [key, code] of [[' ', 'Space'], ['ArrowLeft', 'ArrowLeft'], ['ArrowRight', 'ArrowRight'],
+        ['ArrowUp', 'ArrowUp'], ['ArrowDown', 'ArrowDown'], ['m', 'KeyM']]) {
+        const event = new KeyboardEvent('keydown', { key, code, bubbles: true, cancelable: true });
+        expect(target.dispatchEvent(event)).toBe(true);
+        expect(event.defaultPrevented).toBe(false);
+      }
+      target.remove();
+    }
+    expect(video.paused).toBe(true);
+    expect(video.currentTime).toBe(20);
+    expect(video.volume).toBe(0.4);
+    expect(video.muted).toBe(false);
+
+    section.focus();
+    for (const keyEvent of [
+      { key: ' ', code: 'Space' }, { key: 'ArrowLeft', code: 'ArrowLeft' }, { key: 'ArrowRight', code: 'ArrowRight' },
+      { key: 'ArrowUp', code: 'ArrowUp' }, { key: 'ArrowDown', code: 'ArrowDown' }, { key: 'm', code: 'KeyM' },
+    ]) {
+      for (const modifier of ['ctrlKey', 'metaKey', 'altKey'] as const) {
+        const event = new KeyboardEvent('keydown', {
+          ...keyEvent, bubbles: true, cancelable: true, [modifier]: true,
+        });
+        expect(section.dispatchEvent(event)).toBe(true);
+        expect(event.defaultPrevented).toBe(false);
+      }
+    }
+    expect(video.paused).toBe(true);
+    expect(video.currentTime).toBe(20);
+    expect(video.volume).toBe(0.4);
+    expect(video.muted).toBe(false);
+    expect(container.querySelector('.video-osd')).toBeNull();
+  });
+
+  it.each([
+    ['Space', ' '], ['ArrowLeft', 'ArrowLeft'],
+  ] as const)('cancels the episode countdown when %s resumes or replays video', (key, eventKey) => {
+    vi.useFakeTimers();
+    const next = nextEpisode();
+    const select = vi.fn();
+    const { container, video } = show(false, { previous: null, next, select });
+    const section = container.querySelector<HTMLElement>('.video-workspace')!;
+    fireEvent.ended(video);
+    expect(container.querySelector('.video-next-toast')).toBeTruthy();
+    section.focus();
+    fireEvent.keyDown(section, { key: eventKey, code: key === 'Space' ? 'Space' : key });
+    expect(container.querySelector('.video-next-toast')).toBeNull();
+    act(() => { vi.advanceTimersByTime(3000); });
+    expect(select).not.toHaveBeenCalled();
+  });
+
+  it('takes over Space on a closed speed control and leaves its open menu keyboard behavior intact', () => {
+    const { video } = show();
+    const speedControl = screen.getByRole('combobox');
+    speedControl.focus();
+    fireEvent.keyDown(speedControl, { key: ' ', code: 'Space' });
+    expect(video.paused).toBe(false);
+    expect(speedControl.getAttribute('aria-expanded')).toBe('false');
+
+    fireEvent.click(speedControl);
+    expect(speedControl.getAttribute('aria-expanded')).toBe('true');
+    fireEvent.keyDown(speedControl, { key: ' ', code: 'Space' });
+    expect(speedControl.getAttribute('aria-expanded')).toBe('false');
+    expect(video.paused).toBe(false);
+  });
+
+  it('does not activate a recently clicked episode button when Space controls playback', () => {
+    const next = nextEpisode();
+    const select = vi.fn();
+    const { container, video } = show(false, { previous: null, next, select });
+    const nextButton = screen.getByRole('button', { name: '下一集' });
+    fireEvent.click(nextButton);
+    expect(select).toHaveBeenCalledExactlyOnceWith(next);
+    nextButton.focus();
+    const space = new KeyboardEvent('keydown', { key: ' ', code: 'Space', bubbles: true, cancelable: true });
+    let allowed = true;
+    act(() => { allowed = nextButton.dispatchEvent(space); });
+    expect(allowed).toBe(false);
+    expect(select).toHaveBeenCalledExactlyOnceWith(next);
+    expect(video.paused).toBe(false);
+    expect(container.querySelector('.video-osd')?.textContent?.trim()).toBe('播放');
+  });
+
+  it('routes keyboard shortcuts only to the focused video pane', () => {
+    const secondResource = { ...resource, id: `${resource.id}-second-pane` };
+    const view = render(<>
+      <VideoWorkspace workspaceId={workspaceId} paneId="p0" resource={resource} />
+      <VideoWorkspace workspaceId={workspaceId} paneId="p1" resource={secondResource} />
+    </>);
+    const sections = view.container.querySelectorAll<HTMLElement>('.video-workspace');
+    const videos = view.container.querySelectorAll('video');
+    expect(sections).toHaveLength(2);
+    expect(videos).toHaveLength(2);
+    for (const video of videos) {
+      Object.defineProperties(video, {
+        duration: { configurable: true, value: 4000 }, readyState: { configurable: true, value: 4 },
+        buffered: { configurable: true, value: { length: 0, start: () => 0, end: () => 0 } },
+      });
+      video.currentTime = 20;
+      fireEvent.loadedMetadata(video);
+    }
+    sections[1].focus();
+    fireEvent.keyDown(sections[1], { key: 'ArrowRight', code: 'ArrowRight' });
+    expect(videos[0].currentTime).toBe(20);
+    expect(videos[1].currentTime).toBe(25);
   });
 });

@@ -241,7 +241,7 @@ We also build Folven Day, a local-first app for calendars, tasks, focus, and hab
 
 Thank you to everyone at LINUX DO who tried Canvas in their own study routine and told us where it got in the way. And thank you to the open-source maintainers whose work on ink, PDF rendering, math layout, and desktop tooling gave us something to build on.
 
-[Acknowledgements](ACKNOWLEDGEMENTS.md) · [Third-party notices](THIRD_PARTY_NOTICES.md)
+[Contributing](CONTRIBUTING.md) · [CLA](CLA.md) · [Acknowledgements](ACKNOWLEDGEMENTS.md) · [Third-party notices](THIRD_PARTY_NOTICES.md) · [Trademark policy](TRADEMARKS.md)
 
 <p align="center">
     <a href="https://linux.do">

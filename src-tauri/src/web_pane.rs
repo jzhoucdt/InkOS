@@ -399,6 +399,7 @@ pub(crate) async fn web_pane_open(
     let owner = webview.clone();
     let popup_pane = pane.clone();
     let builder = WebviewBuilder::new(pane.label.clone(), WebviewUrl::External(url))
+        .disable_drag_drop_handler()
         .data_directory(data_dir)
         .on_navigation(allowed)
         .on_new_window(move |url, _| {

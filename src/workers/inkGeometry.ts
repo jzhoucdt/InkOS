@@ -1,6 +1,8 @@
 import { assignDirtyClusters } from '../engine/cluster';
 import { decimatePointsForZoom } from '../engine/lod';
 import { appendSmoothedPoints, buildStrokeOutline, isWritingBrush, rulerSmoothingThreshold, smoothPoints } from '../engine/pressure';
+import { buildStrokeOutlineV2, shouldUseInkEngineV2 } from '../engine/v2';
+import type { V2BuildOptions } from '../engine/v2/types';
 import type { Stroke, StrokePoint } from '../types/ink';
 
 type ClusterStroke = Pick<Stroke, 'bbox' | 'targetId' | 'cluster_id'>;
@@ -14,18 +16,28 @@ export interface PreparedCenterlinePart {
 export interface PreparedStrokeGeometry {
   points?: StrokePoint[];
   outline?: number[][];
+  outlineMode?: 'midpoint-quadratic' | 'polyline';
   centerline?: StrokePoint[];
   centerlineParts?: PreparedCenterlinePart[];
 }
 
 export interface PrepareStrokeOptions {
   isFinal?: boolean;
+  previewLegacyWithV2?: boolean;
+  modelSamples?: V2BuildOptions['modelSamples'];
 }
 
 export function prepareStrokeGeometry(stroke: Stroke, zoom: number, options?: PrepareStrokeOptions,
   previous?: PreparedStrokeGeometry): PreparedStrokeGeometry {
   const { points, brush, snappedShape, shape } = stroke;
   if (shape || snappedShape || !points.length) return {};
+  if (shouldUseInkEngineV2(stroke, options?.previewLegacyWithV2)) {
+    return buildStrokeOutlineV2(points, brush, stroke.pressureGamma ?? 1, {
+      pointerType: stroke.pointerType,
+      isFinal: options?.isFinal,
+      modelSamples: options?.modelSamples,
+    });
+  }
 
   // Keep every raw corner at zero and preserve the original arc length and pressure in ruler mode.
   const smoothing = brush.smoothing;

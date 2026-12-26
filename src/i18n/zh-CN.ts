@@ -433,6 +433,8 @@ export const zhCN = {
   'settings.input.palmRejection': '防误触（手掌拒绝）',
   'settings.input.palmRejectionDesc': '书写时忽略手掌与手指触摸',
   'settings.input.mouseAndTouch': '允许鼠标和触摸书写',
+  'settings.input.previewLegacyWithV2': '使用 2.0 笔锋渲染历史笔记',
+  'settings.input.previewLegacyWithV2Desc': '仅预览旧钢笔和中性笔笔迹，可随时切回',
   'settings.input.holdToSnap': '停顿时规整图形',
   'settings.input.holdToSnapDesc': '画完后按住不动，自动识别直线、圆、矩形等',
   'settings.input.snapDelay': '规整延迟',

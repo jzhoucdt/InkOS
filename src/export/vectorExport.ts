@@ -5,6 +5,7 @@ import { paperColors, resolvePaperTone } from '../canvas/paperRenderer';
 import { shapePaint, traceShapeStroke, type StrokePath } from '../canvas/shapePaint';
 import { neonPaintLayers, strokeStyle, tracePencilGrain, traceStroke } from '../canvas/strokeRenderer';
 import { activeRulerSnap, smoothPoints } from '../engine/pressure';
+import { prepareStrokeGeometry } from '../workers/inkGeometry';
 import { DOC_REF_TITLE_HEIGHT, docRefPreviewHeight } from '../store/docRefCards';
 import type { BBox, CanvasImage, CanvasPageFrame, DocRefCard, InkSelection, LayerMeta, MarkdownNote, PaperConfig, PdfClipCard, ShapeStrokeData, Stroke } from '../types/ink';
 import type { PageFramePreview } from './pageFramePreviews';
@@ -59,8 +60,9 @@ function vectorPath(trace: (path: StrokePath) => void): string {
   return commands.join(' ');
 }
 
-export function strokeVector(stroke: Stroke) {
-  return { path: vectorPath((path) => traceStroke(path, stroke)), ...strokeStyle(stroke) };
+export function strokeVector(stroke: Stroke, previewLegacyWithV2 = false) {
+  return { path: vectorPath((path) => traceStroke(path, stroke, prepareStrokeGeometry(stroke, 1, { previewLegacyWithV2 }))),
+    ...strokeStyle(stroke) };
 }
 
 export function shapeVector(shape: ShapeStrokeData, opacity: number, dark: boolean) {
@@ -175,13 +177,13 @@ function vectorColor(color: string): string {
   return /^#(?:[\da-f]{3,4}|[\da-f]{6}|[\da-f]{8})$/i.test(color) ? color : '#202124';
 }
 
-function svgStroke(stroke: Stroke, layerOpacity: number, dark: boolean, index: number): string {
+function svgStroke(stroke: Stroke, layerOpacity: number, dark: boolean, index: number, previewLegacyWithV2: boolean): string {
   if (stroke.shape) return shapeVector(stroke.shape, layerOpacity, dark).map(({ path, color, opacity, width, dash }) => {
     const paint = width === undefined ? `fill="${vectorColor(color)}"` :
       `fill="none" stroke="${vectorColor(color)}" stroke-width="${width}" stroke-linecap="round" stroke-linejoin="round"${dash?.length ? ` stroke-dasharray="${dash.join(' ')}"` : ''}`;
     return `<path d="${path}" ${paint} opacity="${opacity}"/>`;
   }).join('');
-  const { path, fill, opacity, dash } = strokeVector(stroke);
+  const { path, fill, opacity, dash } = strokeVector(stroke, previewLegacyWithV2);
   if (!path) return '';
   const color = vectorColor(stroke.brush.color);
   const alpha = opacity * layerOpacity;
@@ -203,6 +205,7 @@ function svgStroke(stroke: Stroke, layerOpacity: number, dark: boolean, index: n
 
 export function generateSvg(content: InkSelection, bounds: BBox, paper?: PaperConfig, scale = 1, layers?: readonly LayerMeta[],
   documentCover?: (docId: string) => string | undefined, pageFramePreview?: PageFramePreview,
+  previewLegacyWithV2 = false,
 ): string {
   const { width, height } = area(bounds);
   // Check if paper is dark using simple luminance check
@@ -236,7 +239,7 @@ export function generateSvg(content: InkSelection, bounds: BBox, paper?: PaperCo
     const withOpacity = (svg: string) => svg && opacity < 1 ? `<g opacity="${opacity}">${svg}</g>` : svg;
     return [
       ...[...content.pageFrames].sort((a, b) => a.z - b.z).map((frame) => withOpacity(svgPageFrame(frame, pageFramePreview?.(frame)))),
-      ...content.strokes.map((stroke) => svgStroke(stroke, opacity, isDark ?? false, strokeIndex++)),
+      ...content.strokes.map((stroke) => svgStroke(stroke, opacity, isDark ?? false, strokeIndex++, previewLegacyWithV2)),
       ...[...content.images, ...content.clips].map((image) => withOpacity(svgImage(image))),
       ...(content.docRefs ?? []).map((card) => withOpacity(svgDocRef(card, isDark ?? false, documentCover?.(card.docId)))),
       ...content.notes.map((note) => withOpacity(svgNote(note, noteIndex++, isDark ?? false))),

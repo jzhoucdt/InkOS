@@ -2,40 +2,26 @@ import { AlertCircle, Check, ChevronDown, ChevronRight, Cloud, Download, Externa
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { buildDesktopDeepLinkUrl } from '../runtime/deepLink';
 import { openExternalUrl } from '../runtime/externalUrl';
-import { addResourceToWorkspace, focusOrOpenDockResource } from '../store/library';
+import { focusOrOpenDockResource, openVirtualDriveVideo } from '../store/library';
 import {
-  downloadBaiduFile, downloadWebDavFile, ExternalDriveError, listBaiduFiles, listWebDavFiles, resolveIntegrationsConfig,
+  downloadBaiduFile, downloadWebDavFile, ExternalDriveError, resolveIntegrationsConfig,
   type ExternalDriveItem,
 } from '../sync/externalDriveClient';
-import { externalOriginMatches, normalizeExternalRemotePath, sortVirtualDriveEntries,
+import { invalidateVirtualDriveDirectoryCache, loadVirtualDriveDirectory, readVirtualDriveDirectory } from '../sync/virtualDriveDirectoryCache';
+import { externalOriginMatches, isVirtualDriveVideo, isWithinExternalDirectory, normalizeExternalRemotePath, resourceMatchesExternalItem,
   virtualDriveDirectoryKey } from '../sync/virtualDriveFiles';
-import type { ExternalDriveSource, ExternalFileOrigin, ExternalFolderMount, InkDocument, StudyWorkspaceConfig,
+import type { ExternalFileOrigin, ExternalFolderMount, InkDocument, StudyWorkspaceConfig,
   WorkspaceResource } from '../types/ink';
-import { randomUuid } from '../utils/randomUuid';
 import { LiquidPillButton } from '../ui/glass/LiquidPillButton';
 import { LiquidSurface } from '../ui/glass/LiquidSurface';
 
-const directoryCache = new Map<string, ExternalDriveItem[]>();
-const directoryRequests = new Map<string, Promise<ExternalDriveItem[]>>();
-const directoryEpochs = new Map<string, number>();
-
-function isWithinDirectory(path: string, ancestor: string): boolean {
-  const normalizedPath = normalizeExternalRemotePath(path);
-  const normalizedAncestor = normalizeExternalRemotePath(ancestor);
-  return normalizedPath === normalizedAncestor || normalizedPath.startsWith(`${normalizedAncestor === '/' ? '' : normalizedAncestor}/`);
-}
-
-function nextRemotePath(parent: string, child: string): string {
-  return normalizeExternalRemotePath(`${parent === '/' ? '' : parent}/${child}`);
-}
-
-function fileAppearance(name: string) {
-  const extension = name.slice(name.lastIndexOf('.') + 1).toLowerCase();
-  if (['mp4', 'mkv', 'mov', 'webm', 'm4v'].includes(extension)) return { icon: Film, kind: 'video' as const };
-  if (['pdf'].includes(extension)) return { icon: FileText, kind: 'pdf' as const };
-  if (['docx'].includes(extension)) return { icon: FileText, kind: 'docx' as const };
-  if (['ppt', 'pptx'].includes(extension)) return { icon: Presentation, kind: 'pptx' as const };
-  return { icon: Image, kind: 'image' as const };
+function fileIcon(item: ExternalDriveItem) {
+  const extension = item.name.slice(item.name.lastIndexOf('.') + 1).toLowerCase();
+  if (isVirtualDriveVideo(item)) return Film;
+  if (extension === 'pdf') return FileText;
+  if (extension === 'docx') return FileText;
+  if (extension === 'ppt' || extension === 'pptx') return Presentation;
+  return Image;
 }
 
 function externalOrigin(mount: ExternalFolderMount, item: ExternalDriveItem): ExternalFileOrigin {
@@ -45,13 +31,7 @@ function externalOrigin(mount: ExternalFolderMount, item: ExternalDriveItem): Ex
 }
 
 function matchingResource(config: StudyWorkspaceConfig, mount: ExternalFolderMount, item: ExternalDriveItem): WorkspaceResource | undefined {
-  return config.resources.find((resource) => {
-    if (externalOriginMatches(resource.externalOrigin, mount, item)) return true;
-    const source = resource.externalSource;
-    return source?.provider === mount.provider && (source.connectionId ?? '') === (mount.connectionId ?? '')
-      && (mount.provider === 'baidu' && source.fsId !== undefined
-        ? String(source.fsId) === item.id : normalizeExternalRemotePath(source?.path ?? '') === normalizeExternalRemotePath(item.path));
-  });
+  return config.resources.find((resource) => resourceMatchesExternalItem(resource, mount, item));
 }
 
 interface VirtualDriveContentsProps {
@@ -68,76 +48,54 @@ interface VirtualDriveContentsProps {
   onError?(message: string): void;
 }
 
-export function invalidateVirtualDriveDirectoryCache(mount: ExternalFolderMount, remotePath: string): void {
-  const prefix = `${mount.provider}:${mount.connectionId ?? ''}:`;
-  for (const key of [...directoryCache.keys(), ...directoryRequests.keys()]) {
-    if (!key.startsWith(prefix)) continue;
-    const path = key.slice(prefix.length);
-    if (!isWithinDirectory(path, remotePath)) continue;
-    directoryCache.delete(key);
-    directoryEpochs.set(key, (directoryEpochs.get(key) ?? 0) + 1);
-  }
-}
-
 export function VirtualDriveContents({ workspaceId, config, documents, groupId, mount, expanded, refreshKey = 0, readOnly,
   allowFileMaterialization = true,
   onAttachFiles, onError }: VirtualDriveContentsProps) {
   const [openPaths, setOpenPaths] = useState<Set<string>>(() => new Set());
-  const [entries, setEntries] = useState<Record<string, ExternalDriveItem[]>>({});
+  const [entries, setEntries] = useState<Record<string, readonly ExternalDriveItem[]>>({});
   const [loading, setLoading] = useState<Set<string>>(() => new Set());
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [opening, setOpening] = useState<Set<string>>(() => new Set());
   const [desktopRequired, setDesktopRequired] = useState(false);
   const openingRequests = useRef(new Set<string>());
+  const requests = useRef(new Map<string, Promise<ExternalDriveItem[]>>());
+  const seenRefresh = useRef(0);
   const itemOrigins = useMemo(() => documents.filter((doc) => doc.externalOrigin), [documents]);
 
   const loadDirectory = useCallback(async (remotePath: string, force = false) => {
     const key = virtualDriveDirectoryKey(mount.provider, mount.connectionId, remotePath);
-    const cached = !force ? directoryCache.get(key) : undefined;
+    if (force) invalidateVirtualDriveDirectoryCache(mount, remotePath);
+    const cached = readVirtualDriveDirectory(mount, remotePath);
     if (cached) {
       setEntries((previous) => ({ ...previous, [key]: cached }));
       setErrors((previous) => ({ ...previous, [key]: '' }));
       return cached;
     }
-    const existingRequest = directoryRequests.get(key);
-    if (existingRequest && !force) {
-      try {
-        const result = await existingRequest;
-        setEntries((previous) => ({ ...previous, [key]: result }));
-        return result;
-      } catch (error) {
-        const message = error instanceof Error ? error.message : '无法读取云盘目录';
-        setErrors((previous) => ({ ...previous, [key]: message }));
-        return [];
-      }
-    }
     setLoading((previous) => new Set(previous).add(key));
     setErrors((previous) => ({ ...previous, [key]: '' }));
-    const epoch = directoryEpochs.get(key) ?? 0;
-    const request = (mount.provider === 'baidu'
-      ? listBaiduFiles(resolveIntegrationsConfig(), { dir: remotePath })
-      : listWebDavFiles(resolveIntegrationsConfig(), mount.connectionId ?? '', remotePath)).then(({ items }) => sortVirtualDriveEntries(items));
-    directoryRequests.set(key, request);
+    const request = loadVirtualDriveDirectory(mount, remotePath);
+    requests.current.set(key, request);
     try {
       const result = await request;
-      if ((directoryEpochs.get(key) ?? 0) === epoch) {
-        directoryCache.set(key, result);
+      if (requests.current.get(key) === request && readVirtualDriveDirectory(mount, remotePath) === result) {
         setEntries((previous) => ({ ...previous, [key]: result }));
       }
       return result;
     } catch (error) {
       const message = error instanceof Error ? error.message : '无法读取云盘目录';
-      setErrors((previous) => ({ ...previous, [key]: message }));
+      if (requests.current.get(key) === request) setErrors((previous) => ({ ...previous, [key]: message }));
       return [];
     } finally {
-      if (directoryRequests.get(key) === request) directoryRequests.delete(key);
-      setLoading((previous) => {
-        const next = new Set(previous);
-        next.delete(key);
-        return next;
-      });
+      if (requests.current.get(key) === request) {
+        requests.current.delete(key);
+        setLoading((previous) => {
+          const next = new Set(previous);
+          next.delete(key);
+          return next;
+        });
+      }
     }
-  }, [mount.connectionId, mount.provider]);
+  }, [mount]);
 
   useEffect(() => {
     if (expanded) void loadDirectory(mount.remotePath);
@@ -147,15 +105,18 @@ export function VirtualDriveContents({ workspaceId, config, documents, groupId, 
     invalidateVirtualDriveDirectoryCache(mount, remotePath);
     const base = `${mount.provider}:${mount.connectionId ?? ''}:`;
     setEntries((previous) => Object.fromEntries(Object.entries(previous).filter(([key]) =>
-      !key.startsWith(base) || !isWithinDirectory(key.slice(base.length), remotePath))));
+      !key.startsWith(base) || !isWithinExternalDirectory(key.slice(base.length), remotePath))));
     setErrors((previous) => Object.fromEntries(Object.entries(previous).filter(([key]) =>
-      !key.startsWith(base) || !isWithinDirectory(key.slice(base.length), remotePath))));
-    const expandedDescendants = [...openPaths].filter((path) => path !== remotePath && isWithinDirectory(path, remotePath));
-    for (const path of [remotePath, ...expandedDescendants]) void loadDirectory(path, true);
+      !key.startsWith(base) || !isWithinExternalDirectory(key.slice(base.length), remotePath))));
+    const expandedDescendants = [...openPaths].filter((path) => path !== remotePath && isWithinExternalDirectory(path, remotePath));
+    for (const path of [remotePath, ...expandedDescendants]) void loadDirectory(path);
   }, [loadDirectory, mount, openPaths]);
 
   useEffect(() => {
-    if (expanded && refreshKey > 0) refresh(mount.remotePath);
+    if (expanded && refreshKey > seenRefresh.current) {
+      seenRefresh.current = refreshKey;
+      refresh(mount.remotePath);
+    }
   }, [expanded, mount.remotePath, refresh, refreshKey]);
 
   const toggleDirectory = useCallback((remotePath: string) => {
@@ -187,15 +148,8 @@ export function VirtualDriveContents({ workspaceId, config, documents, groupId, 
     openingRequests.current.add(key);
     setOpening((previous) => new Set(previous).add(key));
     try {
-      const appearance = fileAppearance(item.name);
-      if (appearance.kind === 'video') {
-        const remote = { path: item.path, size: item.size, label: mount.label };
-        const externalSource: ExternalDriveSource = mount.provider === 'baidu'
-          ? { provider: 'baidu', fsId: item.id, ...remote }
-          : { provider: 'webdav', connectionId: mount.connectionId, ...remote };
-        const resource = await addResourceToWorkspace(workspaceId, { id: randomUuid(), kind: 'video', label: item.name,
-          createdAt: Date.now(), groupId, externalSource });
-        await focusOrOpenDockResource(workspaceId, resource.id);
+      if (isVirtualDriveVideo(item)) {
+        await openVirtualDriveVideo(workspaceId, { mount, item, groupId });
         return;
       }
       if (!onAttachFiles) throw new Error('当前工作区无法导入云盘文件');
@@ -252,8 +206,7 @@ export function VirtualDriveContents({ workspaceId, config, documents, groupId, 
           </div>
           {isOpen && renderDirectory(item.path, depth + 1)}
         </div>;
-        const appearance = fileAppearance(item.name);
-        const Icon = appearance.icon;
+        const Icon = fileIcon(item);
         const cached = Boolean(matchingResource(config, mount, item) || itemOrigins.some((doc) => externalOriginMatches(doc.externalOrigin, mount, item)));
         const pending = opening.has(itemKey);
         return <div className="workspace-explorer-cloud-row" key={itemKey}>

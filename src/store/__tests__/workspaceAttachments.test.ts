@@ -7,9 +7,10 @@ import { createSyncOperation, type SyncOperation } from '../../sync/syncClient';
 import { documentBlobHashes, isBlobUploadBlocked } from '../../sync/workspaceBlobReferences';
 import { prepareOwnerRoomOperation, pushPendingOpsForShare } from '../../sync/workspaceSync';
 import type { InkDocument, WorkspaceMode, WorkspaceResource } from '../../types/ink';
-import { isDockNode, listAllTabs } from '../dockLayout';
+import { findGroup, isDockNode, listAllTabs } from '../dockLayout';
 import { addBoard, addResourceToWorkspace, flushLibrary, focusOrOpenDockResource,
-  mountExternalWorkspaceFolder, removeWorkspaceResource, restoreWorkspacePackage, unmountExternalWorkspaceFolder, workspaceTransfer } from '../library';
+  mountExternalWorkspaceFolder, openVirtualDriveVideo, removeWorkspaceResource, restoreWorkspacePackage, switchWorkspaceVideo,
+  unmountExternalWorkspaceFolder, workspaceTransfer } from '../library';
 import { captureResourceAnchor } from '../resourceAnchors';
 import { useInkStore } from '../useInkStore';
 import { resolveStudyWorkspace, workspaceTargetFilter } from '../workspaceModel';
@@ -88,6 +89,49 @@ describe('D34 workspace attachments', () => {
     expect(preserved).toMatchObject({ id: resource.id, groupId: folder!.id, externalOrigin: resource.externalOrigin });
     expect(childAfter).toMatchObject({ id: resource.docId, parentWorkspaceId: root.id, externalOrigin: resource.externalOrigin });
     expect(await inkDb.blobs.count()).toBe(1);
+  });
+
+  it('replaces the active video tab for a virtual episode, reuses an open local episode, and ignores stale switches', async () => {
+    const root = await addBoard();
+    const first = await addResourceToWorkspace(root.id, { kind: 'video', title: '01.mp4', blob: new Blob(['episode1']) });
+    const previous = await addResourceToWorkspace(root.id, { kind: 'video', title: '00.mp4', blob: new Blob(['episode0']) });
+    const mount = { provider: 'baidu' as const, remotePath: '/Courses' };
+    const folder = await mountExternalWorkspaceFolder(root.id, mount, 'Courses');
+    const virtual = { groupId: folder!.id, mount,
+      item: { id: 'fsId', name: '02.mp4', path: '/Courses/02.mp4', is_dir: false, size: 42, mtime: 0, supported_kind: 'video' as const } };
+    await focusOrOpenDockResource(root.id, previous.id);
+    await focusOrOpenDockResource(root.id, first.id);
+    function layout() {
+      const { documents } = state();
+      const config = resolveStudyWorkspace(documents.find(({ id }) => id === root.id)!, documents);
+      const group = findGroup(config.dockRoot, config.activeGroupId)!;
+      return { config, group, active: group.tabs.find(({ id }) => id === group.activeTabId)! };
+    }
+
+    const { group, active } = layout();
+    const select = vi.fn();
+    await switchWorkspaceVideo(root.id, group.id, active, { key: 'cloud', label: virtual.item.name, virtual }, select);
+    const switched = layout();
+    expect(switched.group.tabs).toHaveLength(group.tabs.length);
+    expect(switched.active).toMatchObject({ id: active.id, title: virtual.item.name, kind: 'video' });
+    const remoteId = switched.active.resourceId;
+    expect(switched.config.resources.find(({ id }) => id === remoteId)?.externalSource).toMatchObject({ provider: 'baidu', fsId: 'fsId' });
+    expect(select).toHaveBeenCalledExactlyOnceWith(switched.active);
+    expect(await inkDb.blobs.count()).toBe(2);
+
+    const previousEntry = { key: previous.id, label: previous.label, resource: previous };
+    await switchWorkspaceVideo(root.id, group.id, switched.active, previousEntry, select);
+    expect(layout().active.id).toBe(previous.id);
+    expect(layout().group.tabs).toHaveLength(group.tabs.length);
+    await switchWorkspaceVideo(root.id, group.id, switched.active, previousEntry, select);
+    expect(select).toHaveBeenCalledTimes(2);
+
+    await openVirtualDriveVideo(root.id, virtual);
+    expect(layout().active.resourceId).toBe(remoteId);
+    expect(layout().group.tabs).toHaveLength(group.tabs.length);
+    await focusOrOpenDockResource(root.id, first.id);
+    expect(layout().active.resourceId).toBe(first.id);
+    expect(layout().active.id).not.toBe(active.id);
   });
 
   it('round-trips attachments and their link targets through workspace packages and hides removed resources', async () => {

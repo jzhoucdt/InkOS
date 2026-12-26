@@ -28,18 +28,20 @@ interface ImageFingerprint {
 
 let lastCopied: { selection: InkSelection; bytes: string; pixels: ImageFingerprint | null } | undefined;
 
-interface CopyOptions {
+export interface CopyOptions {
   layers?: readonly LayerMeta[];
   darkPaper?: boolean;
   paper?: PaperConfig;
   includePaperBackground?: boolean;
   padding?: number;
   drawStroke?: (context: CanvasRenderingContext2D, stroke: Stroke, darkPaper: boolean) => void;
+  previewLegacyWithV2?: boolean;
   docRefCover?: (docId: string) => string | null | undefined;
   pageFramePreview?: (frame: CanvasPageFrame) => string | null | undefined;
+  substrate?: { imageDataUrl: string; bounds: BBox; opacity?: number };
 }
 
-interface SelectionRenderOptions extends CopyOptions {
+export interface SelectionRenderOptions extends CopyOptions {
   bounds?: BBox;
   scale?: number;
   strictSize?: boolean;
@@ -168,7 +170,7 @@ export async function renderNoteImage(note: MarkdownNote, width: number, height:
   body.append(contents.content);
   const serialized = new XMLSerializer().serializeToString(body);
   const math = html.includes('class="katex') ? await mathStyles() : '';
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width * 2}" height="${height * 2}" viewBox="0 0 ${width} ${height}"><style><![CDATA[${noteExportStyles}${math}]]></style><foreignObject width="${width}" height="${height}">${serialized}</foreignObject></svg>`;
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width * 2}" height="${height * 2}" viewBox="0 0 ${width} ${height}">${globalThis.decodeURIComponent('%3Cstyle%3E')}<![CDATA[${noteExportStyles}${math}]]>${globalThis.decodeURIComponent('%3C%2Fstyle%3E')}<foreignObject width="${width}" height="${height}">${serialized}</foreignObject></svg>`;
   try {
     return await decodeImage(`data:image/svg+xml,${encodeURIComponent(svg)}`);
   } catch {
@@ -211,6 +213,15 @@ export async function selectionPng(selection: InkSelection, options: SelectionRe
         context.fillRect(0, 0, canvas.width, canvas.height);
       }
     }
+    if (options.substrate) {
+      const substrate = await decodeImage(options.substrate.imageDataUrl);
+      context.save();
+      context.globalAlpha = options.substrate.opacity ?? 1;
+      context.drawImage(substrate, (options.substrate.bounds.minX + x) * scale, (options.substrate.bounds.minY + y) * scale,
+        (options.substrate.bounds.maxX - options.substrate.bounds.minX) * scale,
+        (options.substrate.bounds.maxY - options.substrate.bounds.minY) * scale);
+      context.restore();
+    }
     context.scale(scale, scale);
     context.translate(x, y);
     const groups = options.layers ? groupLayerContent(selection, options.layers) : [{ content: selection, opacity: options.opacity ?? 1 }];
@@ -220,6 +231,25 @@ export async function selectionPng(selection: InkSelection, options: SelectionRe
     canvas.width = 0;
     canvas.height = 0;
   }
+}
+
+/** Renders the exact PNG payload used by Copy selection. */
+export function renderSelectionCopyPng(selection: InkSelection, options: CopyOptions = {}): Promise<Blob> {
+  return selectionPng(selection, {
+    ...options,
+    includePaperBackground: options.includePaperBackground ?? true,
+    padding: options.padding ?? 18,
+  });
+}
+
+/** Renders an arbitrary canvas region, including paper or PDF substrate with no ink objects. */
+export function renderRegionCopyPng(region: BBox, content: InkSelection, options: CopyOptions = {}): Promise<Blob> {
+  return selectionPng(content, {
+    ...options,
+    bounds: region,
+    padding: options.padding ?? 0,
+    includePaperBackground: options.includePaperBackground ?? true,
+  });
 }
 
 function selectionBounds(selection: InkSelection, layers?: readonly LayerMeta[]) {
@@ -237,7 +267,7 @@ type PaintAssets = {
 };
 
 async function paintSelection(context: CanvasRenderingContext2D, groups: readonly PaintGroup[], dark: boolean,
-  { drawStroke: paintStroke, docRefCover, pageFramePreview }: CopyOptions) {
+  { drawStroke: paintStroke, docRefCover, pageFramePreview, previewLegacyWithV2 }: CopyOptions) {
   const colors = dark ? { surface: '#17181B', header: '#1D1E22', text: '#ECEDEF', border: '#34363D' }
     : { surface: '#FFFFFF', header: '#F6F6F8', text: '#16171A', border: '#D5D7DE' };
   const assets = await Promise.all(groups.map(async ({ content }) => {
@@ -373,7 +403,7 @@ async function paintSelection(context: CanvasRenderingContext2D, groups: readonl
     for (const [index, card] of (content.docRefs ?? []).entries()) drawCard(card, assets[groupIndex].covers[index], opacity);
     for (const stroke of content.strokes.filter(({ shape }) => !shape?.maskReveal)) {
       if (paintStroke) paintStroke(context, stroke, dark);
-      else drawStroke(context, stroke, dark, true, undefined, opacity);
+      else drawStroke(context, stroke, dark, true, undefined, opacity, false, false, previewLegacyWithV2);
     }
     for (const [index, note] of content.notes.entries()) drawNote(note, assets[groupIndex].notes[index], opacity);
   }
@@ -381,7 +411,7 @@ async function paintSelection(context: CanvasRenderingContext2D, groups: readonl
   for (const { content, opacity } of groups) {
     for (const stroke of content.strokes.filter(({ shape }) => shape?.maskReveal)) {
       if (paintStroke) paintStroke(context, stroke, dark);
-      else drawStroke(context, stroke, dark, true, undefined, opacity);
+      else drawStroke(context, stroke, dark, true, undefined, opacity, false, false, previewLegacyWithV2);
     }
   }
 }
@@ -486,11 +516,7 @@ export async function copySelection(selection: InkSelection, options: CopyOption
   }
   pendingCopy = selection;
   try {
-    const png = await selectionPng(selection, {
-      ...options,
-      includePaperBackground: options.includePaperBackground ?? true,
-      padding: options.padding ?? 18,
-    });
+    const png = await renderSelectionCopyPng(selection, options);
     const [bytes, pixels] = await Promise.all([blobHash(png), decodedFingerprint(png)]);
     if (pendingCopy !== selection) return false;
     await navigator.clipboard.write([new ClipboardItem({

@@ -1,19 +1,23 @@
 import { StrokeSpatialIndex } from '../engine/spatialIndex';
 import { getIncrementalStrokeChanges, type ErasePreviewChange } from '../store/useInkStore';
 import type { Stroke } from '../types/ink';
+import { strokeDisplayBounds } from './geometry';
 
 type Replacements = ReadonlyMap<Stroke, readonly Stroke[]>;
 
 /** Keeps the committed ordering while an eraser substitutes individual strokes in the render index. */
 export class CanvasStrokeIndex {
-  readonly index = new StrokeSpatialIndex();
+  private previewLegacyWithV2 = false;
+  readonly index = new StrokeSpatialIndex([], (stroke) => strokeDisplayBounds(stroke, this.previewLegacyWithV2));
   readonly order = new Map<string, number>();
   private source?: readonly Stroke[];
   private readonly replacements = new Map<Stroke, readonly Stroke[]>();
 
-  setSource(strokes: readonly Stroke[], preview?: Replacements): void {
+  setSource(strokes: readonly Stroke[], preview?: Replacements, previewLegacyWithV2 = false): void {
     const previous = this.source;
-    if (previous === strokes) return;
+    const previewChanged = previewLegacyWithV2 !== this.previewLegacyWithV2;
+    if (previous === strokes && !previewChanged) return;
+    this.previewLegacyWithV2 = previewLegacyWithV2;
 
     for (const [original, fragments] of this.replacements) {
       for (const fragment of fragments) {
@@ -25,7 +29,7 @@ export class CanvasStrokeIndex {
     this.replacements.clear();
 
     const change = previous && getIncrementalStrokeChanges(previous, strokes);
-    if (!change || !change.changed) this.index.load(strokes);
+    if (previewChanged || !change || !change.changed) this.index.load(strokes);
     else {
       for (const stroke of change.removed) this.index.remove(stroke.id);
       for (const stroke of change.inserted) this.index.insert(stroke);

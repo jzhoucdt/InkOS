@@ -58,6 +58,7 @@ interface Props {
   /** Starts a 2-step spatial link from this selection; absent outside a study workspace. */
   onEmbedBlock?: () => void;
   onLink?: () => void;
+  lifted?: boolean;
 }
 
 interface RangeProps {
@@ -150,7 +151,7 @@ function TransferDocuments({ targetId, onTransfer }: {
 }
 
 export function SelectionBox({ box, targetId, camera, preview, selection, anchors, rotationDegrees, scalePercent, isTransforming, lockStrokeWidth, onToggleLockStrokeWidth, onFlipHorizontal, onFlipVertical, viewport, toolbarTop = 38, onStart,
-  brushDraft, onBrushPreview, onBrushChange, onCrop, onEditNote, onDocRefUpdate, onKeepForeground, onDuplicate, onCopy, onCut, onDelete, onTransfer, onEmbedBlock, onLink }: Props) {
+  brushDraft, onBrushPreview, onBrushChange, onCrop, onEditNote, onDocRefUpdate, onKeepForeground, onDuplicate, onCopy, onCut, onDelete, onTransfer, onEmbedBlock, onLink, lifted = false }: Props) {
   const [open, setOpen] = useState<'brush' | 'colors' | 'transfer' | 'doc-ref' | null>(null);
   const colors = useInkStore((state) => state.selectionColors);
   const setColors = useInkStore((state) => state.setSelectionColors);
@@ -247,7 +248,7 @@ export function SelectionBox({ box, targetId, camera, preview, selection, anchor
       commit={(next) => onBrushChange({ [key]: isSize ? next : next / 100 })} />;
   }
 
-  return <div className="ink-selection">
+  return <div className={`ink-selection${lifted ? ' is-lifted' : ''}`} data-lifted={lifted ? 'true' : 'false'}>
     <svg className="ink-selection-outline" aria-hidden="true">
       {/* Full-viewport architectural alignment guide lines */}
       <line className="ink-guide-line" x1={0} y1={minY} x2={viewport.width} y2={minY} />
@@ -285,7 +286,8 @@ export function SelectionBox({ box, targetId, camera, preview, selection, anchor
     })}
 
     {/* Invisible edge resize handles */}
-    {(['n', 'e', 's', 'w'] as const).map((handle) => {
+    {(['n', 'e', 's', 'w'] as const).filter((handle) =>
+      handle === 'n' || handle === 's' ? screenHeight >= 56 : screenWidth >= 56).map((handle) => {
       const p = position(handlePoint(box, handle));
       return <button type="button" key={handle} className={`ink-edge-handle ink-edge-${handle}`}
         aria-label={`缩放 ${handle}`} style={{ left: p.x, top: p.y }} onPointerDown={(e) => onStart(e, handle)} />;
@@ -300,7 +302,7 @@ export function SelectionBox({ box, targetId, camera, preview, selection, anchor
       {rotationDegrees !== null ? `${rotationDegrees}°` : `${scalePercent}%`}
     </output>}
 
-    {!isTransforming && <LiquidSurface ref={toolbar} tier="control" bucket="lg-refract-pill-sm"
+    {!lifted && !isTransforming && <LiquidSurface ref={toolbar} tier="control" bucket="lg-refract-pill-sm"
       className="ink-selection-actions" role="toolbar" aria-label="选区操作"
       style={{ left, top: toolbarPlacement.bottom, maxWidth: toolbarPlacement.maxWidth, maxHeight: toolbarPlacement.maxHeight }} onKeyDown={(e) => {
         if (e.key !== 'Escape' || !open) return;

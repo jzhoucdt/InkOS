@@ -3,6 +3,12 @@ import { version } from '../../package.json';
 import { runtimeAdapter } from './adapter';
 import { suiteConfig } from '../config/suiteConfig';
 import { getRegistrableRootDomain } from '../sync/safeExternalActionUrl';
+import {
+  compareSemver as compareFolvenSemver,
+  evaluateSelfHostedUpdateGate,
+  isTrustedReleaseUrl as isFolvenTrustedReleaseUrl,
+  parseReleaseManifest as parseFolvenReleaseManifest,
+} from '@folven/desktop-updater';
 
 export const APP_VERSION = version;
 
@@ -66,35 +72,8 @@ function parseVersion(value: string) {
   return { core: [match[1], match[2], match[3]], preRelease };
 }
 
-function compareNumbers(left: string, right: string): number {
-  if (left.length !== right.length) return Math.sign(left.length - right.length);
-  return left === right ? 0 : left < right ? -1 : 1;
-}
-
 export function compareSemver(a: string, b: string): number {
-  const left = parseVersion(a);
-  const right = parseVersion(b);
-  if (!left || !right) throw new Error('无效的语义版本号。');
-
-  for (const [index, part] of left.core.entries()) {
-    const comparison = compareNumbers(part, right.core[index]);
-    if (comparison !== 0) return comparison;
-  }
-
-  if (left.preRelease.length === 0) return right.preRelease.length === 0 ? 0 : 1;
-  if (right.preRelease.length === 0) return -1;
-
-  for (const [index, part] of left.preRelease.entries()) {
-    const other = right.preRelease[index];
-    if (other === undefined) return 1;
-    if (part === other) continue;
-    const partIsNumber = /^\d+$/.test(part);
-    const otherIsNumber = /^\d+$/.test(other);
-    if (partIsNumber && otherIsNumber) return compareNumbers(part, other);
-    if (partIsNumber !== otherIsNumber) return partIsNumber ? -1 : 1;
-    return part < other ? -1 : 1;
-  }
-  return Math.sign(left.preRelease.length - right.preRelease.length);
+  return compareFolvenSemver(a, b);
 }
 
 export function normalizeUpdateEndpoint(raw: string): string | null {
@@ -109,6 +88,7 @@ export function normalizeUpdateEndpoint(raw: string): string | null {
 }
 
 export function isTrustedReleaseUrl(raw: string, officialServerUrl?: string): boolean {
+  if (isFolvenTrustedReleaseUrl(raw)) return true;
   if (typeof raw !== 'string' || !raw || /[\u0000-\u0020\u007f\\]/.test(raw)) return false;
   let url: URL;
   try {
@@ -142,6 +122,7 @@ function optionalString(raw: unknown): string | null {
 }
 
 export function parseReleaseManifest(raw: unknown): DesktopUpdateInfo | null {
+  parseFolvenReleaseManifest(raw, { validateUrls: false });
   const manifest = record(raw);
   if (!manifest || typeof manifest.version !== 'string' || !parseVersion(manifest.version)) return null;
 
@@ -246,13 +227,20 @@ export function evaluateSelfHostedCompatibility({ syncMode, minServerVersion, re
   if (syncMode !== 'self-hosted' || !requiredServerVersion) {
     return { blocked: false, requiredServerVersion, remoteServerVersion: normalizedRemote, reason: null };
   }
-  if (!normalizedRemote) {
-    return { blocked: true, requiredServerVersion, remoteServerVersion: null, reason: 'server-version-unknown' };
+  const gate = evaluateSelfHostedUpdateGate({
+    syncMode,
+    minServerVersion: requiredServerVersion,
+    serverVersion: normalizedRemote,
+  });
+  if (gate.allowed) {
+    return { blocked: false, requiredServerVersion, remoteServerVersion: normalizedRemote, reason: null };
   }
-  if (compareSemver(normalizedRemote, requiredServerVersion) < 0) {
-    return { blocked: true, requiredServerVersion, remoteServerVersion: normalizedRemote, reason: 'server-too-old' };
-  }
-  return { blocked: false, requiredServerVersion, remoteServerVersion: normalizedRemote, reason: null };
+  return {
+    blocked: true,
+    requiredServerVersion,
+    remoteServerVersion: gate.reason === 'server-too-old' ? normalizedRemote : null,
+    reason: gate.reason === 'server-too-old' ? 'server-too-old' : 'server-version-unknown',
+  };
 }
 
 export async function fetchRemoteServerVersion(serverUrl: string): Promise<{ serverVersion: string | null; apiVersion?: string | null; canonicalOrigin?: string }> {

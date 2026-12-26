@@ -25,8 +25,10 @@ import { captureFolderDrop, extractFolderDrop } from '../utils/folderDropImport'
 import { randomUuid } from '../utils/randomUuid';
 import { configuredCloudSync } from '../sync/workspaceCloudState';
 import { syncWorkspace, waitForWorkspaceSyncIdle } from '../sync/workspaceSync';
+import { isNativeSelectionDragActive } from '../canvas/selectionNativeDrag';
 import { MAX_CLOUD_BLOB_BYTES } from '../sync/transferConstants';
-import { invalidateVirtualDriveDirectoryCache, VirtualDriveContents } from './VirtualDriveContents';
+import { invalidateVirtualDriveDirectoryCache } from '../sync/virtualDriveDirectoryCache';
+import { VirtualDriveContents } from './VirtualDriveContents';
 import { parseWebPaneUrl } from '../web/webPaneUrl';
 import { DocumentBacklinksDialog } from './DocumentBacklinksDialog';
 import { FolderImportInput, type ImportFolders } from './FolderImportPicker';
@@ -49,6 +51,7 @@ export function getWorkspaceDropFiles(transfer: Transfer): File[] {
 }
 
 export function hasWorkspaceFileDrag(transfer: Transfer): boolean {
+  if (isNativeSelectionDragActive()) return false;
   return Array.from(transfer?.types ?? []).includes('Files') || Boolean(transfer?.files?.length)
     || Array.from(transfer?.items ?? []).some(({ kind }) => kind === 'file');
 }

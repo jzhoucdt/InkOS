@@ -8,6 +8,7 @@ import { isLanguagePreference, normalizeLanguageHint, useI18nStore, type Languag
 import { deferDuringWritingFreeze, isWritingFrozen } from '../runtime/writingFreeze';
 import { useInkStore } from '../store/useInkStore';
 import { isMissingSyncEndpoint, isTransientAuthResponse, normalizeSyncUrl, SyncHttpError, type AuthSession } from './syncClient';
+import { isHtmlPayload, parseApiJsonResponse, validateIdConfigResponse } from './networkGuard';
 
 export interface SuiteProfile {
   accountId?: string;
@@ -112,13 +113,17 @@ export async function fetchSuiteProfile(config: SuiteExtensionConfig, options: {
   const response = await fetch(url, { credentials: options.token ? 'omit' : 'include', signal: options.signal, redirect: 'error', cache: 'no-store',
     headers: options.token ? { Authorization: `Bearer ${options.token}` } : undefined });
   if (!response.ok) {
-    const body = fields(await response.json().catch(() => undefined));
+    const errorText = await response.clone().text().catch(() => '');
+    if ([407, 502, 503, 504, 520, 521, 522, 523, 524, 525, 526].includes(response.status) || isHtmlPayload(errorText, response.headers.get('content-type'))) {
+      await parseApiJsonResponse(response, url.href);
+    }
+    const body = fields(await response.clone().json().catch(() => undefined));
     const nested = fields(body.detail ?? body.error);
     const detail = configString(body.detail, nested.detail, body.message);
     const code = configString(body.code, nested.code);
     throw new SyncHttpError(response.status, [code, detail].filter(Boolean).join(' · ') || undefined);
   }
-  return parseSuiteProfile(await response.json(), serverUrl);
+  return parseSuiteProfile(await parseApiJsonResponse<unknown>(response, url.href), serverUrl);
 }
 
 export function isAccountAvatar(url: string, config: SuiteExtensionConfig, serverUrl: string): boolean {
@@ -437,8 +442,12 @@ async function lifeosIdRequest<T>(
     redirect: 'error',
     cache: 'no-store',
   });
-  const value: unknown = await response.json().catch(() => undefined);
   if (!response.ok) {
+    const errorText = await response.clone().text().catch(() => '');
+    if ([407, 502, 503, 504, 520, 521, 522, 523, 524, 525, 526].includes(response.status) || isHtmlPayload(errorText, response.headers.get('content-type'))) {
+      await parseApiJsonResponse(response, url.href);
+    }
+    const value: unknown = await response.clone().json().catch(() => undefined);
     const record = fields(value);
     const nested = fields(record.detail ?? record.error);
     const code = configString(record.code, nested.code);
@@ -448,7 +457,7 @@ async function lifeosIdRequest<T>(
     else if (options.token && !options.signal?.aborted) revokeAccountSession(error, { authToken: options.token });
     throw error;
   }
-  return value as T;
+  return parseApiJsonResponse<T>(response, url.href);
 }
 
 function normalizeLifeosIdConfig(value: unknown): LifeosIdConfig {
@@ -479,7 +488,7 @@ export async function fetchInkAuthCaptchaConfig(serverUrl: string, signal?: Abor
 export async function fetchLifeosIdConfig(serverUrl: string, signal?: AbortSignal): Promise<LifeosIdConfig> {
   let value: unknown;
   try {
-    value = await lifeosIdRequest<unknown>(serverUrl, 'api/id/config', { signal });
+    value = validateIdConfigResponse(await lifeosIdRequest<unknown>(serverUrl, 'api/id/config', { signal }));
   } catch (error) {
     if (signal?.aborted || !isMissingSyncEndpoint(error)) throw error;
   }

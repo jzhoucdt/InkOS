@@ -415,6 +415,8 @@ function InputSettings({ hudOpen, onToggleHud }: { hudOpen?: boolean; onToggleHu
         formatted={`${Math.round(stylus.smoothing * 100)}%`} change={(smoothing) => setStylus({ smoothing: smoothing / 100 })} />
       <Toggle label={t('settings.input.palmRejection')} desc={t('settings.input.palmRejectionDesc')} checked={stylus.palmRejection} change={(palmRejection) => setStylus({ palmRejection })} />
       <Toggle label={t('settings.input.mouseAndTouch')} checked={stylus.allowMouseAndTouchDraw} change={(allowMouseAndTouchDraw) => setStylus({ allowMouseAndTouchDraw })} />
+      <Toggle label={t('settings.input.previewLegacyWithV2')} desc={t('settings.input.previewLegacyWithV2Desc')}
+        checked={stylus.previewLegacyWithV2 ?? false} change={(previewLegacyWithV2) => setStylus({ previewLegacyWithV2 })} />
       <Toggle label={t('settings.input.holdToSnap')} desc={t('settings.input.holdToSnapDesc')} checked={stylus.holdToSnapEnabled}
         change={(holdToSnapEnabled) => setStylus({ holdToSnapEnabled })} />
       <Slider label={t('settings.input.snapDelay')} min={200} max={1200} step={25} value={stylus.holdToSnapDelayMs}

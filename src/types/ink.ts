@@ -46,6 +46,7 @@ export interface StrokePoint {
 
 export const solidPenKinds = ['gel', 'fountain', 'ballpoint'] as const;
 export type BrushKind = typeof solidPenKinds[number] | 'pencil' | 'highlighter' | 'engineering' | 'neon' | 'eraser';
+export type InkEngineVersion = 1 | 2;
 export function isSolidPen(kind: BrushKind): kind is typeof solidPenKinds[number] {
   return solidPenKinds.some((pen) => pen === kind);
 }
@@ -89,6 +90,7 @@ export interface BrushPreset {
   opacity: number;
   smoothing: number;
   pressureGamma?: number;
+  engineVersion?: InkEngineVersion;
   engineeringSubMode?: EngineeringSubMode;
   eraserMode?: EraserMode;
 }
@@ -151,6 +153,7 @@ export interface Stroke extends InkAuthorship {
   batchId?: string;
   /** The preset at draw time, so later preset edits preserve existing ink. */
   brush: BrushPreset;
+  engineVersion?: InkEngineVersion;
   pointerType?: 'pen' | 'mouse' | 'touch';
   pressureGamma?: number;
   points: StrokePoint[];
@@ -207,6 +210,7 @@ export interface StylusSettings {
   tailEraser: StylusButtonAction;
   holdToSnapEnabled: boolean;
   holdToSnapDelayMs: number;
+  previewLegacyWithV2?: boolean;
 }
 
 /** A positioned Markdown note attached to a board, PDF page, or scratchpad. */
