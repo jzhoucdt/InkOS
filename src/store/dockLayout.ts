@@ -124,6 +124,7 @@ function nodeIds(root: DockNode): Set<string> {
 }
 
 export function sameDockTab(a: DockTab, b: DockTab): boolean {
+  if (a.kind === 'video' && b.kind === 'video' && a.resourceId && b.resourceId) return a.resourceId === b.resourceId;
   if (a.kind === 'companion-notes' && b.kind === 'companion-notes' && a.docId !== b.docId) return false;
   if (a.id === b.id) return true;
   if (a.kind !== b.kind) return false;
@@ -149,6 +150,18 @@ export function openTabInGroup(root: DockNode, groupId: string, tab: DockTab): D
 export function activateTab(root: DockNode, groupId: string, tabId: string): DockNode {
   return updateGroup(root, groupId, (group) =>
     group.activeTabId === tabId || !group.tabs.some(({ id }) => id === tabId) ? group : { ...group, activeTabId: tabId });
+}
+
+/** Keep the tab slot and its ID, or focus the destination's existing tab in this group. */
+export function replaceActiveVideoTab(root: DockNode, groupId: string, source: Pick<DockTab, 'id' | 'resourceId'>, target: DockTab): DockNode {
+  return updateGroup(root, groupId, (group) => {
+    const active = group.tabs.find(({ id }) => id === group.activeTabId);
+    if (active?.id !== source.id || active.kind !== 'video' || active.resourceId !== source.resourceId || target.kind !== 'video'
+      || !target.resourceId || target.resourceId === active.resourceId) return group;
+    const existing = group.tabs.find(({ kind, resourceId }) => kind === 'video' && resourceId === target.resourceId);
+    if (existing) return { ...group, activeTabId: existing.id };
+    return { ...group, tabs: group.tabs.map((tab) => tab === active ? { ...target, id: active.id } : tab) };
+  });
 }
 
 export function updateTabInGroup(root: DockNode, groupId: string, tabId: string, update: (tab: DockTab) => DockTab): DockNode {

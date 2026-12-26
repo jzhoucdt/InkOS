@@ -16,14 +16,15 @@ import { focusMainWindow, focusPopoutWindow } from '../runtime/windowManager';
 import { getGuestShareAuthHeaders, useCollabStore } from '../store/collabStore';
 import {
   addNamedCanvasToWorkspace, closeDockTab, dropDockResource, focusDockGroup, focusOrOpenDockResource, openDockTarget, openTab, resizeDockSplit, setDockCompanionPin,
-  showLibrary, convertQuickPdf, openWorkspaceResourceInNextPane, sameValue, updateDocument, updateReadingState,
+  showLibrary, convertQuickPdf, openWorkspaceResourceInNextPane, sameValue, switchWorkspaceVideo, updateDocument, updateReadingState,
 } from '../store/library';
 import { guestDockLayoutDiffers, guestDockStorageKey, getGuestDockOverride, initializeGuestDockOverride,
   resetGuestDockOverride, subscribeGuestDockOverride } from '../store/guestDockLayout';
 import { documentReferenceWorkspace, openDocumentReference, openResourceAnchor } from '../store/spatialLinkNavigation';
 import { BlockDocumentPane } from '../blocknote/blockWorkspace';
 import { ImageWorkspace } from '../image/ImageWorkspace';
-import { VideoWorkspace } from '../video/VideoWorkspace';
+import { VideoWorkspace, type VideoNavigation } from '../video/VideoWorkspace';
+import { buildWorkspaceVideoPlaylist, resolveAdjacentVideo, type WorkspaceVideoEntry } from '../video/workspaceVideoPlaylist';
 import { WebPaneWorkspace } from '../web/WebPaneWorkspace';
 import { formatSpatialAnchorLabel, resolveSpatialLinkJump } from '../store/spatialLinks';
 import { restoreWorkspaceSnapshot, SnapshotRestoreError, SnapshotRestoreRefreshError } from '../store/timeMachine';
@@ -34,6 +35,7 @@ import { applyRemoteSessionState } from '../sync/sessionHandoff';
 import { multiWindowSync } from '../sync/multiWindowSync';
 import { registerWorkspacePreview, WorkspaceSyncContext, WorkspaceSyncStateMachine } from '../sync/workspaceSyncUiState';
 import { createSyncClient, documentIdForTarget, SyncHttpError, type BlobDownloadProgress } from '../sync/syncClient';
+import { loadVirtualDriveDirectory, readVirtualDriveDirectory, subscribeVirtualDriveDirectories, virtualDriveDirectoryVersion } from '../sync/virtualDriveDirectoryCache';
 import type {
   CanvasTargetId, InkDocument, ReadingState,
   SpatialAnchor, SpatialLink, WorkspacePaneSlot, WorkspaceResource,
@@ -221,6 +223,8 @@ interface PaneContentProps {
   doc?: InkDocument;
   blob?: ResourceBlob;
   canvasTarget?: CanvasTargetId;
+  videoNavigation?: VideoNavigation;
+  onVideoAutoplayHandled?: () => void;
   onFocus(): void;
   isFocused: boolean;
   onPageChange(paneId: string, docId: string, page: number): void;
@@ -265,7 +269,7 @@ const CanvasPaneContent = memo(function CanvasPaneContent({ workspaceId, targetI
   </StudyPaneSurface>;
 });
 
-const PaneContent = memo(function PaneContent({ workspaceId, paneId, tabId, readOnly, previewing, restoring, resource, doc, blob, canvasTarget, onFocus, isFocused, onPageChange, onClipSource,
+const PaneContent = memo(function PaneContent({ workspaceId, paneId, tabId, readOnly, previewing, restoring, resource, doc, blob, canvasTarget, videoNavigation, onVideoAutoplayHandled, onFocus, isFocused, onPageChange, onClipSource,
   organizerOpen, onOrganizerToggle, onRetryBlob, onClosePane, registerFit, onExportPages, onImportPageFrames, onShowImportCanvas, onCanvasZoom,
   resolveClipTarget, thumbnailConcurrency, onOpenPageNotes }: PaneContentProps) {
   const { getCanvasCenter } = useCanvasSurfaceCommands();
@@ -301,10 +305,11 @@ const PaneContent = memo(function PaneContent({ workspaceId, paneId, tabId, read
     </div>;
   }
   if (resource.kind === 'video' || resource.kind === 'image' || resource.kind === 'web') {
-    const Workspace = resource.kind === 'video' ? VideoWorkspace : resource.kind === 'image' ? ImageWorkspace : WebPaneWorkspace;
+    const paneProps = { workspaceId, paneId, resource, readOnly: readOnly || previewing, getCanvasCenter };
+    const Workspace = resource.kind === 'image' ? ImageWorkspace : WebPaneWorkspace;
     return <div className="study-pane-content" onPointerDownCapture={onFocus} onFocusCapture={onFocus}>
-      <Workspace workspaceId={workspaceId} paneId={paneId} resource={resource} readOnly={readOnly || previewing}
-        getCanvasCenter={getCanvasCenter} />
+      {resource.kind === 'video' ? <VideoWorkspace {...paneProps} navigation={videoNavigation} onAutoplayHandled={onVideoAutoplayHandled} />
+        : <Workspace {...paneProps} />}
     </div>;
   }
   if (resource.kind === 'pdf' || resource.kind === 'docx') {
@@ -1205,12 +1210,60 @@ export const StudyWorkspaceView = memo(function StudyWorkspaceView({ doc: rootDo
       if (!opened) notify('未能弹出独立窗口，请检查浏览器的弹窗设置');
     }).catch(() => notify('无法弹出独立窗口'));
   };
+  const directoryVersion = useSyncExternalStore(subscribeVirtualDriveDirectories, virtualDriveDirectoryVersion, () => 0);
+  const [videoDirectoryFailures, setVideoDirectoryFailures] = useState<{ workspaceId: string; keys: ReadonlySet<string> }>();
+  const allowVirtualVideos = !browseOnly && allowedResourceIds == null;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: Cache updates do not change the workspace config.
+  const videoPlaylist = useMemo(() => buildWorkspaceVideoPlaylist(guest
+    ? { ...config, resources: config.resources.filter(({ externalSource }) => !externalSource) } : config,
+  allowVirtualVideos ? readVirtualDriveDirectory : undefined), [allowVirtualVideos, config, directoryVersion, guest]);
+  const videoNeighbors = useMemo(() => {
+    if (popout || previewing || restoring) return [];
+    const unavailable = videoDirectoryFailures?.workspaceId === doc.id ? videoDirectoryFailures.keys : undefined;
+    return listAllGroups(config.dockRoot).flatMap((group) => {
+      const tab = group.tabs.find(({ id }) => id === group.activeTabId);
+      if (tab?.kind !== 'video' || !tab.resourceId) return [];
+      return [{ groupId: group.id,
+        previous: resolveAdjacentVideo(videoPlaylist, tab.resourceId, 'previous', unavailable),
+        next: resolveAdjacentVideo(videoPlaylist, tab.resourceId, 'next', unavailable) }];
+    });
+  }, [config.dockRoot, doc.id, popout, previewing, restoring, videoDirectoryFailures, videoPlaylist]);
+  useEffect(() => {
+    let current = true;
+    const directories = new Map(videoNeighbors.flatMap(({ previous, next }) =>
+      [previous.pending, next.pending].flatMap((entry) => entry ? [[entry.key, entry] as const] : [])));
+    for (const [key, { mount, path }] of directories) {
+      void loadVirtualDriveDirectory(mount, path).catch(() => {
+        if (current) setVideoDirectoryFailures((previous) => ({ workspaceId: doc.id,
+          keys: new Set(previous?.workspaceId === doc.id ? previous.keys : undefined).add(key) }));
+      });
+    }
+    return () => { current = false; };
+  }, [doc.id, videoNeighbors]);
+
+  const [videoAutoplay, setVideoAutoplay] = useState<Record<string, DockTab>>({});
+  const selectVideo = (groupId: string, tab: DockTab, entry: WorkspaceVideoEntry) => {
+    void switchWorkspaceVideo(doc.id, groupId, tab, entry, (destination) => {
+      setVideoAutoplay((previous) => ({ ...previous, [groupId]: destination }));
+    }).catch(() => notify('无法切换视频，请重试'));
+  };
+
   const renderGroup = (group: DockTabGroupNode, isLowerPane = false) => {
     const active = group.tabs.find(({ id }) => id === group.activeTabId);
     const focused = config.activeGroupId === group.id;
     const resource = active && resourceForDockTab(active, config);
     const paneDoc = active?.kind === 'pdf' || active?.kind === 'docx' ? documents.find(({ id }) => id === active.docId) : undefined;
     const canvasTarget = active && !paneDoc ? resolveDockTabTargetId(active, config, documents, currentPageByDoc) ?? undefined : undefined;
+    const neighbors = videoNeighbors.find(({ groupId }) => groupId === group.id);
+    const autoplay = videoAutoplay[group.id];
+    const clearAutoplay = autoplay && active?.id === autoplay.id && active.resourceId === autoplay.resourceId ? () => {
+      setVideoAutoplay((previous) => {
+        if (previous[group.id] !== autoplay) return previous;
+        const remaining = { ...previous };
+        delete remaining[group.id];
+        return remaining;
+      });
+    } : undefined;
     let actions = paneActions.get(group.id);
     if (!actions) {
       actions = {
@@ -1235,6 +1288,10 @@ export const StudyWorkspaceView = memo(function StudyWorkspaceView({ doc: rootDo
     </div> : undefined;
     const content = <PaneContent key={active?.id} workspaceId={doc.id} resource={resource} doc={paneDoc}
       blob={paneDoc && (paneDoc.id === preloadedSource?.id ? preloadedBlob : blobs.get(paneDoc.id))} canvasTarget={canvasTarget}
+      videoNavigation={active && neighbors ? { previous: neighbors.previous.video, next: neighbors.next.video,
+        nextPending: Boolean(neighbors.next.pending),
+        select: (entry) => selectVideo(group.id, active, entry) } : undefined}
+      onVideoAutoplayHandled={clearAutoplay}
       isFocused={focused} paneId={group.id} tabId={active?.id} readOnly={readOnly || restoring || Boolean(guest && active?.resourceId)}
       previewing={previewing} restoring={restoring}
       onCanvasZoom={previewing ? reportPreviewCanvasZoom : onCanvasZoom}

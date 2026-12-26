@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type * as React from 'react';
 import { createPortal } from 'react-dom';
+import { sampleInkColorAtClientPoint } from '../canvas/inkEyedropper';
 import { contrastTextColor, rgbToHex } from './colorWheelPalette';
 import './opticalColorPopover.css';
 
@@ -170,17 +171,19 @@ export function CanvasEyedropper({ active, onPick, onCancel }: CanvasEyedropperP
   if (!active) return null;
 
   function read(x: number, y: number, magnify = false) {
+    const pigment = sampleInkColorAtClientPoint(x, y);
+    if (magnify && lens.current) {
+      try {
+        sampleWorkspace(lens.current, x, y);
+      } catch {
+        lens.current.width = GRID;
+      }
+    }
+    if (pigment) return pigment;
     try {
       if (!probe.current) {
         probe.current = document.createElement('canvas');
         probe.current.width = probe.current.height = 1;
-      }
-      if (magnify && lens.current) {
-        try {
-          sampleWorkspace(lens.current, x, y);
-        } catch {
-          lens.current.width = GRID;
-        }
       }
       return sampleWorkspace(probe.current, x, y);
     } catch {

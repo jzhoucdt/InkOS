@@ -13,6 +13,7 @@ const baidu: ExternalDriveSource = { provider: 'baidu', fsId: '23', path: '/less
 const webdav: ExternalDriveSource = { provider: 'webdav', connectionId: 'nas', path: '/lesson.mp4' };
 const ticket = (stream_url: string) => Response.json({ ticket: 'short-lived', stream_url, expires_in: 100 });
 let testNumber = 0;
+const language = document.documentElement.lang;
 
 function show(source: ExternalDriveSource, paneId = 'p0') {
   const externalSource = source.provider === 'baidu'
@@ -43,6 +44,7 @@ function mockAllowedBaidu() {
 }
 
 beforeEach(() => {
+  document.documentElement.lang = 'zh-CN';
   testNumber += 1;
   const { workspaceSettings } = useInkStore.getInitialState();
   useInkStore.setState({ workspaceSettings: { ...workspaceSettings, serverUrl, authToken: 'test-account-' + testNumber, syncEnabled: true } });
@@ -64,6 +66,7 @@ afterEach(async () => {
   useInkStore.setState(useInkStore.getInitialState(), true);
   useCollabStore.setState(useCollabStore.getInitialState(), true);
   window.localStorage.clear();
+  document.documentElement.lang = language;
   vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -71,6 +74,74 @@ afterEach(async () => {
 });
 
 describe('External video playback', () => {
+  it('distinguishes a pending Baidu ticket, initial buffering, seeking, and a ready pause', async () => {
+    let finishTicket!: (response: Response) => void;
+    const mintTicket = vi.fn(() => new Promise<Response>((resolve) => { finishTicket = resolve; }));
+    const request = vi.fn<typeof fetch>((input) => String(input).includes('/stream-ticket/')
+      ? mintTicket() : Promise.resolve(baiduStatus(true)));
+    vi.stubGlobal('fetch', request);
+    const { container } = show(baidu);
+    const overlay = () => container.querySelector('.video-loading[data-visible]');
+    expect(overlay()?.textContent).toBe('正在解析网盘播放流…');
+    await waitFor(() => expect(mintTicket).toHaveBeenCalledOnce());
+    await act(async () => { finishTicket(ticket('/stream?ticket=ready')); });
+    await waitFor(() => expect(overlay()?.textContent).toBe('正在缓冲视频…'));
+
+    const video = container.querySelector('video')!;
+    let readyState = 3;
+    let bufferedEnd = 60;
+    Object.defineProperties(video, {
+      readyState: { get: () => readyState },
+      buffered: { get: () => ({ length: 1, start: () => 24, end: () => bufferedEnd }) },
+    });
+    loadVideo(video);
+    fireEvent.canPlay(video);
+    expect(overlay()).toBeNull();
+    const progress = () => container.querySelector<HTMLElement>('.video-buffer')?.style;
+    expect(progress()?.left).toBe('10%');
+    expect(progress()?.width).toBe('15%');
+
+    bufferedEnd = 72;
+    fireEvent.progress(video);
+    expect(progress()?.width).toBe('20%');
+    bufferedEnd = 84;
+    fireEvent.timeUpdate(video);
+    expect(progress()?.width).toBe('25%');
+
+    fireEvent.pause(video);
+    fireEvent.waiting(video);
+    expect(overlay()).toBeNull();
+    readyState = 1;
+    fireEvent.seeking(video);
+    expect(overlay()?.textContent).toBe('正在缓冲视频…');
+    readyState = 3;
+    fireEvent.seeked(video);
+    expect(overlay()).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '播放' }));
+    readyState = 1;
+    fireEvent.waiting(video);
+    expect(overlay()?.textContent).toBe('正在缓冲视频…');
+    fireEvent.playing(video);
+    expect(overlay()).toBeNull();
+  });
+
+  it('shows reconnecting while retrying a failed stream on a paused player, then gives the error priority', async () => {
+    vi.useFakeTimers();
+    const request = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(ticket('/stream?ticket=initial'))
+      .mockImplementation(async () => Response.json({ detail: 'Network failure' }, { status: 500 }));
+    vi.stubGlobal('fetch', request);
+    const { container } = show(webdav);
+    await advance(0);
+    const video = container.querySelector('video')!;
+    fireEvent.error(video);
+    expect(container.querySelector('.video-loading[data-visible]')?.textContent).toBe('正在重连播放流…');
+    await advance(2000);
+    expect(request).toHaveBeenCalledTimes(3);
+    expect(screen.getByRole('alert').textContent).toContain('WebDAV 连接异常');
+    expect(container.querySelector('.video-loading')).toBeNull();
+  });
+
   it('keeps the speed trigger, portaled menu, and source badge readable on the dark video surface in light mode', async () => {
     document.documentElement.className = '';
     document.documentElement.removeAttribute('data-theme');

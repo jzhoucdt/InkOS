@@ -51,6 +51,7 @@ import { canvasViewport, fitCanvasViewport, isPresentationLocked, pauseFollowing
 import { applyMatrix, applyStrokeBrushPatch, boxCorners, center, emptySelection, flipMatrix, getSelectionBounds, invertMatrix, multiplyMatrix, objectCorners,
   pointInPolygon, rotateAround, scaleAround, screen, snapRotationRadians, strokeBounds, transformSelection, translate, world } from './geometry';
 import type { Camera, Matrix, Point } from './geometry';
+import { hitInkStrokeColor, inkHitRadius, registerInkColorSampler } from './inkEyedropper';
 import { appendLaserPoint, paintLaserTrails, type LaserTrail } from './laserTrail';
 import { LiveInkLayer } from './liveInk';
 import { computeMathBubblePosition, createComplexMathFallback, createMathAnswer, DismissMathAnswerButton,
@@ -811,6 +812,38 @@ function InkCanvasTarget({ targetId, paper: configuredPaper, artboard, initialOr
       geometry: prepareStrokeGeometry(stroke, geometryZoom),
     })).sort((a, b) => (layerOrder.get(resolveLayer(a.stroke)) ?? 0) - (layerOrder.get(resolveLayer(b.stroke)) ?? 0));
   }, [baseSelectedGeometry, draftedStrokes, geometryZoom, hasSelection, layerOrder, offscreen, rebuildLockedScaleStrokes, resolveLayer, transform]);
+  useLayoutEffect(() => {
+    const surface = root.current;
+    if (offscreen || !surface) return;
+    const selectionMatrix = hasSelection && transform && !rebuildLockedScaleStrokes ? transform.matrix : null;
+    const inverse = selectionMatrix && invertMatrix(selectionMatrix);
+    const pick = (stroke: Stroke, point: Point, zoom: number) => {
+      const layer = resolveLayer(stroke);
+      return visibleLayers.has(layer) && (layerOpacity.get(layer) ?? 1) > 0
+        ? hitInkStrokeColor(stroke, point, zoom) : null;
+    };
+    return registerInkColorSampler(surface, (localPoint) => {
+      const camera = committedCamera.current;
+      const point = world(localPoint, camera);
+      const selectedPoint = inverse ? applyMatrix(point, inverse) : point;
+      for (let i = selectedGeometry.length - 1; i >= 0; i--) {
+        const color = pick(selectedGeometry[i].stroke, selectedPoint, camera.zoom);
+        if (color) return color;
+      }
+
+      // The render index already replaces or removes erased strokes, even during a gesture.
+      const candidates = index.queryViewport(computePointsBBox([point], inkHitRadius(camera.zoom)));
+      candidates.sort((a, b) => (layerOrder.get(resolveLayer(b)) ?? -1) - (layerOrder.get(resolveLayer(a)) ?? -1) ||
+        (order.get(b.id) ?? 0) - (order.get(a.id) ?? 0));
+      for (const stroke of candidates) {
+        if (hasSelection && selectedIds.has(stroke.id)) continue;
+        const color = pick(stroke, point, camera.zoom);
+        if (color) return color;
+      }
+      return null;
+    });
+  }, [hasSelection, index, layerOpacity, layerOrder, offscreen, order, rebuildLockedScaleStrokes, resolveLayer,
+    selectedGeometry, selectedIds, transform, visibleLayers]);
   const tilesReady = useCallback(() => {
     if (offscreenRef.current || staticFrame.current || !repaintStatic.current) return;
     // Worker 回填合并到一次命令式重绘，笔迹与帧通知都不触发 React reconciliation。
