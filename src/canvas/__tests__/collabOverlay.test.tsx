@@ -337,4 +337,98 @@ describe('multiplayer overlays', () => {
       useInkStore.setState(previous);
     }
   });
+
+  it('derives remote cursor position from stroke-live and laser points while staying compatible with explicit cursors', () => {
+    receive({ ...stroke, ts: 100, phase: 'start', points: [{ x: 10, y: 20 }] });
+    let nib = mount.querySelector<HTMLElement>('.collab-cursor')!;
+    expect(nib).toBeTruthy();
+    expect(nib.dataset.active).toBe('true');
+    // Camera is { x: 40, y: -6, zoom: 2 } -> (40 + 10*2, -6 + 20*2) = (60, 34)
+    expect(nib.style.transform).toBe('translate(60px, 34px)');
+
+    receive({ ...stroke, ts: 133, phase: 'move', points: [{ x: 15, y: 25 }, { x: 30, y: 40 }] });
+    nib = mount.querySelector<HTMLElement>('.collab-cursor')!;
+    // (40 + 30*2, -6 + 40*2) = (100, 74)
+    expect(nib.style.transform).toBe('translate(100px, 74px)');
+
+    receive({ ...stroke, ts: 166, phase: 'end', points: [] });
+    expect(mount.querySelector<HTMLElement>('.collab-cursor')?.dataset.active).toBeUndefined();
+
+    receive({ ...teammate, ts: 200, type: 'laser', targetId, trailId: 'beam-1', strokeColor: '#f44', size: 4,
+      points: [{ x: 5, y: 8 }, { x: 20, y: 30 }] });
+    nib = mount.querySelector<HTMLElement>('.collab-cursor')!;
+    expect(nib.dataset.active).toBe('true');
+    // (40 + 20*2, -6 + 30*2) = (80, 54)
+    expect(nib.style.transform).toBe('translate(80px, 54px)');
+
+    // Older clients sending explicit cursor frames continue to work seamlessly.
+    receive({ ...cursor, ts: 250, x: 50, y: 60, active: false });
+    nib = mount.querySelector<HTMLElement>('.collab-cursor')!;
+    expect(nib.dataset.active).toBeUndefined();
+    expect(nib.style.transform).toBe('translate(140px, 114px)');
+  });
+
+  it('suppresses redundant sendCursor frames during active draw, erase, and laser gestures', () => {
+    const doc = newDocument('board', 'Shared board', workspaceId);
+    const board = `board:${workspaceId}` as const;
+    vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
+    useInkStore.setState({ ...useInkStore.getInitialState(), documents: [doc], activeTabId: doc.id, activeTool: 'gel' });
+    act(() => root.render(<CanvasInteractionProvider onOpenPdf={() => undefined}>
+      <SpatialLinkContext.Provider value={{ workspaceId, resources: [], allDocs: [doc], jumpToLink: vi.fn(), linkRegion: vi.fn() }}>
+        <InkCanvas targetId={board} zoom={1} collabFocused paneId="left" />
+      </SpatialLinkContext.Provider>
+    </CanvasInteractionProvider>));
+    const canvas = mount.querySelector<HTMLElement>('.ink-canvas')!;
+
+    // Hover before drawing still emits cursor.
+    room.messages = [];
+    act(() => {
+      canvas.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, cancelable: true, pointerType: 'pen',
+        pointerId: 1, buttons: 0, pressure: 0, clientX: 10, clientY: 15, isPrimary: true }));
+    });
+    expect(room.messages.filter(({ type }) => type === 'cursor')).toHaveLength(1);
+
+    // Active draw gesture suppresses cursor during pointermove, while sending stroke-live and cursor-inactive on pointerup.
+    room.messages = [];
+    act(() => {
+      canvas.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, pointerType: 'pen',
+        pointerId: 1, button: 0, buttons: 1, pressure: 0.5, clientX: 20, clientY: 30, isPrimary: true }));
+      vi.advanceTimersByTime(40);
+      canvas.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, cancelable: true, pointerType: 'pen',
+        pointerId: 1, buttons: 1, pressure: 0.5, clientX: 40, clientY: 50, isPrimary: true }));
+      vi.advanceTimersByTime(40);
+      canvas.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, cancelable: true, pointerType: 'pen',
+        pointerId: 1, buttons: 1, pressure: 0.5, clientX: 60, clientY: 70, isPrimary: true }));
+      vi.advanceTimersByTime(40);
+    });
+    expect(room.messages.filter(({ type }) => type === 'cursor')).toHaveLength(0);
+    expect(room.messages.filter(({ type }) => type === 'stroke-live').length).toBeGreaterThan(0);
+
+    act(() => {
+      canvas.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true, pointerType: 'pen',
+        pointerId: 1, button: 0, buttons: 0, pressure: 0, clientX: 60, clientY: 70, isPrimary: true }));
+      vi.advanceTimersByTime(40);
+    });
+    const endCursors = room.messages.filter(({ type }) => type === 'cursor') as Array<{ type: string; active?: boolean }>;
+    expect(endCursors.length).toBeGreaterThanOrEqual(1);
+    expect(endCursors.at(-1)?.active).toBe(false);
+
+    // Active laser gesture also suppresses cursor during pointermove.
+    act(() => useInkStore.setState({ activeTool: 'laser' }));
+    room.messages = [];
+    act(() => {
+      canvas.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, pointerType: 'pen',
+        pointerId: 2, button: 0, buttons: 1, pressure: 0.5, clientX: 15, clientY: 25, isPrimary: true }));
+      vi.advanceTimersByTime(40);
+      canvas.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, cancelable: true, pointerType: 'pen',
+        pointerId: 2, buttons: 1, pressure: 0.5, clientX: 35, clientY: 45, isPrimary: true }));
+      vi.advanceTimersByTime(40);
+    });
+    expect(room.messages.filter(({ type }) => type === 'cursor')).toHaveLength(0);
+    act(() => {
+      canvas.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true, pointerType: 'pen',
+        pointerId: 2, button: 0, buttons: 0, pressure: 0, clientX: 35, clientY: 45, isPrimary: true }));
+    });
+  });
 });

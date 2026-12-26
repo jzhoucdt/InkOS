@@ -15,6 +15,14 @@ DEFAULT_DB_POOL_SIZE = 8
 # Rooms, session signing, and P2P signaling are local to each process.
 DEFAULT_UVICORN_WORKERS = 1
 
+# WebSocket collaboration room governance defaults for a 3 Mbps (375 KB/s) origin link.
+# R2/S3 offload frees origin bandwidth from blob traffic; origin-only reserves extra headroom.
+DEFAULT_WS_EGRESS_BYTES_PER_SEC_R2 = 240_000
+DEFAULT_WS_EGRESS_BYTES_PER_SEC_ORIGIN = 160_000
+DEFAULT_WS_COALESCE_INTERVAL_MS = 50
+DEFAULT_WS_PEER_EPHEMERAL_RATE_LIMIT = 45
+DEFAULT_WS_MAX_FRAME_BYTES = 65_536
+
 
 def positive_int_env(name: str, default: int) -> int:
     try:
@@ -24,6 +32,50 @@ def positive_int_env(name: str, default: int) -> int:
     except ValueError:
         pass
     raise ValueError(f"{name} must be a positive integer")
+
+
+def bool_env(name: str, default: bool) -> bool:
+    raw = os.environ.get(name)
+    if raw is None or not raw.strip():
+        return default
+    value = raw.strip().lower()
+    if value in {"1", "true", "yes", "on"}:
+        return True
+    if value in {"0", "false", "no", "off"}:
+        return False
+    raise ValueError(f"{name} must be a boolean")
+
+
+def is_r2_offload_enabled() -> bool:
+    """Return True when media blobs are offloaded to R2/S3/custom object storage."""
+    backend = os.environ.get("INKOS_MEDIA_STORAGE_BACKEND", "local").strip().lower()
+    return backend in {"s3", "dual", "custom"}
+
+
+def ws_room_egress_bytes_per_sec() -> int:
+    """Return the per-room WebSocket egress byte budget (bytes/sec)."""
+    default = DEFAULT_WS_EGRESS_BYTES_PER_SEC_R2 if is_r2_offload_enabled() else DEFAULT_WS_EGRESS_BYTES_PER_SEC_ORIGIN
+    return positive_int_env("INKOS_WS_ROOM_EGRESS_BYTES_PER_SEC", default)
+
+
+def ws_coalesce_interval_ms() -> int:
+    """Return the base per-room ephemeral coalescing tick interval in milliseconds."""
+    return positive_int_env("INKOS_WS_COALESCE_INTERVAL_MS", DEFAULT_WS_COALESCE_INTERVAL_MS)
+
+
+def ws_peer_ephemeral_rate_limit() -> int:
+    """Return the maximum incoming ephemeral frames per second accepted from one peer."""
+    return positive_int_env("INKOS_WS_PEER_EPHEMERAL_MAX_FPS", DEFAULT_WS_PEER_EPHEMERAL_RATE_LIMIT)
+
+
+def ws_per_message_deflate_enabled() -> bool:
+    """Return whether uvicorn should negotiate WebSocket permessage-deflate compression."""
+    return bool_env("INKOS_WS_PER_MESSAGE_DEFLATE", True)
+
+
+def ws_max_frame_bytes() -> int:
+    """Return the maximum WebSocket frame payload size passed to uvicorn."""
+    return positive_int_env("INKOS_WS_MAX_SIZE", DEFAULT_WS_MAX_FRAME_BYTES)
 
 
 def baidu_web_stream_proxy_mode() -> str:

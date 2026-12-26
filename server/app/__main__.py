@@ -7,8 +7,26 @@ import os
 import secrets
 import uvicorn
 
-from .config import DEFAULT_UVICORN_WORKERS, positive_int_env
+from .config import (
+    DEFAULT_UVICORN_WORKERS,
+    positive_int_env,
+    ws_max_frame_bytes,
+    ws_per_message_deflate_enabled,
+)
 from .db import Database
+
+
+def uvicorn_run_kwargs() -> dict:
+    """Build uvicorn runtime options with sliding-window WebSocket compression tuning."""
+    ws_protocol = os.getenv("INKOS_UVICORN_WS", "wsproto").strip() or "wsproto"
+    return {
+        "host": os.getenv("HOST", "127.0.0.1"),
+        "port": positive_int_env("PORT", 8000),
+        "workers": positive_int_env("INKOS_UVICORN_WORKERS", DEFAULT_UVICORN_WORKERS),
+        "ws": ws_protocol,
+        "ws_per_message_deflate": ws_per_message_deflate_enabled(),
+        "ws_max_size": ws_max_frame_bytes(),
+    }
 
 
 def main():
@@ -35,12 +53,7 @@ def main():
             return 0
         finally:
             db.close()
-    uvicorn.run(
-        "server.app.main:app",
-        host=os.getenv("HOST", "127.0.0.1"),
-        port=positive_int_env("PORT", 8000),
-        workers=positive_int_env("INKOS_UVICORN_WORKERS", DEFAULT_UVICORN_WORKERS),
-    )
+    uvicorn.run("server.app.main:app", **uvicorn_run_kwargs())
 
 
 if __name__ == "__main__":

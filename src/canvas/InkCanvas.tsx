@@ -2544,9 +2544,13 @@ function InkCanvasTarget({ targetId, paper: configuredPaper, artboard, initialOr
     const eventStartedAt = import.meta.env.VITE_INKOS_DIAGNOSTICS === '1' ? performance.now() : 0;
     if (disabled) return;
     if (pointerId.current !== null && pointerId.current !== e.pointerId) return;
-    if (isValidCoalescedPoint(e.nativeEvent)) {
+    const activeGesture = gesture.current;
+    const suppressesCursor = pointerId.current === e.pointerId && (
+      activeGesture?.kind === 'draw' || activeGesture?.kind === 'erase' || activeGesture?.kind === 'laser'
+    );
+    if (!suppressesCursor && isValidCoalescedPoint(e.nativeEvent)) {
       const cursor = world(local(e), liveCamera.current);
-      liveRoom()?.sendCursor({ targetId, ...cursor, tool, active: Boolean(gesture.current || touches.has(e.pointerId)), page: collabPage });
+      liveRoom()?.sendCursor({ targetId, ...cursor, tool, active: Boolean(activeGesture || touches.has(e.pointerId)), page: collabPage });
     }
     if (touches.has(e.pointerId)) {
       if (!isValidCoalescedPoint(e.nativeEvent)) return;

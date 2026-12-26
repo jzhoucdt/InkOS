@@ -28,7 +28,12 @@ from starlette.middleware.errors import ServerErrorMiddleware
 
 from .blob_transfer import SHA256_RE
 from .collab_canvas import CanvasPrivacy, CanvasRuleError, canvas_authorship, canvas_privacy
-from .config import trusted_proxy_networks
+from .config import (
+    trusted_proxy_networks,
+    ws_coalesce_interval_ms,
+    ws_peer_ephemeral_rate_limit,
+    ws_room_egress_bytes_per_sec,
+)
 from .db import SHARE_ANNOTATIONS, Database, SnapshotConflict, owner_digest, wire_operation
 from .room_strokes import decode_room_stroke, encode_room_stroke, legacy_room_stroke
 from .services.acl_service import PermissionDeniedError, UserIdentity
@@ -52,6 +57,8 @@ _MAX_PENDING_MESSAGES = 512
 _MAX_CATCHUP_OPS = _MAX_PENDING_MESSAGES // 2
 _MAX_ADVERTISED_BLOBS = 256
 _P2P_SIGNALS = ("p2p_have", "p2p_want", "p2p_offer", "p2p_answer", "p2p_ice")
+_HIGH_FREQ_EPHEMERAL_TYPES = frozenset({"cursor", "stroke-live", "laser", "viewport"})
+_EPHEMERAL_QUEUE_HEADROOM = 32
 _WINDOW_SECONDS = 60
 _WINDOW_LIMIT = 20
 _WINDOW_MAX_ENTRIES = 10_000
@@ -680,6 +687,10 @@ class _Participant:
     author_name: str | None = None
     via_token: bool = True
     avatar_url: str | None = None
+    ephemeral_rate_limit: int = field(default_factory=ws_peer_ephemeral_rate_limit)
+    ephemeral_tokens: float | None = None
+    ephemeral_last_ts: float = field(default_factory=time.monotonic)
+    dropped_ephemeral_frames: int = 0
 
     def identity(self) -> dict:
         identity = {"clientId": self.client_id, "nickname": self.nickname, "color": self.color}
@@ -693,21 +704,51 @@ class _Participant:
             "availableBlobs": sorted(self.available_blobs & blob_hashes),
         }
 
-    def _prepare_frame(self, message: dict | _EncodedFrame) -> _EncodedFrame:
+    def allow_ephemeral(self, *, kind: str, phase: str | None = None, now: float | None = None) -> bool:
+        if kind == "stroke-live" and phase in {"end", "cancel"}:
+            return True
+        rate = max(1, self.ephemeral_rate_limit)
+        capacity = float(max(10, rate // 2))
+        ts = time.monotonic() if now is None else now
+        if self.ephemeral_tokens is None:
+            self.ephemeral_tokens = capacity
+            self.ephemeral_last_ts = ts
+        else:
+            elapsed = max(0.0, ts - self.ephemeral_last_ts)
+            self.ephemeral_last_ts = ts
+            self.ephemeral_tokens = min(capacity, self.ephemeral_tokens + elapsed * rate)
+        if self.ephemeral_tokens >= 1.0:
+            self.ephemeral_tokens -= 1.0
+            return True
+        self.dropped_ephemeral_frames += 1
+        return False
+
+    def _prepare_frame(self, message: dict | str | _EncodedFrame) -> _EncodedFrame:
         if isinstance(message, _EncodedFrame):
             return message
+        if isinstance(message, str):
+            return _EncodedFrame(text=message, byte_length=len(message.encode("utf-8")), message={})
         if not self.compact_strokes and _is_compact_stroke_op(message):
             message = {**message, "op": legacy_room_stroke(message["op"])}
         return _encode_frame(message)
 
-    def send(self, message: dict | _EncodedFrame) -> None:
-        if not self.closing:
-            if self.queue.full():
-                self.close(4429)
-            else:
-                self.queue.put_nowait((self._prepare_frame(message), None))
+    def send(self, message: dict | str | _EncodedFrame) -> bool:
+        if self.closing:
+            return False
+        if self.queue.full():
+            self.close(4429)
+            return False
+        self.queue.put_nowait((self._prepare_frame(message), None))
+        return True
 
-    async def send_async(self, message: dict | _EncodedFrame, *, timeout: float = 10.0) -> None:
+    def send_ephemeral(self, message: dict | str | _EncodedFrame) -> bool:
+        if self.closing:
+            return False
+        if self.queue.qsize() >= max(1, _MAX_PENDING_MESSAGES - _EPHEMERAL_QUEUE_HEADROOM):
+            return False
+        return self.send(message)
+
+    async def send_async(self, message: dict | str | _EncodedFrame, *, timeout: float = 10.0) -> None:
         if not self.closing:
             frame = self._prepare_frame(message)
             try:
@@ -769,20 +810,213 @@ class _Room:
     private_strokes: dict[str, str] = field(default_factory=dict)
     presentation_mode: bool = False
     presenter_client_id: str | None = None
+    egress_budget_bytes_per_sec: int = field(default_factory=ws_room_egress_bytes_per_sec)
+    coalesce_interval_ms: int = field(default_factory=ws_coalesce_interval_ms)
+    egress_tokens: float | None = None
+    egress_last_ts: float = field(default_factory=time.monotonic)
+    shed_ephemeral_frames: dict[str, int] = field(default_factory=dict)
+    emitted_egress_bytes: int = 0
+    _current_coalesce_s: float | None = None
+    _pending_cursors: dict[str, tuple[dict, _Participant, _EncodedFrame | None]] = field(default_factory=dict)
+    _pending_viewports: dict[str, tuple[dict, _Participant, _EncodedFrame | None]] = field(default_factory=dict)
+    _pending_strokes: dict[tuple[str, str, str | None], list[tuple[dict, _Participant, str | None, _EncodedFrame | None]]] = field(default_factory=dict)
+    _pending_lasers: dict[tuple[str, str], tuple[dict, _Participant, _EncodedFrame | None]] = field(default_factory=dict)
+    _coalesce_task: asyncio.Task | None = None
 
     def participants(self, blob_hashes: set[str] | None = None) -> list[dict]:
         scope = self.scope.blob_hashes if blob_hashes is None else blob_hashes
         return [peer.details(scope) for peer in self.peers.values() if not peer.closing]
 
+    def _egress_capacity(self) -> float:
+        return float(max(1, self.egress_budget_bytes_per_sec))
+
+    def _refill_egress(self, now: float) -> None:
+        capacity = self._egress_capacity()
+        if self.egress_tokens is None:
+            self.egress_tokens = capacity
+            self.egress_last_ts = now
+            return
+        elapsed = max(0.0, now - self.egress_last_ts)
+        self.egress_last_ts = now
+        self.egress_tokens = min(capacity, self.egress_tokens + elapsed * self.egress_budget_bytes_per_sec)
+
+    def record_durable_egress(self, wire_bytes: int, *, now: float | None = None) -> None:
+        if wire_bytes <= 0:
+            return
+        ts = time.monotonic() if now is None else now
+        self._refill_egress(ts)
+        capacity = self._egress_capacity()
+        self.egress_tokens = max(-capacity, self.egress_tokens - wire_bytes)
+        self.emitted_egress_bytes += wire_bytes
+
     def broadcast(
-        self, message: dict | _EncodedFrame, *, except_peer: _Participant | None = None, viewer: str | None = None,
+        self, message: dict | str | _EncodedFrame, *, except_peer: _Participant | None = None,
+        viewer: str | None = None, ephemeral: bool = False, now: float | None = None,
+    ) -> int:
+        recipients = [
+            peer for peer in self.peers.values()
+            if peer is not except_peer and not peer.closing and (viewer is None or peer.user_id == viewer)
+        ]
+        if not recipients:
+            return 0
+        total_bytes = 0
+        if isinstance(message, _EncodedFrame):
+            fixed_frame: _EncodedFrame | None = message
+        elif isinstance(message, str):
+            fixed_frame = _EncodedFrame(text=message, byte_length=len(message.encode("utf-8")), message={})
+        else:
+            fixed_frame = None
+        cache: dict[bool, _EncodedFrame] | None = None if fixed_frame is not None else {}
+        for peer in recipients:
+            frame = fixed_frame if cache is None else _frame_for_codec(message, peer.compact_strokes, cache)
+            sent = peer.send_ephemeral(frame) if ephemeral else (peer.send(frame) is not False)
+            if sent:
+                total_bytes += frame.byte_length
+        if not ephemeral and total_bytes > 0:
+            self.record_durable_egress(total_bytes, now=now)
+        return total_bytes
+
+    def _has_pending_ephemeral(self) -> bool:
+        return bool(self._pending_cursors or self._pending_viewports or self._pending_strokes or self._pending_lasers)
+
+    def enqueue_ephemeral(
+        self, peer: _Participant, message: dict, *, viewer: str | None = None, frame: _EncodedFrame | None = None,
     ) -> None:
-        cache: dict[bool, _EncodedFrame] | None = None if isinstance(message, _EncodedFrame) else {}
-        for peer in self.peers.values():
-            if peer is except_peer or peer.closing or (viewer is not None and peer.user_id != viewer):
+        kind = message["type"]
+        if kind == "cursor":
+            self._pending_cursors[peer.client_id] = (message, peer, frame)
+        elif kind == "viewport":
+            self._pending_viewports[peer.client_id] = (message, peer, frame)
+        elif kind == "stroke-live":
+            key = (peer.client_id, message["strokeId"], viewer)
+            bucket = self._pending_strokes.setdefault(key, [])
+            if (
+                message.get("phase") == "move"
+                and bucket
+                and bucket[-1][0].get("phase") == "move"
+                and bucket[-1][0].get("targetId") == message.get("targetId")
+            ):
+                merged = {**message, "points": [*bucket[-1][0]["points"], *message["points"]]}
+                merged_frame = _encode_frame(merged)
+                if merged_frame.fits:
+                    bucket[-1] = (merged, peer, viewer, merged_frame)
+                else:
+                    bucket.append((message, peer, viewer, frame))
+            else:
+                bucket.append((message, peer, viewer, frame))
+        elif kind == "laser":
+            key = (peer.client_id, message["trailId"])
+            existing = self._pending_lasers.get(key)
+            if existing is not None and existing[0].get("targetId") == message.get("targetId"):
+                merged = {**message, "points": [*existing[0]["points"], *message["points"]]}
+                merged_frame = _encode_frame(merged)
+                if merged_frame.fits:
+                    self._pending_lasers[key] = (merged, peer, merged_frame)
+                else:
+                    self._pending_lasers[key] = (message, peer, frame)
+            else:
+                self._pending_lasers[key] = (message, peer, frame)
+        else:
+            self.broadcast(frame if frame is not None else message, except_peer=peer, viewer=viewer, ephemeral=True)
+            return
+        self._ensure_coalesce_task()
+
+    def clear_peer_ephemeral(self, client_id: str) -> None:
+        self._pending_cursors.pop(client_id, None)
+        self._pending_viewports.pop(client_id, None)
+        for key in [k for k in self._pending_strokes if k[0] == client_id]:
+            del self._pending_strokes[key]
+        for key in [k for k in self._pending_lasers if k[0] == client_id]:
+            del self._pending_lasers[key]
+
+    def stop_coalescing(self) -> None:
+        task = self._coalesce_task
+        self._coalesce_task = None
+        if task is not None and not task.done():
+            task.cancel()
+        self._pending_cursors.clear()
+        self._pending_viewports.clear()
+        self._pending_strokes.clear()
+        self._pending_lasers.clear()
+
+    def _ensure_coalesce_task(self) -> None:
+        if self._coalesce_task is not None and not self._coalesce_task.done():
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        self._coalesce_task = loop.create_task(self._coalesce_loop())
+
+    async def _coalesce_loop(self) -> None:
+        try:
+            while self._has_pending_ephemeral() and self.peers:
+                interval = self._current_coalesce_s or (self.coalesce_interval_ms / 1000.0)
+                await asyncio.sleep(interval)
+                self.flush_ephemeral()
+        finally:
+            self._coalesce_task = None
+
+    def flush_ephemeral(self, *, now: float | None = None) -> int:
+        if not self._has_pending_ephemeral():
+            return 0
+        ts = time.monotonic() if now is None else now
+        self._refill_egress(ts)
+        pending_strokes = list(self._pending_strokes.values())
+        pending_lasers = list(self._pending_lasers.values())
+        pending_viewports = list(self._pending_viewports.values())
+        pending_cursors = list(self._pending_cursors.values())
+        self._pending_strokes.clear()
+        self._pending_lasers.clear()
+        self._pending_viewports.clear()
+        self._pending_cursors.clear()
+
+        # Priority order (highest -> lowest): stroke-live (finishing strokes first) -> laser -> viewport -> cursor.
+        finishing_strokes: list[tuple[dict, _Participant, str | None, _EncodedFrame | None]] = []
+        active_strokes: list[tuple[dict, _Participant, str | None, _EncodedFrame | None]] = []
+        for bucket in pending_strokes:
+            if any(item[0].get("phase") in {"end", "cancel"} for item in bucket):
+                finishing_strokes.extend(bucket)
+            else:
+                active_strokes.extend(bucket)
+
+        ordered: list[tuple[dict, _Participant, str | None, _EncodedFrame | None]] = [
+            *finishing_strokes,
+            *active_strokes,
+            *((payload, sender, None, frame) for payload, sender, frame in pending_lasers),
+            *((payload, sender, None, frame) for payload, sender, frame in pending_viewports),
+            *((payload, sender, None, frame) for payload, sender, frame in pending_cursors),
+        ]
+        flushed_bytes = 0
+        shed_any = False
+        for payload, sender, viewer, cached_frame in ordered:
+            if sender.closing or self.peers.get(sender.client_id) is not sender:
                 continue
-            frame = message if cache is None else _frame_for_codec(message, peer.compact_strokes, cache)
-            peer.send(frame)
+            recipient_count = sum(
+                1 for peer in self.peers.values()
+                if peer is not sender and not peer.closing and (viewer is None or peer.user_id == viewer)
+            )
+            if recipient_count == 0:
+                continue
+            frame = cached_frame if cached_frame is not None else _encode_frame(payload)
+            wire_bytes = frame.byte_length * recipient_count
+            if wire_bytes <= self.egress_tokens:
+                sent_bytes = self.broadcast(frame, except_peer=sender, viewer=viewer, ephemeral=True)
+                self.egress_tokens -= sent_bytes
+                self.emitted_egress_bytes += sent_bytes
+                flushed_bytes += sent_bytes
+            else:
+                kind = payload["type"]
+                self.shed_ephemeral_frames[kind] = self.shed_ephemeral_frames.get(kind, 0) + 1
+                shed_any = True
+
+        base_s = self.coalesce_interval_ms / 1000.0
+        current_s = self._current_coalesce_s or base_s
+        if shed_any:
+            self._current_coalesce_s = min(base_s * 2.0, current_s * 1.25)
+        else:
+            self._current_coalesce_s = max(base_s, current_s * 0.9)
+        return flushed_bytes
 
     def request_viewport(self, requester: _Participant, target_id: str | None) -> None:
         for target in self.peers.values():
@@ -843,6 +1077,12 @@ class ShareRoomHub:
         room = self.rooms.get(share_id)
         return room.participants(blob_hashes) if room else []
 
+    def broadcast(
+        self, room: _Room, message: dict | str | _EncodedFrame, *, except_peer: _Participant | None = None,
+        viewer: str | None = None,
+    ) -> int:
+        return room.broadcast(message, except_peer=except_peer, viewer=viewer)
+
     def join(
         self, websocket: WebSocket, share: dict, scope: WorkspaceScope, role: str, session_expires_at: int | None,
         *, latest_cursor: int, catch_up_truncated: bool = False, account=None, author_name=None,
@@ -901,6 +1141,7 @@ class ShareRoomHub:
     def leave(self, room: _Room, peer: _Participant) -> None:
         peer.available_blobs.clear()
         peer.viewport = None
+        room.clear_peer_ephemeral(peer.client_id)
         room.peers.pop(peer.client_id, None)
         if self.rooms.get(room.share["id"]) is room:
             if room.peers:
@@ -915,6 +1156,7 @@ class ShareRoomHub:
                         room.set_following(follower, None)
                 room.presence()
             else:
+                room.stop_coalescing()
                 del self.rooms[room.share["id"]]
 
     def configure(self, share: dict) -> None:
@@ -934,6 +1176,7 @@ class ShareRoomHub:
     def close(self, share_id: str, reason: str, *, code: int = 4410) -> None:
         room = self.rooms.pop(share_id, None)
         if room is not None:
+            room.stop_coalescing()
             frame = _encode_frame({"type": "room-closed", "reason": reason}) if code == 4410 and room.peers else None
             for peer in room.peers.values():
                 peer.close(code, frame)
@@ -1511,7 +1754,9 @@ class ShareService:
                     except HTTPException as exc:
                         if exc.status_code != 404:
                             raise
-                peer.send({"type": "op-ack", "opId": op["opId"], "cursor": cursor})
+                ack_frame = _encode_frame({"type": "op-ack", "opId": op["opId"], "cursor": cursor})
+                if peer.send(ack_frame):
+                    room.record_durable_egress(ack_frame.byte_length)
                 if cursor > room.cursor:
                     room.cursor = cursor
                     privacy = room.scope.privacy if room.scope is not None else CanvasPrivacy()
@@ -1520,8 +1765,8 @@ class ShareService:
                         if target is peer or target.closing:
                             continue
                         frame = frames.frame_for(target)
-                        if frame is not None and frame.fits:
-                            target.send(frame)
+                        if frame is not None and frame.fits and target.send(frame):
+                            room.record_durable_egress(frame.byte_length)
         except ValidationError:
             self._socket_error(peer, "invalid-op", "Invalid sync operation", op_id)
         except CanvasRuleError as exc:
@@ -1632,7 +1877,7 @@ class ShareService:
                     return
                 if viewer is None and parsed.layerId is None and peer.user_id in room.private_layers.values():
                     viewer = peer.user_id
-            room.broadcast(frame, except_peer=peer, viewer=viewer)
+            room.enqueue_ephemeral(peer, broadcast, viewer=viewer, frame=frame)
 
     async def _p2p(self, room: _Room, peer: _Participant, message: dict) -> None:
         kind = message["type"]
@@ -1743,6 +1988,10 @@ class ShareService:
             elif kind in _P2P_SIGNALS:
                 await self._p2p(room, peer, message)
             else:
+                if kind in _HIGH_FREQ_EPHEMERAL_TYPES:
+                    phase = message.get("phase") if isinstance(message.get("phase"), str) else None
+                    if not peer.allow_ephemeral(kind=kind, phase=phase):
+                        continue
                 self._ephemeral(room, peer, message)
 
     async def connect(

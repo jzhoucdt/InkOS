@@ -483,4 +483,44 @@ describe('room state', () => {
     vi.advanceTimersByTime(30_000);
     expect(RoomSocket.instances).toHaveLength(1);
   });
+
+  it('throttles sendLaser and scales cursor, stroke-live, and laser intervals by participant count', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date', 'performance'] });
+    const { client, socket } = joinedRoom();
+    const participants = Array.from({ length: 12 }, (_, idx) => ({
+      clientId: `peer-${idx}`, nickname: `P${idx}`, color: '#527d9a', role: 'guest' as const,
+    }));
+    socket.receive({ type: 'presence', participants });
+
+    // For 12 participants: cursor interval is 100ms, stroke-live and laser intervals are 66ms.
+    client.sendCursor({ targetId, x: 1, y: 1, tool: 'pen' });
+    client.sendCursor({ targetId, x: 2, y: 2, tool: 'pen' });
+    expect(socket.frames.filter(({ type }) => type === 'cursor')).toHaveLength(1);
+    vi.advanceTimersByTime(50);
+    expect(socket.frames.filter(({ type }) => type === 'cursor')).toHaveLength(1);
+    vi.advanceTimersByTime(50);
+    expect(socket.frames.filter(({ type }) => type === 'cursor')).toHaveLength(2);
+    expect(socket.frames.at(-1)).toMatchObject({ type: 'cursor', x: 2, y: 2 });
+
+    // sendLaser throttles and coalesces queued points within the 66ms window.
+    const laserBase = { targetId, strokeColor: '#ff0000', size: 4 } as const;
+    client.sendLaser({ ...laserBase, trailId: 't1', points: [{ x: 1, y: 1 }] });
+    client.sendLaser({ ...laserBase, trailId: 't2', points: [{ x: 2, y: 2 }] });
+    client.sendLaser({ ...laserBase, trailId: 't3', points: [{ x: 3, y: 3 }] });
+    expect(socket.frames.filter(({ type }) => type === 'laser')).toHaveLength(1);
+    vi.advanceTimersByTime(40);
+    expect(socket.frames.filter(({ type }) => type === 'laser')).toHaveLength(1);
+    vi.advanceTimersByTime(26);
+    const lasers = socket.frames.filter(({ type }) => type === 'laser');
+    expect(lasers).toHaveLength(2);
+    expect(lasers[1]).toMatchObject({ type: 'laser', trailId: 't3', points: [{ x: 2, y: 2 }, { x: 3, y: 3 }] });
+
+    // sendStrokeLive move batches flush at 66ms for 12 participants instead of 33ms.
+    const stroke = { strokeId: 's-adapt', targetId, tool: 'pen', strokeColor: '#111111', size: 2, opacity: 1 } as const;
+    client.sendStrokeLive({ ...stroke, phase: 'move', points: [{ x: 4, y: 5 }] });
+    vi.advanceTimersByTime(33);
+    expect(socket.frames.filter(({ type }) => type === 'stroke-live')).toHaveLength(0);
+    vi.advanceTimersByTime(33);
+    expect(socket.frames.filter(({ type }) => type === 'stroke-live')).toHaveLength(1);
+  });
 });
