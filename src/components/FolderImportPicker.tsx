@@ -1,5 +1,6 @@
 import { FolderInput } from 'lucide-react';
 import { useRef, type RefObject } from 'react';
+import { useI18n } from '../i18n';
 import { LiquidPillButton } from '../ui/glass/LiquidPillButton';
 import { extractFolderFiles, type FolderDropExtraction } from '../utils/folderDropImport';
 
@@ -17,9 +18,10 @@ export function FolderImportInput({ input, onImport }: { input: RefObject<HTMLIn
 }
 
 export function FolderImportPicker({ onImport, className }: { onImport: ImportFolders; className?: string }) {
+  const { t } = useI18n();
   const input = useRef<HTMLInputElement>(null);
   const openPicker = () => input.current?.click();
-  const label = <><FolderInput size={14} strokeWidth={1.5} aria-hidden="true" />导入文件夹</>;
+  const label = <><FolderInput size={14} strokeWidth={1.5} aria-hidden="true" />{t('library.importFolder')}</>;
   return <>
     {className === undefined ? (
       <LiquidPillButton variant="subtle" size="sm" bucket="lg-refract-pill-sm" onClick={openPicker}>{label}</LiquidPillButton>

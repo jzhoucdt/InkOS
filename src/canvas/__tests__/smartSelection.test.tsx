@@ -55,8 +55,9 @@ describe('smart selection in the mounted ink canvas', () => {
     root = createRoot(mount);
   });
 
-  afterEach(() => {
-    act(() => root.unmount());
+  afterEach(async () => {
+    await act(() => root.unmount());
+    await useInkStore.getState().flushPersistence();
     mount.remove();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();

@@ -455,3 +455,12 @@
   --lg-prominent-open: var(--fv-accent-fill);
   background: var(--fv-accent-fill);
 }
+
+.settings-language-sync-note {
+  justify-content: flex-start;
+  gap: 6px;
+  min-height: 36px;
+  color: var(--ink-text-secondary);
+  font-size: var(--ink-fs-xs);
+}
+

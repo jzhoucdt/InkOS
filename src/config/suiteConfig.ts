@@ -1,4 +1,5 @@
 import { useLayoutEffect } from 'react';
+import { getLocale, type ResolvedLocale } from '../i18n';
 import { useInkStore } from '../store/useInkStore';
 
 export interface SuiteApp {
@@ -46,18 +47,19 @@ export const defaultDaySuiteApp: SuiteApp = {
   desktopProtocol: import.meta.env.VITE_FOLVEN_DAY_PROTOCOL,
 };
 
-export function suiteAppDestination(app: SuiteApp, desktop: boolean) {
+export function suiteAppDestination(app: SuiteApp, desktop: boolean, locale: ResolvedLocale = getLocale()) {
+  const english = locale === 'en-US';
   const webUrl = app.url?.trim();
   const protocol = app.desktopProtocol?.trim();
   const downloadUrl = app.downloadUrl?.trim();
   if (webUrl && /^https?:\/\//i.test(webUrl) && URL.canParse(webUrl)) {
-    return { kind: 'web', url: webUrl, label: '打开 ↗' } as const;
+    return { kind: 'web', url: webUrl, label: english ? 'Open ↗' : '打开 ↗' } as const;
   }
   if (desktop && protocol && /^[a-z][a-z\d+.-]*:\/\//i.test(protocol) && URL.canParse(protocol)) {
-    return { kind: 'desktop', url: protocol, label: '打开桌面端 ↗' } as const;
+    return { kind: 'desktop', url: protocol, label: english ? 'Open desktop ↗' : '打开桌面端 ↗' } as const;
   }
   if (downloadUrl && /^https?:\/\//i.test(downloadUrl) && URL.canParse(downloadUrl)) {
-    return { kind: 'web', url: downloadUrl, label: '了解与获取 ↗' } as const;
+    return { kind: 'web', url: downloadUrl, label: english ? 'Learn more ↗' : '了解与获取 ↗' } as const;
   }
   return null;
 }

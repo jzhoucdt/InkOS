@@ -3,6 +3,7 @@ import { AppWindow, Check, ChevronDown, CircleUserRound, LogOut, RefreshCw, Sett
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { defaultDaySuiteApp, suiteAppDestination, suiteConfig } from '../config/suiteConfig';
+import { useI18n } from '../i18n';
 import { isTauriRuntime } from '../runtime/windowManager';
 import { useInkStore } from '../store/useInkStore';
 import { fetchLifeosIdConfig, isAccountAvatar, isInternalAccountId, lifeosIdPageUrl, refreshActiveSuiteProfile, useActiveSuiteProfile } from '../sync/ssoClient';
@@ -10,7 +11,7 @@ import { useSyncDisplay } from '../sync/syncDisplay';
 import { BrandMark } from './BrandMark';
 import { requestAccountLogout } from './LogoutConfirmModals';
 import { Popover } from './Popover';
-import { resolveLibraryWelcomeLocale, resolveLibraryWelcomeState } from './libraryWelcomeState';
+import { resolveLibraryWelcomeState } from './libraryWelcomeState';
 import './suiteControls.css';
 
 const triggerClass = 'inline-flex h-7 min-w-7 shrink-0 items-center justify-center gap-1.5 rounded-full px-1.5 text-[12px] font-medium whitespace-nowrap text-[var(--ink-text-secondary)] transition-colors hover:bg-[var(--lg-well-hover)] hover:text-[var(--ink-text-primary)] aria-expanded:bg-[var(--lg-well-hover)] aria-expanded:text-[var(--ink-text-primary)]';
@@ -23,6 +24,7 @@ export function openFolvenAccountSettings() {
 }
 
 export function AppSwitcher({ align = 'start', onSettings }: { align?: 'start' | 'end'; onSettings?(): void }) {
+  const { t, locale } = useI18n();
   const [open, setOpen] = useState(false);
   const [position, setPosition] = useState({ left: 12, top: 48 });
   const [launchFailed, setLaunchFailed] = useState(false);
@@ -31,19 +33,25 @@ export function AppSwitcher({ align = 'start', onSettings }: { align?: 'start' |
   const id = useId();
   const settings = useInkStore((state) => state.workspaceSettings);
   const { syncEnabled, authToken } = settings;
-  const locale = resolveLibraryWelcomeLocale(document.documentElement.lang);
   const connection = resolveLibraryWelcomeState({ ...settings, officialServerUrl: suiteConfig.cloud?.defaultServerUrl,
     origin: window.location.origin });
   const accountSubtitle = !syncEnabled || !authToken
-    ? (locale === 'en' ? 'Sync · Collab · AI MCP' : '多端同步 · 协作 · AI MCP')
+    ? t('suite.accountSubtitleLocal')
     : connection === 'cloud'
-      ? (locale === 'en' ? 'Folven Cloud connected' : '织野云已连接')
-      : (locale === 'en' ? 'Self-hosted connected' : '自托管已连接');
+      ? t('suite.accountSubtitleCloud')
+      : t('suite.accountSubtitleSelfHosted');
   const day = suiteConfig.apps.find((app) => /^(day|dailyos|folven-day)$/i.test(app.id) || /Folven Day|行板/.test(app.label));
   const additionalApps = suiteConfig.apps.filter((app) => app !== day && !/^(canvas|inkos|folven-canvas)$/i.test(app.id));
   const desktop = isTauriRuntime();
-  const apps = [{ ...defaultDaySuiteApp, ...day, id: 'day', label: defaultDaySuiteApp.label }, ...additionalApps].flatMap((app) => {
-    const destination = suiteAppDestination(app, desktop);
+  const localizedDay = {
+    ...defaultDaySuiteApp,
+    ...day,
+    id: 'day',
+    label: t('suite.dayName'),
+    subtitle: day?.subtitle ?? t('suite.daySubtitle'),
+  };
+  const apps = [localizedDay, ...additionalApps].flatMap((app) => {
+    const destination = suiteAppDestination(app, desktop, locale);
     return destination ? [{ ...app, destination }] : [];
   });
   const close = (restoreFocus = false) => {
@@ -116,17 +124,17 @@ export function AppSwitcher({ align = 'start', onSettings }: { align?: 'start' |
   }
 
   return <div className="fv-suite-switcher">
-    <button ref={button} type="button" className="fv-suite-trigger" aria-label="织野应用切换" aria-haspopup="menu"
+    <button ref={button} type="button" className="fv-suite-trigger" aria-label={t('suite.switcherAria')} aria-haspopup="menu"
       aria-controls={open ? id : undefined} aria-expanded={open} onClick={() => { setLaunchFailed(false); setOpen(!open); }}>
       <BrandMark variant="canvas" size={26} />
-      <span>素幅</span><ChevronDown size={12} strokeWidth={1.5} aria-hidden="true" />
+      <span>{t('app.shortName')}</span><ChevronDown size={12} strokeWidth={1.5} aria-hidden="true" />
     </button>
-    {open && createPortal(<div ref={menu} id={id} role="menu" aria-label="织野应用" className="fv-suite-menu" style={position}>
-      <div className="fv-suite-eyebrow">织野 · Folven</div>
+    {open && createPortal(<div ref={menu} id={id} role="menu" aria-label={t('suite.menuAria')} className="fv-suite-menu" style={position}>
+      <div className="fv-suite-eyebrow">{t('suite.eyebrow')}</div>
       <div className={`fv-suite-apps${apps.length >= 4 ? ' is-grid' : ''}`}>
         <button type="button" role="menuitem" aria-current="page" className="fv-suite-item is-active" onClick={() => close(true)}>
           <span className="fv-suite-app-icon"><BrandMark variant="canvas" size={32} /></span>
-          <span className="fv-suite-copy"><span className="fv-suite-label">素幅 · Folven Canvas</span><span className="fv-suite-subtitle">当前应用 · 手写画布</span></span>
+          <span className="fv-suite-copy"><span className="fv-suite-label">{t('suite.canvasName')}</span><span className="fv-suite-subtitle">{t('suite.canvasSubtitle')}</span></span>
           <Check className="fv-suite-check" size={14} strokeWidth={1.5} aria-hidden="true" />
         </button>
         {apps.map((app) => {
@@ -148,11 +156,11 @@ export function AppSwitcher({ align = 'start', onSettings }: { align?: 'start' |
             className="fv-suite-item" onClick={() => close()}>{content}</a>;
         })}
       </div>
-      {launchFailed && <p className="fv-suite-message" role="status">无法打开桌面端。请确认应用已安装。</p>}
+      {launchFailed && <p className="fv-suite-message" role="status">{t('suite.desktopLaunchFailed')}</p>}
       <div className="fv-suite-divider" role="separator" />
       <button type="button" role="menuitem" className="fv-suite-item fv-suite-account" onClick={account}>
         <BrandMark variant="folven" size={28} />
-        <span className="fv-suite-copy"><span className="fv-suite-label">织野账号 · Folven ID</span>
+        <span className="fv-suite-copy"><span className="fv-suite-label">{t('suite.idName')}</span>
           <span className="fv-suite-subtitle">{accountSubtitle}</span></span>
       </button>
     </div>, document.body)}
@@ -160,6 +168,7 @@ export function AppSwitcher({ align = 'start', onSettings }: { align?: 'start' |
 }
 
 export function LifeosAccountLink({ className = menuItemClass }: { className?: string }) {
+  const { t } = useI18n();
   const { serverUrl, syncEnabled, authToken, syncMode } = useInkStore((state) => state.workspaceSettings);
   const [href, setHref] = useState<string>();
   useEffect(() => {
@@ -178,7 +187,7 @@ export function LifeosAccountLink({ className = menuItemClass }: { className?: s
   if (syncMode === 'self-hosted') return null;
   if (!href) return null;
   return <a data-menu-item className={className} href={href} target="_blank" rel="noopener noreferrer">
-    管理我的织野账号 · Folven ID
+    {t('suite.manageFolvenId')}
   </a>;
 }
 
@@ -213,13 +222,14 @@ function Avatar({ name, url, serverUrl, token }: { name: string; url?: string; s
 export function AccountBadge({ onCloudAuth, onSettings, onSync, syncStatus }: {
   onCloudAuth(): void; onSettings?(): void; onSync?(): void; syncStatus?: string;
 }) {
+  const { t } = useI18n();
   const { authToken, syncEnabled, serverUrl, accountId, syncMode, refreshToken } = useInkStore((state) => state.workspaceSettings);
   const profile = useActiveSuiteProfile();
   const display = useSyncDisplay();
   syncStatus ??= display.status;
   const safeName = !isInternalAccountId(profile?.name) ? profile?.name?.trim() : undefined;
   const safeUsername = !isInternalAccountId(profile?.username) ? profile?.username?.trim() : undefined;
-  const name = safeName || safeUsername || profile?.phone?.trim() || (syncMode === 'self-hosted' ? '服务器账号' : '织野账号');
+  const name = safeName || safeUsername || profile?.phone?.trim() || (syncMode === 'self-hosted' ? t('suite.serverAccount') : t('suite.folvenAccount'));
   useEffect(() => {
     if (!syncEnabled || !authToken || !(accountId?.startsWith('dailyos:') || refreshToken?.trim() || syncMode === 'cloud') || !serverUrl.trim()) return;
     if (safeName || safeUsername) return;
@@ -227,7 +237,7 @@ export function AccountBadge({ onCloudAuth, onSettings, onSync, syncStatus }: {
   }, [accountId, authToken, refreshToken, safeName, safeUsername, serverUrl, syncEnabled, syncMode]);
   if (!syncEnabled) return null;
 
-  const accountLabel = syncMode === 'self-hosted' ? '登录服务器账号' : '登录织野账号 · Folven ID';
+  const accountLabel = syncMode === 'self-hosted' ? t('suite.signInServer') : t('suite.signInFolvenId');
   if (!authToken) return <button type="button" className={triggerClass} title={accountLabel} aria-label={accountLabel} onClick={onCloudAuth}>
     <CircleUserRound size={16} strokeWidth={1.5} className="shrink-0" aria-hidden="true" />
     <span className="hidden sm:inline">{accountLabel}</span>
@@ -239,18 +249,18 @@ export function AccountBadge({ onCloudAuth, onSettings, onSync, syncStatus }: {
     <div className="grid w-44 max-w-[calc(100vw-40px)] gap-0.5">
       <div className="mb-1 grid gap-0.5 border-b-[0.5px] border-[var(--set-divider)] px-3 pt-1 pb-2">
         <span className="break-words text-[12px] font-semibold">{name}</span>
-        <span className="break-words text-[11px] text-[var(--ink-text-secondary)]" role="status">{syncEnabled ? syncStatus || '尚未同步' : '同步已关闭'}</span>
+        <span className="break-words text-[11px] text-[var(--ink-text-secondary)]" role="status">{syncEnabled ? syncStatus || t('suite.notSynced') : t('suite.syncOff')}</span>
       </div>
       <button type="button" data-menu-item className={menuButtonClass} onClick={onSync} disabled={!onSync || !syncEnabled || !serverUrl.trim()}>
-        <RefreshCw size={14} strokeWidth={1.5} className="shrink-0" aria-hidden="true" />立即同步
+        <RefreshCw size={14} strokeWidth={1.5} className="shrink-0" aria-hidden="true" />{t('suite.syncNow')}
       </button>
       {onSettings && <button type="button" data-menu-item className={menuButtonClass} onClick={onSettings}>
-        <Settings size={14} strokeWidth={1.5} className="shrink-0" aria-hidden="true" />设置
+        <Settings size={14} strokeWidth={1.5} className="shrink-0" aria-hidden="true" />{t('suite.settings')}
       </button>}
       <LifeosAccountLink />
       <div role="separator" className="mx-3 my-1 border-t-[0.5px] border-[var(--set-divider)]" />
       <button type="button" data-menu-item className={menuButtonClass} onClick={requestAccountLogout}>
-        <LogOut size={14} strokeWidth={1.5} className="shrink-0" aria-hidden="true" />退出登录
+        <LogOut size={14} strokeWidth={1.5} className="shrink-0" aria-hidden="true" />{t('suite.signOut')}
       </button>
     </div>
   </Popover>;

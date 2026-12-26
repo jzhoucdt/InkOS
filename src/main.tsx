@@ -7,6 +7,9 @@ import { GlassLabPage } from './ui/glass/GlassLabPage';
 import { RootErrorBoundary } from './components/ErrorBoundary';
 import { installPenClickFallback } from './lib/penClickFallback';
 import { installDesktopDiagnostics } from './runtime/desktopDiagnostics';
+import { initializeI18n } from './i18n';
+
+initializeI18n();
 
 const root = document.getElementById('root');
 
