@@ -5,6 +5,7 @@ import base64
 from collections import defaultdict, deque
 from collections.abc import Callable
 from contextlib import AsyncExitStack, asynccontextmanager
+from dataclasses import asdict
 from functools import partial
 import gzip
 import hashlib
@@ -29,9 +30,9 @@ from weakref import finalize
 
 import httpx
 import orjson
-from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response, WebSocket
+from fastapi import Depends, FastAPI, Header, HTTPException, Path as PathParam, Query, Request, Response, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
@@ -73,8 +74,11 @@ from .p2p_signaling import P2PSignalingHub, register_p2p_routes
 from .share_rooms import SHARE_SESSION_HEADER, SHARE_TOKEN_HEADER, ShareRoomHub, register_share_routes
 from .snapshot_json import CHUNK_SIZE, SnapshotPayload, copy_span, json_members
 from .cloud_storage_db import serialized_blob_references
-from .snapshot_store import InvalidSnapshotId, SnapshotStore
-from .storage import MediaStorage, create_storage
+from .snapshot_store import InvalidSnapshotId, SnapshotStore, validate_snapshot_id
+from .storage import (
+    MediaStorage, backup_key, converted_pdf_key, create_storage, is_remote_storage, thumbnail_key,
+    validate_content_md5,
+)
 
 Id = Annotated[str, Field(min_length=1, max_length=512)]
 Sha256 = Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
@@ -131,6 +135,12 @@ class PresignBlob(BaseModel):
 
 class BlobUploadUrl(PresignBlob):
     sha256: Sha256
+
+
+class PresignObject(BaseModel):
+    size: int = Field(ge=1)
+    content_type: str = Field(default="application/octet-stream", max_length=255, pattern=r"^[ -~]+$")
+    content_md5: str | None = Field(default=None, max_length=64)
 
 
 class UploadedPart(BaseModel):
@@ -999,7 +1009,30 @@ def create_app(
         engine = pptx_converter.detect_local_engine()
         return {"pptx": engine is not None, "backend": engine.backend if engine else "none"}
 
-    def presentation_pdf(pdf: bytes, upload: pptx_converter.PresentationUpload, backend: str) -> Response:
+    async def presentation_pdf(pdf: bytes, upload: pptx_converter.PresentationUpload, backend: str) -> Response:
+        if is_remote_storage(storage):
+            def _offload_pdf():
+                pdf_sha256 = hashlib.sha256(pdf).hexdigest()
+                key = converted_pdf_key(pdf_sha256)
+                try:
+                    blobs.primary.put_bytes(key, pdf, content_type="application/pdf", forbid_overwrite=True)
+                except FileExistsError:
+                    pass
+                return blobs.primary.presign_download(
+                    key, ttl=1800, filename=f"{upload.stem}.pdf", supports_range=True,
+                )
+
+            signed = await run_in_threadpool(_offload_pdf)
+            if signed.direct:
+                return RedirectResponse(
+                    signed.url,
+                    status_code=303,
+                    headers={
+                        "X-InkOS-Converter": backend,
+                        "Content-Disposition": upload.content_disposition,
+                        "Cache-Control": "private, no-store",
+                    },
+                )
         return Response(
             content=pdf,
             media_type="application/pdf",
@@ -1033,7 +1066,7 @@ def create_app(
                 upstream_failure = HTTPException(502, "Upstream presentation conversion failed")
             else:
                 if response.status_code == 200 and response.content.startswith(pptx_converter.PDF_MAGIC):
-                    return presentation_pdf(
+                    return await presentation_pdf(
                         response.content, upload, response.headers.get("X-InkOS-Converter") or "upstream",
                     )
                 if response.status_code in (413, 422):
@@ -1054,7 +1087,7 @@ def create_app(
                 raise HTTPException(504, "Presentation conversion timed out") from exc
             except pptx_converter.ConversionError as exc:
                 raise HTTPException(502, "Local presentation conversion failed") from exc
-            return presentation_pdf(pdf, upload, engine.backend)
+            return await presentation_pdf(pdf, upload, engine.backend)
 
         if upstream_failure is not None:
             raise upstream_failure
@@ -1160,6 +1193,186 @@ def create_app(
     def complete_blob_upload(upload_id: str, request: Request, account: Annotated[str, Depends(owner)]):
         return uploads.complete(account, upload_id, request.state.account_access, max_blob_bytes=_configured_blob_cap(),
                                 store_file=blobs.store_file)
+
+    async def _read_bounded_body(request: Request, max_bytes: int, empty_detail: str) -> bytes:
+        declared = request.headers.get("content-length")
+        if declared is not None:
+            try:
+                if int(declared) > max_bytes:
+                    raise HTTPException(413, "Upload exceeds size limit")
+            except ValueError:
+                pass
+        buf = bytearray()
+        async for chunk in request.stream():
+            buf.extend(chunk)
+            if len(buf) > max_bytes:
+                raise HTTPException(413, "Upload exceeds size limit")
+        if not buf:
+            raise HTTPException(400, empty_detail)
+        return bytes(buf)
+
+    def _presign_object_upload(key: str, body: PresignObject, proxy_url: str, extra: dict[str, Any]) -> dict[str, Any]:
+        if body.size > _configured_blob_cap():
+            raise HTTPException(413, "Upload exceeds size limit")
+        if is_remote_storage(storage) and body.content_md5:
+            try:
+                validate_content_md5(body.content_md5)
+            except ValueError as exc:
+                raise HTTPException(400, "Invalid Content-MD5") from exc
+            signed = storage.presign_upload(
+                key, body.size, body.content_type, content_md5=body.content_md5, forbid_overwrite=False,
+            )
+            if signed.direct:
+                return {**asdict(signed), "mode": "single", "storage_key": key, **extra}
+        return {"direct": False, "mode": "proxy", "method": "PUT", "url": proxy_url, **extra}
+
+    def _serve_stored_object(
+        key: str,
+        *,
+        head_only: bool,
+        media_type: str,
+        not_found_detail: str,
+        filename: str | None = None,
+        local_cache_control: str = "private, no-store",
+    ) -> Response:
+        meta = storage.verify_object(key)
+        if meta is None:
+            raise HTTPException(404, not_found_detail)
+        headers: dict[str, str] = {"Cache-Control": local_cache_control}
+        if filename:
+            headers["Content-Disposition"] = f'attachment; filename="{filename}"'
+        if head_only:
+            headers["Content-Length"] = str(meta.size)
+            headers["Cache-Control"] = "private, no-store"
+            return Response(media_type=media_type, headers=headers)
+        signed = storage.presign_download(key, ttl=1800, filename=filename, supports_range=True)
+        if signed.direct:
+            return RedirectResponse(signed.url, status_code=302, headers={"Cache-Control": "private, no-store"})
+        data = storage.get_bytes(key)
+        if data is None:
+            raise HTTPException(404, not_found_detail)
+        return Response(content=data, media_type=media_type, headers=headers)
+
+    async def _store_thumbnail(sha256: Sha256, batch_index: int | None, request: Request, account: str) -> dict[str, Any]:
+        if not await run_in_threadpool(db.existing_blobs, account, [sha256]):
+            raise HTTPException(404, "Blob not found")
+        data = await _read_bounded_body(request, _configured_blob_cap(), "Thumbnail payload is empty")
+        key = thumbnail_key(sha256, batch_index)
+        content_type = "application/json" if batch_index is None else "application/octet-stream"
+        await run_in_threadpool(storage.put_bytes, key, data, content_type)
+        return {
+            "stored": True,
+            "sha256": sha256,
+            "batchIndex": batch_index,
+            "size": len(data),
+            "storage_backend": storage.backend,
+            "storage_key": key,
+        }
+
+    @app.put("/api/thumbnails/{sha256}/manifest")
+    async def put_thumbnail_manifest(sha256: Sha256, request: Request, account: Annotated[str, Depends(owner)]):
+        return await _store_thumbnail(sha256, None, request, account)
+
+    @app.put("/api/thumbnails/{sha256}/batches/{batch_index}")
+    async def put_thumbnail_batch(
+        sha256: Sha256,
+        batch_index: Annotated[int, PathParam(ge=0, le=9999)],
+        request: Request,
+        account: Annotated[str, Depends(owner)],
+    ):
+        return await _store_thumbnail(sha256, batch_index, request, account)
+
+    @app.post("/api/thumbnails/{sha256}/manifest/presign-upload")
+    def presign_thumbnail_manifest(sha256: Sha256, body: PresignObject, account: Annotated[str, Depends(owner)]):
+        if not db.existing_blobs(account, [sha256]):
+            raise HTTPException(404, "Blob not found")
+        key = thumbnail_key(sha256, None)
+        return _presign_object_upload(key, body, f"/api/thumbnails/{sha256}/manifest", {"sha256": sha256, "batchIndex": None})
+
+    @app.post("/api/thumbnails/{sha256}/batches/{batch_index}/presign-upload")
+    def presign_thumbnail_batch(
+        sha256: Sha256,
+        batch_index: Annotated[int, PathParam(ge=0, le=9999)],
+        body: PresignObject,
+        account: Annotated[str, Depends(owner)],
+    ):
+        if not db.existing_blobs(account, [sha256]):
+            raise HTTPException(404, "Blob not found")
+        key = thumbnail_key(sha256, batch_index)
+        return _presign_object_upload(
+            key, body, f"/api/thumbnails/{sha256}/batches/{batch_index}", {"sha256": sha256, "batchIndex": batch_index},
+        )
+
+    @app.head("/api/thumbnails/{sha256}/manifest")
+    @app.get("/api/thumbnails/{sha256}/manifest")
+    def get_thumbnail_manifest(sha256: Sha256, request: Request, account: Annotated[str, Depends(resolve_blob_owner)]):
+        if not db.existing_blobs(account, [sha256]):
+            raise HTTPException(404, "Thumbnail manifest not found")
+        return _serve_stored_object(
+            thumbnail_key(sha256, None),
+            head_only=request.method == "HEAD",
+            media_type="application/json",
+            not_found_detail="Thumbnail manifest not found",
+            local_cache_control="private, max-age=31536000, immutable",
+        )
+
+    @app.head("/api/thumbnails/{sha256}/batches/{batch_index}")
+    @app.get("/api/thumbnails/{sha256}/batches/{batch_index}")
+    def get_thumbnail_batch(
+        sha256: Sha256,
+        batch_index: Annotated[int, PathParam(ge=0, le=9999)],
+        request: Request,
+        account: Annotated[str, Depends(resolve_blob_owner)],
+    ):
+        if not db.existing_blobs(account, [sha256]):
+            raise HTTPException(404, "Thumbnail batch not found")
+        return _serve_stored_object(
+            thumbnail_key(sha256, batch_index),
+            head_only=request.method == "HEAD",
+            media_type="application/octet-stream",
+            not_found_detail="Thumbnail batch not found",
+            local_cache_control="private, max-age=31536000, immutable",
+        )
+
+    @app.put("/api/backups/{backup_id}")
+    async def put_backup(backup_id: str, request: Request, account: Annotated[str, Depends(owner)]):
+        validate_snapshot_id(backup_id)
+        data = await _read_bounded_body(request, _configured_blob_cap(), "Backup payload is empty")
+        key = backup_key(account, backup_id)
+        await run_in_threadpool(storage.put_bytes, key, data, "application/octet-stream")
+        return {
+            "stored": True,
+            "backupId": backup_id,
+            "size": len(data),
+            "storage_backend": storage.backend,
+            "storage_key": key,
+        }
+
+    @app.post("/api/backups/{backup_id}/presign-upload")
+    def presign_backup_upload(backup_id: str, body: PresignObject, account: Annotated[str, Depends(owner)]):
+        validate_snapshot_id(backup_id)
+        key = backup_key(account, backup_id)
+        return _presign_object_upload(key, body, f"/api/backups/{backup_id}", {"backupId": backup_id})
+
+    @app.head("/api/backups/{backup_id}")
+    @app.get("/api/backups/{backup_id}")
+    def get_backup(backup_id: str, request: Request, account: Annotated[str, Depends(owner)]):
+        validate_snapshot_id(backup_id)
+        return _serve_stored_object(
+            backup_key(account, backup_id),
+            head_only=request.method == "HEAD",
+            media_type="application/octet-stream",
+            not_found_detail="Backup not found",
+            filename=f"{backup_id}.inkos",
+            local_cache_control="private, no-store",
+        )
+
+    @app.delete("/api/backups/{backup_id}")
+    def delete_backup(backup_id: str, account: Annotated[str, Depends(owner)]):
+        validate_snapshot_id(backup_id)
+        if not storage.delete(backup_key(account, backup_id)):
+            raise HTTPException(404, "Backup not found")
+        return {"deleted": True, "backupId": backup_id}
 
     @app.get("/api/documents")
     def list_documents(account: Annotated[str, Depends(owner)]):
@@ -1679,7 +1892,7 @@ def create_app(
 
     share_service = register_share_routes(
         app, db, owner, resolve_ws_owner=resolve_share_ws_owner, blob_response=blobs.response, operation_model=Operation,
-        hub=hub, sync_service=sync,
+        hub=hub, sync_service=sync, media_storage=storage,
     )
     static_dir_value = os.environ.get("INKOS_STATIC_DIR", "").strip()
     if static_dir_value:

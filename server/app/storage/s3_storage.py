@@ -98,10 +98,12 @@ class S3CompatibleStorage:
         url, expires = self._sign("PUT", key, ttl, headers=headers)
         return PresignedUpload(url, expires, headers)
 
-    def presign_download(self, key, ttl=1800, filename=None, supports_range=True):
+    def presign_download(self, key, ttl=1800, filename=None, supports_range=True, *, content_encoding=None):
         query = {}
         if filename:
             query["response-content-disposition"] = "attachment; filename*=UTF-8''" + quote(filename, safe="")
+        if content_encoding:
+            query["response-content-encoding"] = content_encoding
         url, expires = self._sign("GET", key, ttl, query=query)
         return PresignedDownload(url, expires, supports_range)
 

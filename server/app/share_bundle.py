@@ -23,6 +23,10 @@ from .share_rooms import (
     SHARE_SESSION_HEADER, ShareService, WorkspaceScope, _bootstrap_share, build_workspace_bootstrap,
     validate_share_operation,
 )
+from .storage import (
+    MediaStorage, PresignedDownload, S3CompatibleStorage, is_remote_storage, primary_storage,
+    share_bundle_chunk_key, share_bundle_manifest_key,
+)
 
 
 SHARE_BUNDLE_CHUNK_BYTES = 1024 * 1024
@@ -56,11 +60,15 @@ class ChunkSet:
     chunks: dict[str, bytes]
     raw_size: int
     compressed_size: int
+    offloaded: bool = False
 
     @property
     def size(self) -> int:
         """Compressed bytes retained in memory, for cache accounting."""
         return self.compressed_size
+
+    def has_chunk(self, digest: str) -> bool:
+        return digest in self.chunks or (self.offloaded and digest in self.hashes)
 
 
 def split_share_bundle(data: bytes) -> ChunkSet:
@@ -189,6 +197,10 @@ class _SkeletonPublication:
     chunks: dict[str, bytes]
     created_at: float
     size: int
+    offloaded_chunks: frozenset[str] = frozenset()
+
+    def has_chunk(self, digest: str) -> bool:
+        return digest in self.chunks or digest in self.offloaded_chunks
 
 
 def _active_target(workspace: dict, documents: dict[str, dict], target_ids: set[str]) -> str | None:
@@ -268,16 +280,43 @@ def _remember(entries: OrderedDict, key: tuple, entry) -> None:
         size -= discarded.size
 
 
+def _put_immutable(store: MediaStorage, key: str, data: bytes, content_type: str = "application/octet-stream") -> None:
+    try:
+        store.put_bytes(key, data, content_type=content_type, forbid_overwrite=True)
+    except FileExistsError:
+        pass
+
+
+def _skeleton_version_hash(share_key: tuple, cursor: int, docs_version: int, documents: dict, privacy: tuple) -> str:
+    payload = [
+        list(share_key),
+        cursor,
+        docs_version,
+        sorted(documents.items()),
+        [list(item) for item in privacy],
+    ]
+    return sha256(_json_bytes(payload)).hexdigest()
+
+
 class ShareBundleStore:
     """Bound the checkpoints and published manifests retained by one process."""
 
-    def __init__(self, service: ShareService):
+    def __init__(self, service: ShareService, media_storage: MediaStorage | None = None):
         self.service = service
+        self.media_storage = media_storage
+        self._remote = primary_storage(media_storage) if is_remote_storage(media_storage) else None
         self._lock = Lock()
         self._build_locks = tuple(Lock() for _ in range(32))
         self._checkpoints: OrderedDict[tuple, _Checkpoint] = OrderedDict()
         self._publications: OrderedDict[tuple, _Publication] = OrderedDict()
         self._skeletons: OrderedDict[tuple, _SkeletonPublication] = OrderedDict()
+
+    def _offload_chunk_set(self, share_id: str, chunk_set: ChunkSet) -> ChunkSet:
+        if self._remote is None:
+            return chunk_set
+        for digest, data in chunk_set.chunks.items():
+            _put_immutable(self._remote, share_bundle_chunk_key(share_id, digest, "gzip"), data)
+        return ChunkSet(chunk_set.hashes, {}, chunk_set.raw_size, 0, offloaded=True)
 
     def _build_skeleton(self, share: dict, scope: WorkspaceScope, docs_version: int) -> _SkeletonPublication:
         """Build target-first chunks and the share manifest's workspace data."""
@@ -375,9 +414,66 @@ class ShareBundleStore:
                         self._skeletons.move_to_end(skeleton_key)
                         return previous
 
+            version_hash = None
+            if self._remote is not None:
+                version_hash = _skeleton_version_hash(key, basis.cursor, docs_version, basis.documents, privacy)
+                manifest_key = share_bundle_manifest_key(share["id"], "skeleton", version_hash)
+                cached_bytes = self._remote.get_bytes(manifest_key)
+                if cached_bytes is not None:
+                    try:
+                        cached = json.loads(cached_bytes.decode("utf-8"))
+                        publication = _SkeletonPublication(
+                            manifest=cached["manifest"],
+                            blob_hashes=set(cached["blobHashes"]),
+                            cursor=basis.cursor,
+                            docs_version=docs_version,
+                            documents=basis.documents,
+                            privacy=privacy,
+                            chunks={},
+                            created_at=now,
+                            size=len(cached_bytes),
+                            offloaded_chunks=frozenset(cached["chunkHashes"]),
+                        )
+                    except (KeyError, TypeError, ValueError):
+                        publication = None
+                    if publication is not None:
+                        with self._lock:
+                            _remember(self._skeletons, (key, publication.cursor, publication.created_at), publication)
+                        return publication
+
             scope = self.service.scope(share, bootstrap=True, viewer=viewer)
             publication = self._build_skeleton(share, scope, docs_version)
-            if publication.size > SHARE_BUNDLE_CACHE_BYTES:
+            if self._remote is not None:
+                for digest, data in publication.chunks.items():
+                    _put_immutable(self._remote, share_bundle_chunk_key(share["id"], digest, "gzip"), data)
+                chunk_hashes = frozenset(publication.chunks)
+                cached_payload = _json_bytes({
+                    "manifest": publication.manifest,
+                    "blobHashes": sorted(publication.blob_hashes),
+                    "chunkHashes": sorted(chunk_hashes),
+                })
+                final_version = _skeleton_version_hash(
+                    key, publication.cursor, docs_version, publication.documents, publication.privacy,
+                )
+                _put_immutable(
+                    self._remote,
+                    share_bundle_manifest_key(share["id"], "skeleton", final_version),
+                    cached_payload,
+                    "application/json",
+                )
+                publication = _SkeletonPublication(
+                    manifest=publication.manifest,
+                    blob_hashes=publication.blob_hashes,
+                    cursor=publication.cursor,
+                    docs_version=publication.docs_version,
+                    documents=publication.documents,
+                    privacy=publication.privacy,
+                    chunks={},
+                    created_at=publication.created_at,
+                    size=len(cached_payload),
+                    offloaded_chunks=chunk_hashes,
+                )
+            elif publication.size > SHARE_BUNDLE_CACHE_BYTES:
                 raise HTTPException(503, "Share skeleton exceeds the chunk cache budget")
             with self._lock:
                 # Keep earlier publications available to clients still loading their chunks.
@@ -415,8 +511,9 @@ class ShareBundleStore:
             ]
             snapshot = split_share_bundle(_json_bytes(build_workspace_bootstrap(scope, share, participants)))
             if (snapshot.raw_size > SHARE_BUNDLE_MAX_RAW_BYTES
-                    or snapshot.compressed_size > SHARE_BUNDLE_CACHE_BYTES):
+                    or (self._remote is None and snapshot.compressed_size > SHARE_BUNDLE_CACHE_BYTES)):
                 raise HTTPException(503, "Share bundle exceeds the checkpoint cache budget")
+            snapshot = self._offload_chunk_set(share["id"], snapshot)
             checkpoint = _Checkpoint(scope.cursor, docs_version, scope.documents, snapshot, time.time(), _privacy_key(scope))
             with self._lock:
                 _remember(self._checkpoints, key, checkpoint)
@@ -500,7 +597,8 @@ class ShareBundleStore:
             through, tail = checkpoint.cursor, b""
         else:
             through = scope.cursor
-        publication = _Publication(checkpoint, through, split_share_bundle(tail), time.time())
+        ops_chunks = self._offload_chunk_set(share["id"], split_share_bundle(tail))
+        publication = _Publication(checkpoint, through, ops_chunks, time.time())
         if (checkpoint.snapshot.raw_size > SHARE_BUNDLE_MAX_RAW_BYTES
                 or publication.ops.raw_size > SHARE_BUNDLE_MAX_RAW_BYTES
                 or publication.size > SHARE_BUNDLE_CACHE_BYTES):
@@ -509,7 +607,7 @@ class ShareBundleStore:
             _remember(self._publications, (key, id(checkpoint), through), publication)
         return publication.manifest(share, encoding)
 
-    def _chunk(self, share: dict, digest: str, viewer=None) -> bytes:
+    def _authorize_chunk(self, share: dict, digest: str, viewer=None) -> bytes | None:
         if not SHA256_RE.fullmatch(digest):
             raise HTTPException(404, "Share chunk not found")
         key = _share_key(share, viewer)
@@ -519,12 +617,12 @@ class ShareBundleStore:
             matches = [
                 publication for (share_key, _, _), publication in reversed(self._publications.items())
                 if share_key == key and now - publication.created_at < SHARE_BUNDLE_PUBLICATION_SECONDS
-                and (digest in publication.checkpoint.snapshot.chunks or digest in publication.ops.chunks)
+                and (publication.checkpoint.snapshot.has_chunk(digest) or publication.ops.has_chunk(digest))
             ]
             skeletons = [
                 publication for (share_key, _, _), publication in reversed(self._skeletons.items())
                 if share_key == key and now - publication.created_at < SHARE_BUNDLE_PUBLICATION_SECONDS
-                and digest in publication.chunks
+                and publication.has_chunk(digest)
             ]
         if matches:
             docs_version = self.service.db.documents_version(share["owner"])
@@ -532,25 +630,63 @@ class ShareBundleStore:
             for publication in matches:
                 unchanged = publication.checkpoint.docs_version == docs_version
                 if unchanged and (viewer is None or not any(publication.checkpoint.privacy)):
-                    return publication.checkpoint.snapshot.chunks.get(digest) or publication.ops.chunks[digest]
+                    return publication.checkpoint.snapshot.chunks.get(digest) or publication.ops.chunks.get(digest)
                 if scope is None:
                     scope = self.service.scope(share, blobs=False, **({"viewer": viewer} if viewer else {}))
                 if (publication.checkpoint.privacy == _privacy_key(scope)
                         and publication.checkpoint.documents.keys() <= scope.documents.keys()):
-                    return publication.checkpoint.snapshot.chunks.get(digest) or publication.ops.chunks[digest]
+                    return publication.checkpoint.snapshot.chunks.get(digest) or publication.ops.chunks.get(digest)
         if skeletons:
             docs_version = self.service.db.documents_version(share["owner"])
             scope = None
             for publication in skeletons:
                 unchanged = publication.docs_version == docs_version
                 if unchanged and (viewer is None or not any(publication.privacy)):
-                    return publication.chunks[digest]
+                    return publication.chunks.get(digest)
                 if scope is None:
                     scope = self.service.scope(share, blobs=False, **({"viewer": viewer} if viewer else {}))
                 if (publication.privacy == _privacy_key(scope)
                         and publication.documents.keys() <= scope.documents.keys()):
-                    return publication.chunks[digest]
+                    return publication.chunks.get(digest)
         raise HTTPException(404, "Share chunk not found")
+
+    def _chunk(self, share: dict, digest: str, viewer=None) -> bytes:
+        memory_gzip = self._authorize_chunk(share, digest, viewer)
+        if memory_gzip is not None:
+            return memory_gzip
+        if self._remote is not None:
+            data = self._remote.get_bytes(share_bundle_chunk_key(share["id"], digest, "gzip"))
+            if data is not None:
+                return data
+        raise HTTPException(404, "Share chunk not found")
+
+    def presign_chunk(
+        self, share: dict, digest: str, encoding: str, viewer=None, *, ttl: int = 1800,
+    ) -> PresignedDownload | None:
+        memory_gzip = self._authorize_chunk(share, digest, viewer)
+        if self._remote is None:
+            return None
+        target_key = share_bundle_chunk_key(share["id"], digest, encoding)
+        if encoding == "gzip":
+            if memory_gzip is not None and self._remote.verify_object(target_key) is None:
+                _put_immutable(self._remote, target_key, memory_gzip)
+        else:
+            if self._remote.verify_object(target_key) is None:
+                gz_data = (
+                    memory_gzip
+                    if memory_gzip is not None
+                    else self._remote.get_bytes(share_bundle_chunk_key(share["id"], digest, "gzip"))
+                )
+                if gz_data is None:
+                    raise HTTPException(404, "Share chunk not found")
+                raw = gzip.decompress(gz_data)
+                encoded = _zstandard().ZstdCompressor().compress(raw) if encoding == "zstd" else raw
+                _put_immutable(self._remote, target_key, encoded)
+        if isinstance(self._remote, S3CompatibleStorage) and encoding in ("gzip", "zstd"):
+            signed = self._remote.presign_download(target_key, ttl=ttl, supports_range=True, content_encoding=encoding)
+        else:
+            signed = self._remote.presign_download(target_key, ttl=ttl, supports_range=True)
+        return signed if signed.direct else None
 
     def chunk_gzip(self, share: dict, digest: str, viewer=None) -> bytes:
         return self._chunk(share, digest, viewer)

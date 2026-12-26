@@ -73,7 +73,7 @@ export async function convertPptxToPdf(file: File, config: PptxConvertConfig): P
   try {
     reportProgress(0);
     const response = await fetch(`${base}/api/convert/pptx?filename=${filename}`, {
-      method: 'POST', headers, body: file, credentials: 'omit', redirect: 'error', cache: 'no-store',
+      method: 'POST', headers, body: file, credentials: 'omit', redirect: 'follow', cache: 'no-store',
     });
     if (response.status === 200 && /^application\/pdf(?:\s*;|$)/i.test(response.headers.get('Content-Type') ?? '')) {
       const blob = await response.blob();

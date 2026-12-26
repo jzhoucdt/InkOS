@@ -1867,12 +1867,14 @@ class ShareService:
 
 def register_share_routes(
     app: FastAPI, db: Database, owner, *, resolve_ws_owner, blob_response: Callable, operation_model,
-    hub=None, sync_service=None,
+    hub=None, sync_service=None, media_storage=None,
 ) -> ShareService:
-    from .share_bundle import ShareBundleStore, build_share_chunk_response, negotiate_share_encoding
+    from .share_bundle import ShareBundleStore, _VARY, build_share_chunk_response, negotiate_share_encoding
 
     service = app.state.share_service = ShareService(db, hub, sync_service)
-    bundles = ShareBundleStore(service)
+    bundles = app.state.share_bundle_store = ShareBundleStore(
+        service, media_storage=media_storage if media_storage is not None else getattr(app.state, "media_storage", None),
+    )
 
     # Wrap the send callable so even handled errors and streaming responses carry the headers.
     class SharePrivacyMiddleware:
@@ -1888,7 +1890,7 @@ def register_share_routes(
             path = request.url.path
             public = path.startswith(("/api/share/", "/s/"))
             with_share_header = SHARE_TOKEN_HEADER in request.headers and (
-                path.startswith(("/api/blobs/", "/api/compute/"))
+                path.startswith(("/api/blobs/", "/api/thumbnails/", "/api/compute/"))
                 or path in {"/api/ocr", "/api/math/eval", "/api/internal/edge-auth"}
             )
             if not (public or with_share_header):
@@ -2051,6 +2053,24 @@ def register_share_routes(
         share = service.authorize_share(request, token=token)
         viewer = request.state.share_viewer
         selected = negotiate_share_encoding(",".join(request.headers.getlist("accept-encoding")), encoding)
+        if request.method == "GET":
+            signed = bundles.presign_chunk(
+                share, sha256, selected, viewer, ttl=share_signed_url_ttl_seconds(),
+            )
+            if signed is not None:
+                from fastapi.responses import RedirectResponse
+
+                representation = sha256 if selected == "identity" else f"{sha256}-{selected}"
+                return RedirectResponse(
+                    signed.url,
+                    status_code=302,
+                    headers={
+                        "ETag": f'"{representation}"',
+                        "Accept-Ranges": "bytes",
+                        "Vary": _VARY,
+                        "Cache-Control": "private, no-store",
+                    },
+                )
         compressed_gzip = selected == "gzip"
         data = (bundles.chunk_gzip(share, sha256, viewer) if compressed_gzip
                 else bundles.chunk(share, sha256, viewer))

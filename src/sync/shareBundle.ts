@@ -106,7 +106,8 @@ async function* readBundleParts(serverUrl: string, token: string, sessionToken: 
     const request = <T>(path: string, cache: RequestCache, read: (response: Response) => Promise<T>, encoding: string, timeoutMs: number) =>
       withRequestTimeout(signal, async (requestSignal) => {
         const response = await fetch(`${base}${path}?encoding=${encoding}`, {
-          headers, signal: requestSignal, credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer', cache,
+          headers, signal: requestSignal, credentials: 'omit',
+          redirect: path.startsWith('/chunk/') ? 'follow' : 'error', referrerPolicy: 'no-referrer', cache,
         });
         if (!response.ok) throw new Error(`分享分片请求失败（${response.status}）`);
         return read(response);
@@ -246,7 +247,7 @@ async function readSkeletonChunk(serverUrl: string, token: string, sessionToken:
     const headers = new Headers({ 'X-InkOS-Share-Token': token });
     if (sessionToken) headers.set('X-InkOS-Share-Session', sessionToken);
     const url = `${normalizeSyncUrl(serverUrl)}/api/share/${encodeURIComponent(token)}/bundle/chunk/${hash}?encoding=${encoding}`;
-    const response = await fetch(url, { headers, signal: requestSignal, credentials: 'omit', redirect: 'error',
+    const response = await fetch(url, { headers, signal: requestSignal, credentials: 'omit', redirect: 'follow',
       referrerPolicy: 'no-referrer', cache: 'default' });
     if (!response.ok) throw new Error(`Share chunk request failed (${response.status})`);
     const bytes = new Uint8Array(await response.arrayBuffer());
