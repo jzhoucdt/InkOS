@@ -7,7 +7,7 @@ import os
 import secrets
 import uvicorn
 
-from .config import DEFAULT_UVICORN_WORKERS, positive_int_env
+from .config import positive_int_env, resolve_uvicorn_workers
 from .db import Database
 
 
@@ -39,7 +39,7 @@ def main():
         "server.app.main:app",
         host=os.getenv("HOST", "127.0.0.1"),
         port=positive_int_env("PORT", 8000),
-        workers=positive_int_env("INKOS_UVICORN_WORKERS", DEFAULT_UVICORN_WORKERS),
+        workers=resolve_uvicorn_workers(),
     )
 
 
